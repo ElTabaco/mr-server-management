@@ -1,0 +1,6 @@
+# Test + lint tooling (local venv /opt/data/cache/tools/msm-venv and CI).
+-r api.txt
+-r cli-yaml.txt
+pytest==9.2.0
+httpx==0.29.0
+ruff==0.17.6

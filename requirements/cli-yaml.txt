@@ -1,0 +1,2 @@
+# Optional for the stdlib `inventory` CLI: only the LLM servers.yaml parser/generator imports it lazily.
+pyyaml==6.0.4
