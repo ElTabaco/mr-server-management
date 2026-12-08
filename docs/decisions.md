@@ -55,3 +55,28 @@ paths of the owner's NAS exports and secret names are deliberately not recorded 
 - **Provenance is complete.** Every set fact needs a source on INSERT and UPDATE (an UPDATE cannot drop it),
   and a source key without a set fact is refused. `service.kind` is a classification, not a fact, so renaming
   an entity type cascades into services.
+
+## B4B5 rework
+
+- **The secret guard runs in linear time.** No rule has nested quantifiers. Identifiers, paths, PEM headers
+  and `sk-` keys are checked by splitting. Values over 1 MiB are refused outright, and a run over 256
+  characters is never exempt. Tests time 10k-character worst cases at under 50 ms each, in Python and in
+  PostgreSQL.
+- **Credentials in URLs and headers are secret-shaped.** `://user:pass@` and `Authorization: <scheme> <x>`
+  are refused. So are the key phrases `ssh_key`, `signing_key`, `encryption_key`, `master_key`,
+  `database_url`, `connection_string`, `proxy_authorization`, `http_authorization` and
+  `authorization_header`, plus the tokens `pw`, `pin`, `otp`, `psk` and `dsn` and the word `passcode`. The bare
+  key `authorization` stays allowed, because it is server-lock's approval text in audit.log.
+- **Comment lines keep their `#`.** Every stored comment line must start with `#`; this holds for group SSH
+  comments, `comment_before` and every artifact-text slot except `ssh_config.defaults`. The defaults slot
+  must be `Host *` followed by `    Keyword value` lines with an allowlisted option. validate.py, snapshot.validate
+  and the DB CHECKs enforce the same rule.
+- **SSH config layout is data.** `host_group.ssh_blank_after_comment` (snapshot `groups[].ssh_blank_after_comment`,
+  default true) records whether a blank line separates a group comment from its first host, so a
+  regeneration is byte-identical. A trailing blank line at the end of the file is refused.
+- **Mentions are matched on decoded JSON strings.** `msm_find_mentions` matches json(b) columns on their keys
+  and string/number leaves (`msm_json_strings`), not on the serialized text. A name after an escaped newline
+  or tab is therefore found. A `.` before a host name counts as a boundary (`nas.<name>.lan` is a mention).
+  IPv4 terms keep the strict leading rule.
+- **servers.yaml refuses anchors, aliases, merge keys, explicit document markers and nesting deeper than 64.**
+  Any value that cannot be constructed raises ParseError with its line.

@@ -156,7 +156,7 @@ SQL_RULES = {
     "secret_name": "SELECT msm_is_secret_name(%s)",
     "attribute_key": "SELECT msm_is_attribute_key(%s)",
     "text": "SELECT msm_single_line(%s)",
-    "comment": "SELECT msm_single_line(%s)",
+    "comment": "SELECT msm_comment_ok(%s)",
     "markdown_cell": "SELECT msm_markdown_cell_ok(%s)",
 }
 _DB_ENTRIES = [e for e in CORPUS["entries"] if e["kind"] in SQL_RULES or e["kind"].startswith("ssh_option.")]
@@ -344,3 +344,74 @@ def test_renaming_an_entity_type_cascades_into_services_without_a_new_source(db)
     f.service(db, "example-api", kind="k8s-app", namespace="example", port=8080)
     db.execute("UPDATE entity_type SET name = 'k8s-application' WHERE name = 'k8s-app'")
     assert db.execute("SELECT kind, sources ? 'kind' FROM service").fetchone() == ("k8s-application", False)
+
+
+# ------------------------------ B4B5:c1 comment lines and artifact-text grammar
+
+NOT_COMMENTS = ["Match all", "    ProxyCommand none", "X = 1", "import os", "  - name: x", "", " # indented"]
+
+
+@pytest.mark.parametrize("line", NOT_COMMENTS)
+def test_comment_columns_refuse_lines_without_a_leading_hash(db, line):
+    hid = f.host(db, "mr-alpha-server")
+    with pytest.raises(errors.CheckViolation):
+        f.artifact_entry(db, hid, "ssh_config", names=["mr-alpha-server"], comment_before=["# ok", line])
+    with pytest.raises(errors.CheckViolation):
+        db.execute("UPDATE host_group SET ssh_comment = %s", (["# ok", line],))
+    for slot in (
+        "ssh_config.header",
+        "lock_registry.header",
+        "lock_registry.exceptions_comment",
+        "ssh_sudo.password_login_comment",
+        "llm_registry.header",
+    ):
+        art, sl = slot.split(".")
+        with pytest.raises(errors.CheckViolation):
+            db.execute(
+                "INSERT INTO artifact_text (artifact, slot, body) VALUES (%s, %s, %s)",
+                (art, sl, ["# ok", line]),
+            )
+
+
+def test_comment_columns_accept_hash_lines(db):
+    hid = f.host(db, "mr-alpha-server")
+    f.artifact_entry(db, hid, "ssh_config", names=["mr-alpha-server"], comment_before=["# ok", "#", "#x"])
+    db.execute("UPDATE host_group SET ssh_comment = %s", (["# a", "#"],))
+    db.execute(
+        "INSERT INTO artifact_text (artifact, slot, body) VALUES ('llm_registry', 'header', %s)", (["# a"],)
+    )
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        ["Host *", "    ProxyCommand none"],
+        ["Host *", "Match all"],
+        ["Host x", "    User svcuser"],
+        ["# c", "Host *"],
+        ["Host *", "    User  svcuser"],
+        ["Host *", "  User svcuser"],
+        ["Host *", "    User svcuser x"],
+    ],
+)
+def test_ssh_defaults_slot_follows_the_renderer_grammar(db, body):
+    with pytest.raises(errors.CheckViolation):
+        db.execute(
+            "INSERT INTO artifact_text (artifact, slot, body) VALUES ('ssh_config', 'defaults', %s)", (body,)
+        )
+
+
+def test_ssh_defaults_slot_accepts_host_star_with_allowed_options(db):
+    db.execute(
+        "INSERT INTO artifact_text (artifact, slot, body) VALUES ('ssh_config', 'defaults', %s)",
+        (["Host *", "    User svcuser", "    ConnectTimeout 10"],),
+    )
+
+
+def test_host_group_stores_the_ssh_blank_line_layout(db):
+    gid = f.group(db, "cluster")
+    assert (
+        db.execute("SELECT ssh_blank_after_comment FROM host_group WHERE id = %s", (gid,)).fetchone()[0]
+        is True
+    )
+    db.execute("UPDATE host_group SET ssh_blank_after_comment = false WHERE id = %s", (gid,))

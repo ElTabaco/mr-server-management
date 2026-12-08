@@ -148,3 +148,71 @@ def test_value_scan_has_no_catastrophic_backtracking():
     start = time.monotonic()
     secret_guard.is_secret_value(hostile)
     assert time.monotonic() - start < 1.0
+
+
+# ---------------------------------------------------------------- B4B5 rework (s3: ReDoS, s4: gaps)
+
+# Worst-case shapes for every rule of the guard, each 10k characters: runs that almost form an identifier or a
+# path (the old IDENT_RE/PATH_RE backtracked exponentially on them), repeated rule prefixes ('sk-', 'eyJ',
+# 'BEGIN ', '://', 'SHA256:', 'authorization:') that make a backtracking matcher rescan the rest of the input.
+REDOS_INPUTS = {
+    "ident_almost": ("aa_" * 3400)[:9999] + "+",
+    "kebab_camel": ("ab-" * 3333) + "aB",
+    "path_almost": ("/ab_cd" * 1666) + "/aB+",
+    "sk_repeat": "sk-" * 3334,
+    "jwt_repeat": "eyJ" * 3334,
+    "jwt_long": "eyJ" + "a" * 9997,
+    "pem_repeat": "BEGIN " * 1667,
+    "pem_long": "begin " + "a" * 9994,
+    "url_colons": "://" + ":" * 9997,
+    "url_repeat": "://a:" * 2000,
+    "fingerprint_repeat": "SHA256:" * 1429,
+    "run_39": ("a" * 39 + " ") * 250,
+    "auth_repeat": "authorization:" * 715,
+    "upper_words": ("AB-" * 3333) + "a",
+    "separators": "-" * 10000,
+    "slashes": "/" * 10000,
+}
+
+
+@pytest.mark.parametrize("name", sorted(REDOS_INPUTS))
+def test_every_rule_is_linear_on_10k_worst_case_inputs(name):
+    import time
+
+    value = REDOS_INPUTS[name]
+    assert len(value) >= 9999
+    for fn in (secret_guard.is_secret_value, secret_guard.is_secret_key, secret_guard.normalize_key):
+        start = time.perf_counter()
+        fn(value)
+        elapsed = time.perf_counter() - start
+        assert elapsed < 0.05, f"{fn.__name__}({name}) took {elapsed * 1000:.1f} ms"
+
+
+def test_long_runs_are_never_exempt_and_huge_values_are_refused():
+    ident = "-".join(["abc"] * 80)  # 319 chars, a valid identifier shape, but longer than MAX_EXEMPT_RUN
+    assert len(ident) > secret_guard.MAX_EXEMPT_RUN
+    assert secret_guard.is_secret_value(ident)
+    assert not secret_guard.is_secret_value("-".join(["abc"] * 20))
+    assert secret_guard.is_secret_value("x " * (secret_guard.MAX_VALUE_CHARS // 2 + 1))
+
+
+def test_identifier_and_path_exemption_rules_are_unchanged():
+    ok = [
+        "llm-gpu-server-example-review-lane-alpha-beta-gamma",
+        "MR_ALPHA_SERVER_EXAMPLE_SUDO_PASSWORD_REFERENCE_X",
+        "/srv/models/example-review/llm-gpu-server-alpha/delta",
+        "//srv/models/Example/llm-gpu-server-alpha-beta-gamma//",
+        "aa_bb_cc_dd_ee_ff_gg_hh_ii_jj_kk_ll_mm_nn_oo_pp",
+    ]
+    bad = [
+        "llm-gpu-server-example-review-lane-alpha-betaGamma",  # camelCase word is not a word
+        "-llm-gpu-server-example-review-lane-alpha-beta-gamma",  # leading separator
+        "llm-gpu-server-example-review-lane-alpha-beta-gamma-",  # trailing separator
+        "llm+gpu-server-example-review-lane-alpha-beta-gamma",  # '+' is no separator
+        "/srv/models/example-review/llm-gpu-server-alpha/delta+",
+        "ab-" + "x" * 37,  # two words only and an alphanumeric stretch > 32
+    ]
+    for s in ok:
+        assert not secret_guard.is_secret_value(s), s
+    for s in bad:
+        assert secret_guard.is_secret_value(s), s

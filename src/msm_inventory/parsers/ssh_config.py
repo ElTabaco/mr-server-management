@@ -11,7 +11,8 @@ Layout (blank line = exactly one empty line between blocks; two in a row -> Pars
     <blank>
     # ===== GROUP: <name> =====                  -> SshGroup
     # <group comment lines>
-    [<blank>]
+    [<blank>]                                    -> SshGroup.blank_after_comment (B4B5:r6: both forms exist;
+                                                    recorded so a regeneration is byte-identical)
     # <host comment lines>                       comment split rule below
     Host <pattern> [<pattern>...]                -> SshHost(names, comment_before, options)
         <Keyword> <value>                        4 spaces, keyword allowlist + value rule (validate.py)
@@ -51,6 +52,8 @@ class SshGroup:
     name: str
     comment: list[str] = field(default_factory=list)
     hosts: list[SshHost] = field(default_factory=list)
+    blank_after_comment: bool = True  # False: the first host block follows the group comment directly
+    line_no: int = 0
 
 
 @dataclass
@@ -140,7 +143,7 @@ def _group(par_list: list[list[tuple[int, str]]]) -> SshGroup:
     m = GROUP_RE.fullmatch(head)
     if not m:
         raise ParseError(head_no, "expected '# ===== GROUP: <name> ====='")
-    group = SshGroup(name=m.group(1))
+    group = SshGroup(name=m.group(1), line_no=head_no)
     for p_index, par in enumerate(par_list):
         body = par[1:] if p_index == 0 else par
         host_at = next((i for i, (_, line) in enumerate(body) if not line.startswith("#")), len(body))
@@ -159,6 +162,8 @@ def _group(par_list: list[list[tuple[int, str]]]) -> SshGroup:
             if p_index != 0:
                 raise ParseError(comments[0][0], "comment line not attributable to the group or the host")
             group.comment = [c for _, c in comments[:split]]
+        if p_index == 0:
+            group.blank_after_comment = False
         host = _host_block(body, host_at)
         host.comment_before = [c for _, c in comments[split:]]
         group.hosts.append(host)
@@ -168,6 +173,8 @@ def _group(par_list: list[list[tuple[int, str]]]) -> SshGroup:
 def parse(text: str) -> SshConfig:
     if not text.endswith("\n"):
         raise ParseError(max(1, text.count("\n") + 1), "file must end with a newline")
+    if text.endswith("\n\n"):
+        raise ParseError(text.count("\n"), "blank line at the end of the file")
     lines = text[:-1].split("\n")
     pars = _paragraphs(lines, 1)
     if not pars:
@@ -214,7 +221,7 @@ def parse(text: str) -> SshConfig:
         cfg.groups.append(_group(current))
     for g in cfg.groups:
         if g.name in seen:
-            raise ParseError(1, "duplicate group block")
+            raise ParseError(g.line_no, "duplicate group block")
         seen.add(g.name)
     names = [n for h in cfg.hosts for n in h.names]
     if len(names) != len(set(names)):

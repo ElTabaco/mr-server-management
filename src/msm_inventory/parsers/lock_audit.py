@@ -16,7 +16,7 @@ import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from msm_inventory.parsers.errors import ParseError
+from msm_inventory.parsers.errors import ParseError, refuse_constant
 
 __all__ = ["COLUMN_KEYS", "AuditLine", "canonical", "natural_key", "parse"]
 
@@ -77,8 +77,8 @@ def parse(text: str, known_hosts: Mapping[str, str] | None = None) -> list[Audit
         if raw.strip() == "":
             raise ParseError(line_no, "blank audit line")
         try:
-            line = json.loads(raw, object_pairs_hook=_object_pairs)
-        except ValueError:
+            line = json.loads(raw, object_pairs_hook=_object_pairs, parse_constant=refuse_constant)
+        except (ValueError, RecursionError):
             raise ParseError(line_no, "audit line is not valid JSON") from None
         if not isinstance(line, dict):
             raise ParseError(line_no, "audit line is not a JSON object")
@@ -89,6 +89,10 @@ def parse(text: str, known_hosts: Mapping[str, str] | None = None) -> list[Audit
         if host_text is not None and not isinstance(host_text, str):
             raise ParseError(line_no, "audit line 'host' must be a string")
         canon = canonical(line)
+        try:
+            canon.encode("utf-8")
+        except UnicodeEncodeError:
+            raise ParseError(line_no, "audit line is not encodable as UTF-8") from None
         seen[canon] = seen.get(canon, 0) + 1
         host = known_hosts.get(host_text) if known_hosts is not None and host_text is not None else None
         out.append(AuditLine(line_no, line, list(line), natural_key(line, seen[canon]), host_text, host))

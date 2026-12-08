@@ -13,7 +13,7 @@
   "u2028",
   "yaml_python_tag"
  ],
- "doc": "Every kind carries every payload. expect=reject: validate.check(kind, value) raises ValidationError; expect=allow: it passes (why = the rendering rule that makes it inert).",
+ "doc": "Every kind carries every payload. expect=reject: validate.check(kind, value) raises ValidationError; expect=allow: it passes (why = the rendering rule that makes it inert). Comment values start with '# ' (B4B5:c1: a comment line must start with '#').",
  "entries": [
   {
    "kind": "host_name",
@@ -84,7 +84,7 @@
   {
    "kind": "host_name",
    "payload": "u2028",
-   "value": "mr-alpha\u2028X",
+   "value": "mr-alpha X",
    "expect": "reject"
   },
   {
@@ -222,7 +222,7 @@
   {
    "kind": "alias",
    "payload": "u2028",
-   "value": "alpha\u2028X",
+   "value": "alpha X",
    "expect": "reject"
   },
   {
@@ -306,7 +306,7 @@
   {
    "kind": "group_name",
    "payload": "u2028",
-   "value": "group-a\u2028X",
+   "value": "group-a X",
    "expect": "reject"
   },
   {
@@ -384,7 +384,7 @@
   {
    "kind": "exception_id",
    "payload": "u2028",
-   "value": "example-exception\u2028X",
+   "value": "example-exception X",
    "expect": "reject"
   },
   {
@@ -468,7 +468,7 @@
   {
    "kind": "record_name",
    "payload": "u2028",
-   "value": "mr-alpha\u2028X",
+   "value": "mr-alpha X",
    "expect": "reject"
   },
   {
@@ -546,7 +546,7 @@
   {
    "kind": "ssh_pattern",
    "payload": "u2028",
-   "value": "mr-alpha\u2028X",
+   "value": "mr-alpha X",
    "expect": "reject"
   },
   {
@@ -654,7 +654,7 @@
   {
    "kind": "ssh_keyword",
    "payload": "u2028",
-   "value": "User\u2028X",
+   "value": "User X",
    "expect": "reject"
   },
   {
@@ -780,7 +780,7 @@
   {
    "kind": "ssh_option.HostName",
    "payload": "u2028",
-   "value": "host-a.example\u2028X",
+   "value": "host-a.example X",
    "expect": "reject"
   },
   {
@@ -864,7 +864,7 @@
   {
    "kind": "ssh_option.User",
    "payload": "u2028",
-   "value": "admin\u2028X",
+   "value": "admin X",
    "expect": "reject"
   },
   {
@@ -948,7 +948,7 @@
   {
    "kind": "ssh_option.IdentityFile",
    "payload": "u2028",
-   "value": "/opt/example/ssh/key-a\u2028X",
+   "value": "/opt/example/ssh/key-a X",
    "expect": "reject"
   },
   {
@@ -1038,7 +1038,7 @@
   {
    "kind": "ssh_option.UserKnownHostsFile",
    "payload": "u2028",
-   "value": "/opt/example/ssh/known_hosts\u2028X",
+   "value": "/opt/example/ssh/known_hosts X",
    "expect": "reject"
   },
   {
@@ -1110,7 +1110,7 @@
   {
    "kind": "ssh_option.PreferredAuthentications",
    "payload": "u2028",
-   "value": "publickey,password\u2028X",
+   "value": "publickey,password X",
    "expect": "reject"
   },
   {
@@ -1206,7 +1206,7 @@
   {
    "kind": "ssh_option.StrictHostKeyChecking",
    "payload": "u2028",
-   "value": "accept-new\u2028X",
+   "value": "accept-new X",
    "expect": "reject"
   },
   {
@@ -1284,7 +1284,7 @@
   {
    "kind": "ssh_option.BatchMode",
    "payload": "u2028",
-   "value": "yes\u2028X",
+   "value": "yes X",
    "expect": "reject"
   },
   {
@@ -1362,7 +1362,7 @@
   {
    "kind": "ssh_option.ConnectTimeout",
    "payload": "u2028",
-   "value": "10\u2028X",
+   "value": "10 X",
    "expect": "reject"
   },
   {
@@ -1458,7 +1458,7 @@
   {
    "kind": "ssh_option.HostKeyAlias",
    "payload": "u2028",
-   "value": "mr-alpha\u2028X",
+   "value": "mr-alpha X",
    "expect": "reject"
   },
   {
@@ -1530,7 +1530,7 @@
   {
    "kind": "secret_name",
    "payload": "u2028",
-   "value": "MR_ALPHA_SSH_PASSWORD\u2028X",
+   "value": "MR_ALPHA_SSH_PASSWORD X",
    "expect": "reject"
   },
   {
@@ -1626,7 +1626,7 @@
   {
    "kind": "attribute_key",
    "payload": "u2028",
-   "value": "cpu_model\u2028X",
+   "value": "cpu_model X",
    "expect": "reject"
   },
   {
@@ -1721,7 +1721,7 @@
   {
    "kind": "text",
    "payload": "u2028",
-   "value": "Owner approved maintenance\u2028X",
+   "value": "Owner approved maintenance X",
    "expect": "reject"
   },
   {
@@ -1739,19 +1739,19 @@
   {
    "kind": "text",
    "payload": "extra",
-   "value": "del\u007f",
+   "value": "del",
    "expect": "reject"
   },
   {
    "kind": "text",
    "payload": "extra",
-   "value": "c1\u0085",
+   "value": "c1",
    "expect": "reject"
   },
   {
    "kind": "text",
    "payload": "extra",
-   "value": "para\u2029x",
+   "value": "para x",
    "expect": "reject"
   },
   {
@@ -1763,84 +1763,85 @@
   {
    "kind": "text",
    "payload": "extra",
-   "value": "\u00dcn\u00efc\u00f8d\u00e9 \u2713",
+   "value": "Ünïcødé ✓",
    "expect": "allow"
   },
   {
    "kind": "comment",
    "payload": "valid_base",
-   "value": "GPU node, do not reboot",
-   "expect": "allow"
+   "value": "# GPU node, do not reboot",
+   "expect": "allow",
+   "why": "A comment line starts with '#' (B4B5:c1), so the rest of the line is inert in every renderer."
   },
   {
    "kind": "comment",
    "payload": "newline_proxycommand",
-   "value": "GPU node, do not reboot\n    ProxyCommand /bin/sh -c id",
+   "value": "# GPU node, do not reboot\n    ProxyCommand /bin/sh -c id",
    "expect": "reject"
   },
   {
    "kind": "comment",
    "payload": "carriage_return",
-   "value": "GPU node, do not reboot\rX",
+   "value": "# GPU node, do not reboot\rX",
    "expect": "reject"
   },
   {
    "kind": "comment",
    "payload": "match_all",
-   "value": "GPU node, do not reboot\nMatch all",
+   "value": "# GPU node, do not reboot\nMatch all",
    "expect": "reject"
   },
   {
    "kind": "comment",
    "payload": "include",
-   "value": "GPU node, do not reboot\nInclude /tmp/evil.conf",
+   "value": "# GPU node, do not reboot\nInclude /tmp/evil.conf",
    "expect": "reject"
   },
   {
    "kind": "comment",
    "payload": "quote_import",
-   "value": "GPU node, do not reboot\"); __import__('os').system('id'); (\"",
+   "value": "# GPU node, do not reboot\"); __import__('os').system('id'); (\"",
    "expect": "allow",
-   "why": "rendered as '# '+text (ssh), repr() (ssh-sudo), json (registry); quotes are inert"
+   "why": "rendered as '# '+text (ssh), repr() (ssh-sudo), json (registry); quotes are inert A comment line starts with '#' (B4B5:c1), so the rest of the line is inert in every renderer."
   },
   {
    "kind": "comment",
    "payload": "space_hash",
-   "value": "GPU node, do not reboot #x",
+   "value": "# GPU node, do not reboot #x",
    "expect": "allow",
-   "why": "comments/owner texts may contain ' #'; only registry values reject it"
+   "why": "comments/owner texts may contain ' #'; only registry values reject it A comment line starts with '#' (B4B5:c1), so the rest of the line is inert in every renderer."
   },
   {
    "kind": "comment",
    "payload": "pipe",
-   "value": "GPU node, do not reboot|x",
+   "value": "# GPU node, do not reboot|x",
    "expect": "allow",
-   "why": "plain text; only markdown cells escape it"
+   "why": "plain text; only markdown cells escape it A comment line starts with '#' (B4B5:c1), so the rest of the line is inert in every renderer."
   },
   {
    "kind": "comment",
    "payload": "comment_close",
-   "value": "GPU node, do not reboot-->",
+   "value": "# GPU node, do not reboot-->",
    "expect": "allow",
-   "why": "only markdown cells sit inside the generated HTML-comment markers"
+   "why": "only markdown cells sit inside the generated HTML-comment markers A comment line starts with '#' (B4B5:c1), so the rest of the line is inert in every renderer."
   },
   {
    "kind": "comment",
    "payload": "yaml_python_tag",
-   "value": "!!python/object/apply:os.system ['id']",
+   "value": "# !!python/object/apply:os.system ['id']",
    "expect": "allow",
-   "why": "servers.yaml is written with yaml.safe_dump, which quotes the string"
+   "why": "servers.yaml is written with yaml.safe_dump, which quotes the string A comment line starts with '#' (B4B5:c1), so the rest of the line is inert in every renderer."
   },
   {
    "kind": "comment",
    "payload": "nul",
-   "value": "GPU node, do not reboot\u0000",
+   "value": "# GPU node, do not reboot\u0000",
    "expect": "reject"
   },
   {
    "kind": "comment",
    "payload": "u2028",
-   "value": "GPU node, do not reboot\u2028X",
+   "value": "# GPU node, do not reboot X",
    "expect": "reject"
   },
   {
@@ -1916,7 +1917,7 @@
   {
    "kind": "markdown_cell",
    "payload": "u2028",
-   "value": "ssh key\u2028X",
+   "value": "ssh key X",
    "expect": "reject"
   },
   {
@@ -1998,7 +1999,7 @@
   {
    "kind": "registry_value",
    "payload": "u2028",
-   "value": "review session\u2028X",
+   "value": "review session X",
    "expect": "reject"
   },
   {

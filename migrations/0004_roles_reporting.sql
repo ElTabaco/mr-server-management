@@ -62,17 +62,33 @@ END $$;
 
 -- ------------------------------------------------------------------------------------------- mentions
 -- msm_mention_pattern(term): case-insensitive whole-token regex. Leading boundary: start or a character outside
--- [a-z0-9_.-]. Trailing boundary: for a host name, end or a character outside [a-z0-9_-] - so a '.' after the name
+-- [a-z0-9_-] for a host name - a '.' before it counts (B4B5:r1: sub-labels such as nas.<name>.lan are mentions) -
+-- and outside [a-z0-9_.-] for an IPv4 term (a longer dotted number ending in 192.0.2.1 never matches it). Trailing boundary: for a host name, end or a character outside [a-z0-9_-] - so a '.' after the name
 -- matches, i.e. FQDN forms <name>.lan, <name>.local, <name>.<any domain> and a sentence-ending '.' (B3:r1); for an
 -- IPv4 term a '.' counts only when no letter/digit follows (192.0.2.1 never matches 192.0.2.10); an IPv6 term
 -- (contains ':') also treats ':' as part of the token. mr-alpha never matches mr-alpha-server.
 CREATE FUNCTION msm_mention_pattern(term text) RETURNS text
     LANGUAGE sql IMMUTABLE PARALLEL SAFE
-    RETURN CASE WHEN btrim(term) ~ ':' THEN '(^|[^a-z0-9_.:-])' ELSE '(^|[^a-z0-9_.-])' END
+    RETURN CASE WHEN btrim(term) ~ ':' THEN '(^|[^a-z0-9_.:-])'
+                WHEN btrim(term) ~ '^[0-9.]+$' THEN '(^|[^a-z0-9_.-])'
+                ELSE '(^|[^a-z0-9_-])' END
         || regexp_replace(btrim(term), '([^a-zA-Z0-9])', '\\\1', 'g')
         || CASE WHEN btrim(term) ~ '^[0-9.]+$' THEN '($|[^a-z0-9_.-]|\.($|[^a-z0-9]))'
                 WHEN btrim(term) ~ ':' THEN '($|[^a-z0-9_.:-]|\.($|[^a-z0-9]))'
                 ELSE '($|[^a-z0-9_-])' END;
+
+-- B4B5:r1: the DECODED strings of a JSON value - every object key and every string/number leaf at any depth.
+-- msm_find_mentions matches on these, never on the serialized form, where a newline or tab before a name is the
+-- escape '\n'/'\t' and its letter would glue onto the name.
+CREATE FUNCTION msm_json_strings(j jsonb) RETURNS SETOF text
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE
+    BEGIN ATOMIC
+        SELECT x.v #>> '{}' FROM jsonb_path_query(j, 'strict $.**') AS x(v)
+            WHERE jsonb_typeof(x.v) IN ('string', 'number')
+        UNION ALL
+        SELECT k.key FROM jsonb_path_query(j, 'strict $.**') AS x(v),
+            LATERAL jsonb_object_keys(CASE WHEN jsonb_typeof(x.v) = 'object' THEN x.v END) AS k(key);
+    END;
 
 -- Every column msm_find_mentions scans, derived from information_schema (B3:r1): each text, varchar, text[],
 -- json(b), inet/cidr (and inet[]) column of every public base table, so a new column is covered without editing
@@ -96,7 +112,9 @@ CREATE FUNCTION msm_mention_columns()
                     WHEN c.data_type = 'ARRAY' AND c.udt_name = '_inet'
                         THEN format('(SELECT string_agg(host(x), E''\n'') FROM unnest(%I) AS u(x))', c.column_name)
                     WHEN c.data_type = 'ARRAY' THEN format('array_to_string(%I, E''\n'')', c.column_name)
-                    WHEN c.data_type IN ('jsonb', 'json') THEN format('%I::text', c.column_name)
+                    WHEN c.data_type IN ('jsonb', 'json')
+                        THEN format('(SELECT string_agg(u.s, E''\n'') FROM public.msm_json_strings(%I::jsonb) AS u(s))',
+                                    c.column_name)
                     ELSE format('%I', c.column_name) END
         FROM information_schema.columns c
         JOIN information_schema.tables t ON t.table_schema = c.table_schema AND t.table_name = c.table_name

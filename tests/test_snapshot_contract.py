@@ -301,3 +301,73 @@ def test_snapshot_module_is_stdlib_only():
     import sys
 
     assert mods <= set(sys.stdlib_module_names) | {"msm_inventory", "__future__"}, mods
+
+
+# ------------------------------ B4B5:c1 comment lines and artifact-text grammar
+
+NOT_COMMENTS = ["Match all", "    ProxyCommand none", "X = 1", "import os", "  - name: x", "", " # x"]
+
+
+@pytest.mark.parametrize("line", NOT_COMMENTS)
+def test_every_comment_list_refuses_a_line_without_a_hash(line):
+    doc = snapshot.normalize(minimal())
+    doc["groups"][0]["ssh_comment"] = ["# ok", line]
+    doc["hosts"][0]["artifacts"]["ssh_config"]["comment_before"] = ["# ok", line]
+    doc["hosts"][0]["artifacts"]["ssh_sudo"] = {"sort_order": 1, "names": [], "comment_before": [line]}
+    paths = {i.path for i in snapshot.validate(doc)}
+    assert "$.groups[0].ssh_comment[1]" in paths
+    assert "$.hosts[0].artifacts.ssh_config.comment_before[1]" in paths
+    assert "$.hosts[0].artifacts.ssh_sudo.comment_before[0]" in paths
+
+
+@pytest.mark.parametrize(
+    "slot",
+    [
+        ("ssh_config", "header"),
+        ("lock_registry", "header"),
+        ("lock_registry", "exceptions_comment"),
+        ("ssh_sudo", "password_login_comment"),
+        ("llm_registry", "header"),
+    ],
+)
+@pytest.mark.parametrize("line", NOT_COMMENTS)
+def test_comment_slots_refuse_non_comment_lines(slot, line):
+    doc = snapshot.normalize(minimal())
+    doc["artifact_texts"] = [{"artifact": slot[0], "slot": slot[1], "body": "# ok\n" + line}]
+    issues = snapshot.validate(doc)
+    assert [i.path for i in issues] == ["$.artifact_texts[0].body"], issues
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Host *\n    ProxyCommand none",
+        "Host *\nMatch all",
+        "Host x\n    User svcuser",
+        "# c\nHost *",
+        "Host *\n    User  svcuser",
+        "Host *\n  User svcuser",
+        "Host *\n    User svcuser x",
+        "Host *\n    User svcuser\n",
+    ],
+)
+def test_ssh_defaults_slot_follows_the_renderer_grammar(body):
+    doc = snapshot.normalize(minimal())
+    doc["artifact_texts"][1]["body"] = body
+    assert [i.path for i in snapshot.validate(doc)] == ["$.artifact_texts[1].body"]
+
+
+def test_an_empty_comment_slot_is_allowed():
+    doc = snapshot.normalize(minimal())
+    doc["artifact_texts"].append({"artifact": "llm_registry", "slot": "header", "body": ""})
+    assert snapshot.validate(doc) == []
+
+
+def test_groups_carry_the_ssh_blank_line_layout():
+    """B4B5:r6 - the blank line between a group comment and its first host is stored (default: present)."""
+    doc = snapshot.normalize(minimal())
+    assert all(g["ssh_blank_after_comment"] is True for g in doc["groups"])
+    doc["groups"][0]["ssh_blank_after_comment"] = False
+    assert snapshot.validate(doc) == []
+    doc["groups"][0]["ssh_blank_after_comment"] = "no"
+    assert [i.path for i in snapshot.validate(doc)] == ["$.groups[0].ssh_blank_after_comment"]

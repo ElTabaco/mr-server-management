@@ -186,6 +186,8 @@ BEGIN
         WHERE hl.host_id = p_host_id;
     RETURN QUERY SELECT hl.state, hl.lock_seq FROM host_lock hl WHERE hl.host_id = p_host_id;
 END $$;
+-- B4B5:d1 - no PUBLIC EXECUTE window before 0004's grants (a SECURITY DEFINER function).
+REVOKE ALL ON FUNCTION msm_lock_change FROM PUBLIC;
 
 -- ------------------------------------------------------------------------------------------- LLM, backup
 

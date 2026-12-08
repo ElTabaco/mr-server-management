@@ -149,7 +149,18 @@ def test_non_ascii_keyword_spellings_are_refused(kw):
 
 
 @pytest.mark.parametrize(
-    "value", ["a\ud800b", "x\u202ey", "x\u2066y", "a\u200bb", "\ufeffbom", "x\u200fy", "a\u2069b"]
+    "value",
+    [
+        "a\ud800b",
+        "x\u202ey",
+        "x\u2066y",
+        "a\u200bb",
+        "\ufeffbom",
+        "x\u200fy",
+        "a\u2069b",
+        "x\u061cy",
+        "x\u180ey",
+    ],
 )
 @pytest.mark.parametrize("kind", ["text", "comment", "markdown_cell", "registry_value"])
 def test_surrogates_bidi_and_zero_width_controls_are_refused(kind, value):
@@ -166,3 +177,17 @@ def test_non_finite_registry_numbers_are_refused():
 def test_markdown_cell_escape_handles_a_trailing_backslash():
     assert validate.escape_markdown_cell("a\\") == "a\\\\"
     assert validate.escape_markdown_cell("a\\|b") == "a\\\\\\|b"
+
+
+# ---------------------------------------------------------------- B4B5:c1
+
+
+@pytest.mark.parametrize("line", ["Match all", "    ProxyCommand none", "X = 1", "  - name: x", "", " # x"])
+def test_a_comment_must_start_with_a_hash(line):
+    with pytest.raises(validate.ValidationError):
+        validate.check_comment(line)
+
+
+@pytest.mark.parametrize("line", ["#", "# x", "#x", "# Match all"])
+def test_hash_lines_are_comments(line):
+    assert validate.check_comment(line) == line

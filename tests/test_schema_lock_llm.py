@@ -223,3 +223,11 @@ def test_migration_switched_is_one_way_without_the_guc(db):
 def test_other_settings_are_free_json(db):
     db.execute("INSERT INTO setting (key, value) VALUES ('ui.page_size', %s)", (json.dumps(50),))
     db.execute("UPDATE setting SET value = '60' WHERE key = 'ui.page_size'")
+
+
+def test_security_definer_lock_change_is_not_public_from_its_own_migration(db):
+    """B4B5:d1 - 0002 revokes PUBLIC EXECUTE itself (no window until 0004)."""
+    from pathlib import Path
+
+    text = (Path(__file__).resolve().parent.parent / "migrations" / "0002_lock_llm.sql").read_text("utf-8")
+    assert "REVOKE ALL ON FUNCTION msm_lock_change" in text and "FROM PUBLIC" in text

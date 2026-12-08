@@ -140,3 +140,55 @@ def test_parse_error_never_echoes_the_value():
     with pytest.raises(ParseError) as exc:
         llm_registry.parse(_replace("    state: serving\n", f"    state: [{planted}\n"))
     assert planted not in str(exc.value)
+
+
+# ------------------------------ B4B5 rework (r2/y1 aliases, r3 malformed input)
+
+HEADER = "# h\n"
+
+
+def _bounded_parse(text: str, seconds: float = 2.0):
+    """Parse with a wall-clock bound: a hang becomes a test failure instead of a stuck suite."""
+    import signal
+
+    def _alarm(signum, frame):
+        raise TimeoutError("parser did not return")
+
+    old = signal.signal(signal.SIGALRM, _alarm)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        return llm_registry.parse(text)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old)
+
+
+def _bomb(levels: int = 25) -> str:
+    lines = ["servers:", "  a:", "    l0: &l0 [x]"]
+    lines += [f"    l{i}: &l{i} [*l{i - 1}, *l{i - 1}]" for i in range(1, levels)]
+    return HEADER + "\n".join(lines) + "\n"
+
+
+MALFORMED = {
+    "self_ref_sequence": HEADER + "servers:\n  a:\n    x: &v [*v]\n",
+    "self_ref_mapping": HEADER + "servers:\n  a: &v\n    x: *v\n",
+    "alias_fan_out": _bomb(),
+    "plain_alias": HEADER + "servers:\n  a:\n    x: &v 1\n    y: *v\n",
+    "merge_key_record": HEADER + "servers:\n  a:\n    <<: {x: 1}\n",
+    "merge_key_root": HEADER + "<<: {servers: {a: {x: 1}}}\n",
+    "impossible_date": HEADER + "servers:\n  a:\n    last_verified: 2026-13-45\n",
+    "bad_int_tag": HEADER + "servers:\n  a:\n    n: !!int abc\n",
+    "huge_int": HEADER + "servers:\n  a:\n    n: " + "9" * 5000 + "\n",
+    "deep_nesting": HEADER + "servers:\n  a:\n    x: " + "[" * 3000 + "]" * 3000 + "\n",
+    "deep_block_nesting": HEADER
+    + "servers:\n  a:\n"
+    + "".join("  " * (i + 2) + f"k{i}:\n" for i in range(80)),
+    "document_marker": HEADER + "---\nservers:\n  a:\n    x: 1\n",
+}
+
+
+@pytest.mark.parametrize("name", sorted(MALFORMED))
+def test_malformed_yaml_raises_parse_error_quickly(name):
+    with pytest.raises(ParseError) as exc:
+        _bounded_parse(MALFORMED[name])
+    assert exc.value.line_no >= 1

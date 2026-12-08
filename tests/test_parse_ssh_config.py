@@ -181,3 +181,36 @@ def test_parse_error_never_echoes_the_value():
     with pytest.raises(ParseError) as exc:
         ssh_config.parse(_replace("    User nasuser", f"    User {planted}!"))
     assert planted not in str(exc.value)
+
+
+# ------------------------------ B4B5 rework (r6 blank-line layout, r13 line no)
+
+
+def _group(cfg, name):
+    return next(g for g in cfg.groups if g.name == name)
+
+
+def test_blank_line_after_the_group_comment_is_recorded():
+    with_blank = ssh_config.parse(TEXT)
+    without = ssh_config.parse(_replace("# cluster workloads only\n\n", "# cluster workloads only\n"))
+    assert _group(with_blank, "cluster").blank_after_comment is True
+    assert _group(without, "cluster").blank_after_comment is False
+    assert (
+        _group(without, "cluster").hosts[0].comment_before
+        == _group(with_blank, "cluster").hosts[0].comment_before
+    )
+
+
+def test_a_trailing_blank_line_at_eof_fails_closed():
+    with pytest.raises(ParseError) as exc:
+        ssh_config.parse(TEXT + "\n")
+    assert exc.value.line_no == TEXT.count("\n") + 1
+
+
+def test_duplicate_group_block_names_its_header_line():
+    first = TEXT.index("# ===== GROUP: cluster =====")
+    block_end = TEXT.index("# ===== GROUP:", first + 1)
+    text = TEXT + "\n" + TEXT[first:block_end].rstrip("\n") + "\n"
+    with pytest.raises(ParseError) as exc:
+        ssh_config.parse(text)
+    assert exc.value.line_no == TEXT.count("\n") + 2

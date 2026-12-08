@@ -55,7 +55,13 @@ _TOP_LISTS = (
     "lock_exceptions",
     "lock_audit",
 )
-_GROUP = {"description": None, "usage_rule": None, "hard_restriction": None, "sort_order": None}
+_GROUP = {
+    "description": None,
+    "usage_rule": None,
+    "hard_restriction": None,
+    "sort_order": None,
+    "ssh_blank_after_comment": True,  # B4B5:r6 - SSH config: blank line between group comment and hosts
+}
 _GROUP_LISTS = ("ssh_comment",)
 _VAULT = {"heading": None}
 _VAULT_LISTS = ("intro", "columns")
@@ -323,34 +329,19 @@ def _check_artifact_text(c: _Checker, path: str, t: dict) -> None:
     if not isinstance(body, str):
         c.add(f"{path}.body", "artifact_text", "body must be a string")
         return
-    lines = body.split("\n")
-    for line in lines:
-        if not c.kind(f"{path}.body", "text", line):
-            return
-    if (t["artifact"], t["slot"]) == ("ssh_config", "header") and any(
-        line and not line.startswith("#") for line in lines
-    ):
-        c.add(f"{path}.body", "artifact_text", "ssh_config.header may contain comment lines only")
-    if (t["artifact"], t["slot"]) == ("ssh_config", "defaults"):
-        if lines[0] != "Host *":
-            c.add(f"{path}.body", "artifact_text", "ssh_config.defaults must be one 'Host *' block")
-            return
-        for line in lines[1:]:
-            parts = line.strip().split(None, 1)
-            if not line.startswith("    ") or len(parts) != 2:
-                c.add(f"{path}.body", "artifact_text", "defaults lines must be '    Keyword value'")
-                return
-            try:
-                v.check_ssh_option(parts[0], parts[1])
-            except v.ValidationError as exc:
-                c.add(f"{path}.body", "ssh_option", exc.reason)
-                return
+    lines = body.split("\n") if body else []  # "" = an empty slot (no lines)
+    try:  # B4B5:c1 - the renderer grammar of the slot (comment lines only, or the 'Host *' block)
+        v.check_artifact_text(t["artifact"], t["slot"], lines)
+    except v.ValidationError as exc:
+        c.add(f"{path}.body", exc.kind, exc.reason)
 
 
 def _check_group(c: _Checker, path: str, g: dict) -> None:
     c.kind(f"{path}.name", "group_name", g.get("name"), nullable=False)
     c.texts(path, g, ("description", "usage_rule", "hard_restriction"))
     c.lines(f"{path}.ssh_comment", g.get("ssh_comment", []), "comment")
+    if not isinstance(g.get("ssh_blank_after_comment", True), bool):
+        c.add(f"{path}.ssh_blank_after_comment", "structure", "must be a boolean")
     vault = c.mapping(f"{path}.vault", g.get("vault"), nullable=True)
     if vault is not None:
         c.kind(f"{path}.vault.heading", "text", vault.get("heading"))

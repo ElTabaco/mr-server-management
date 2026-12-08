@@ -12,3 +12,8 @@ class ParseError(ValueError):
         super().__init__(f"line {line_no}: {msg}")
         self.line_no = line_no
         self.msg = msg
+
+
+def refuse_constant(name: str) -> None:
+    """json.loads(parse_constant=...): NaN/Infinity are not JSON (and not portable to jsonb) - B4B5:r9."""
+    raise ValueError(f"non-finite JSON constant {name}")

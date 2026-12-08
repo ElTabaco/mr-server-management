@@ -13,6 +13,13 @@ value): invalid YAML or an unsafe tag, a duplicate mapping key anywhere (safe_lo
 last one), another root key, a comment line after the header (a regeneration would drop it), a bad record
 name, a record that is not a mapping, a YAML-only value without a wire form (TagError) or a reserved key
 (RecordError).
+
+Hostile input (B4B5:r2/r3/y1): the event stream is checked BEFORE anything is composed - anchors and
+aliases are refused outright (no alias can make the node graph cyclic or expand a billion-laughs bomb), so
+are explicit document markers ('---', '...') and nesting deeper than MAX_DEPTH; merge keys ('<<') are
+refused after composing.
+Every other failure while composing or constructing (an impossible date, '!!int abc', an over-long integer,
+recursion) becomes ParseError with the line of the offending node.
 """
 
 from __future__ import annotations
@@ -25,6 +32,8 @@ from msm_inventory.parsers.errors import ParseError
 __all__ = ["ROOT_KEY", "LlmRecord", "LlmRegistry", "YamlUnavailable", "parse"]
 
 ROOT_KEY = "servers"
+MAX_DEPTH = 64
+MERGE_TAG = "tag:yaml.org,2002:merge"
 
 
 class YamlUnavailable(RuntimeError):
@@ -60,13 +69,38 @@ def _mark_line(exc: Exception) -> int:
     return mark.line + 1 if mark is not None else 1
 
 
-def _check_duplicate_keys(yaml, node) -> None:
+def _check_events(yaml, text: str) -> None:
+    """Refuse anchors, aliases, explicit document markers and deep nesting from the event stream."""
+    depth = 0
+    try:
+        for event in yaml.parse(text, Loader=yaml.SafeLoader):
+            line = event.start_mark.line + 1
+            if isinstance(event, yaml.AliasEvent) or getattr(event, "anchor", None) is not None:
+                raise ParseError(line, "YAML anchors/aliases are not supported")
+            if isinstance(event, yaml.DocumentStartEvent | yaml.DocumentEndEvent) and event.explicit:
+                raise ParseError(line, "explicit YAML document markers are not supported")
+            if isinstance(event, yaml.CollectionStartEvent):
+                depth += 1
+                if depth > MAX_DEPTH:
+                    raise ParseError(line, f"nesting deeper than {MAX_DEPTH} levels")
+            elif isinstance(event, yaml.CollectionEndEvent):
+                depth -= 1
+    except yaml.YAMLError as exc:
+        raise ParseError(_mark_line(exc), "invalid YAML or an unsafe tag") from None
+    except RecursionError:
+        raise ParseError(1, "YAML nesting too deep") from None
+
+
+def _check_nodes(yaml, node) -> None:
+    """Duplicate mapping keys and merge keys anywhere (the graph is a tree: aliases were refused)."""
     stack = [node]
     while stack:
         current = stack.pop()
         if isinstance(current, yaml.MappingNode):
             seen: set = set()
             for key, value in current.value:
+                if key.tag == MERGE_TAG:
+                    raise ParseError(key.start_mark.line + 1, "YAML merge keys are not supported")
                 ident = (key.tag, key.value) if isinstance(key, yaml.ScalarNode) else id(key)
                 if ident in seen:
                     raise ParseError(key.start_mark.line + 1, "duplicate mapping key")
@@ -74,6 +108,33 @@ def _check_duplicate_keys(yaml, node) -> None:
                 stack.extend((key, value))
         elif isinstance(current, yaml.SequenceNode):
             stack.extend(current.value)
+
+
+def _load(yaml, text: str):
+    """(root node, data) through one SafeLoader; construction errors carry the node's line."""
+
+    class _Loader(yaml.SafeLoader):
+        def construct_object(self, node, deep=False):
+            try:
+                return super().construct_object(node, deep)
+            except (ValueError, TypeError, OverflowError) as exc:
+                if isinstance(exc, ParseError):
+                    raise
+                raise ParseError(node.start_mark.line + 1, "value cannot be constructed") from None
+
+    loader = _Loader(text)
+    try:
+        root_node = loader.get_single_node()
+        if root_node is None:
+            return None, None
+        _check_nodes(yaml, root_node)
+        return root_node, loader.construct_document(root_node)
+    except yaml.YAMLError as exc:
+        raise ParseError(_mark_line(exc), "invalid YAML or an unsafe tag") from None
+    except RecursionError:
+        raise ParseError(1, "YAML nesting too deep") from None
+    finally:
+        loader.dispose()
 
 
 def parse(text: str) -> LlmRegistry:
@@ -88,21 +149,19 @@ def parse(text: str) -> LlmRegistry:
         in_header = False
         if line.lstrip().startswith("#"):
             raise ParseError(line_no, "comment line after the header (a regeneration would drop it)")
-    try:
-        root_node = yaml.compose(text, Loader=yaml.SafeLoader)
-        data = yaml.safe_load(text)
-    except yaml.YAMLError as exc:
-        raise ParseError(_mark_line(exc), "invalid YAML or an unsafe tag") from None
+    _check_events(yaml, text)
+    root_node, data = _load(yaml, text)
     if root_node is None or not isinstance(root_node, yaml.MappingNode) or not isinstance(data, dict):
         raise ParseError(len(reg.header) + 1, f"document root must be a mapping with the key '{ROOT_KEY}'")
-    _check_duplicate_keys(yaml, root_node)
     root_lines = {
         k.value: k.start_mark.line + 1 for k, _ in root_node.value if isinstance(k, yaml.ScalarNode)
     }
     if list(data) != [ROOT_KEY]:
         bad = next((k for k in data if k != ROOT_KEY), None)
         raise ParseError(root_lines.get(bad, 1), f"the root mapping must hold exactly the key '{ROOT_KEY}'")
-    servers_node = next(v for k, v in root_node.value if k.value == ROOT_KEY)
+    servers_node = next((v for k, v in root_node.value if k.value == ROOT_KEY), None)
+    if servers_node is None:
+        raise ParseError(1, f"the root mapping must hold exactly the key '{ROOT_KEY}'")
     servers = data[ROOT_KEY]
     if servers is None:
         return reg
@@ -126,5 +185,7 @@ def parse(text: str) -> LlmRegistry:
             raise ParseError(line_no, f"value without a JSON wire form ({exc})") from None
         except llm_record.RecordError as exc:
             raise ParseError(line_no, f"record cannot be split ({exc})") from None
+        except (ValueError, RecursionError):
+            raise ParseError(line_no, "record cannot be converted") from None
         reg.records.append(LlmRecord(name, record, parts, line_no))
     return reg

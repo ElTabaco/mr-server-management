@@ -143,6 +143,15 @@ def _cells(line: str, line_no: int) -> list[str]:
     return cells
 
 
+def _is_host_header(line: str, line_no: int) -> bool:
+    """B4B5:r5 - a table whose first header cell is 'Host' after stripping the padding is a host table."""
+    try:
+        cells = _cells(line, line_no)
+    except ParseError:
+        return False
+    return bool(cells) and cells[0] == "Host"
+
+
 def _table(lines: list[str], first_no: int, section: GroupSection) -> None:
     if len(lines) < 2:
         raise ParseError(first_no, "a host table needs a header row and a separator row")
@@ -211,6 +220,11 @@ def _check_markers(lines: list[str]) -> None:
 def _section(heading_no: int, body: list[str]) -> GroupSection | OtherSection:
     """body = the lines after the heading line up to the next '## ' heading."""
     begin_idx = next((i for i, line in enumerate(body) if BEGIN_RE.fullmatch(line)), None)
+    indented = next(
+        (i for i, line in enumerate(body) if line[:1].isspace() and line.lstrip().startswith("|")), None
+    )
+    if indented is not None:  # B4B5:r5 - never skip an indented table silently
+        raise ParseError(heading_no + 1 + indented, "a table line must not be indented")
     table_idx = [i for i, line in enumerate(body) if line.startswith("|")]
     if begin_idx is None:
         runs: list[list[int]] = []
@@ -219,7 +233,7 @@ def _section(heading_no: int, body: list[str]) -> GroupSection | OtherSection:
                 runs[-1].append(i)
             else:
                 runs.append([i])
-        host_runs = [r for r in runs if body[r[0]].startswith("| Host |") or body[r[0]].startswith("|Host|")]
+        host_runs = [r for r in runs if _is_host_header(body[r[0]], heading_no + 1 + r[0])]
         if not host_runs:
             return OtherSection("", heading_no)
         if len(host_runs) > 1:

@@ -160,3 +160,28 @@ def test_parse_error_never_echoes_the_value():
     with pytest.raises(ParseError) as exc:
         ssh_sudo.parse(_replace('("mr-beta-server", "mr-beta")', f'("mr-beta-server", "{planted} x")'))
     assert planted not in str(exc.value)
+
+
+# ------------------------------ B4B5 rework (r4 one item per line, r7 canonical)
+
+BETA = '    "MR_BETA_SUDO_PASSWORD": ("mr-beta-server", "mr-beta"),'
+
+
+@pytest.mark.parametrize(
+    "new",
+    [
+        '    "MR_BETA_SUDO_PASSWORD": ("mr-beta-server", "mr-beta"), "MR_ZETA_SUDO_PASSWORD": ("a-b", "c"),',
+        '    "MR_BETA_SUDO_PASSWORD": ("a-b", "c-d"), "MR_BETA_SUDO_PASSWORD": ("mr-beta-server", "x"),',
+        "    \"MR_BETA_SUDO_PASSWORD\": ('mr-beta-server', 'mr-beta'),",
+        '    "MR_BETA_SUDO_PASSWORD": ("mr-beta-server" ,  "mr-beta" ),',
+        '    "MR_BETA_SUDO_PASSWORD": ("mr-beta-" "server", "mr-beta"),',
+        '    "MR_BETA_SUDO_\\x50ASSWORD": ("mr-beta-server", "mr-beta"),',
+        '    "MR_BETA_SUDO_PASSWORD": ("mr-beta-server", "mr-beta",),',
+        '    "MR_BETA_SUDO_PASSWORD": ("mr-beta-server", "mr-beta"),  ',
+    ],
+)
+def test_entry_lines_must_hold_one_canonical_item(new):
+    text = _replace(BETA, new)
+    with pytest.raises(ParseError) as exc:
+        ssh_sudo.parse(text)
+    assert exc.value.line_no == _line_no(text, new)

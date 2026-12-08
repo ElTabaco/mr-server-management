@@ -329,7 +329,7 @@ def _candidates(name, dt, udt):
     if dt in ("inet", "cidr") or udt == "_inet":
         return []
     if dt == "ARRAY":
-        return [[f"see {name}.local here"], [name]]
+        return [[f"see {name}.local here"], [name], [f"# see {name}.local here"]]
     if dt in ("jsonb", "json"):
         return [{"note": f"{name}.lan"}, [name], {name: True}]
     return [f"http://{name}.lan:8080/", name]
@@ -472,6 +472,8 @@ def test_find_mentions_reports_a_name_planted_in_every_scanned_column(db):
         "({n})",
         "{n}.",
         '"{n}"',
+        "nas.{n}.lan",
+        "a.{n}",
     ],
 )
 def test_find_mentions_matches_fqdn_and_url_forms(db, text):
@@ -480,7 +482,7 @@ def test_find_mentions_matches_fqdn_and_url_forms(db, text):
     assert ("host_group", "description") in _found(db, PLANTED)
 
 
-@pytest.mark.parametrize("text", ["{n}-2", "x{n}", "{n}_x", "a.{n}"])
+@pytest.mark.parametrize("text", ["{n}-2", "x{n}", "{n}_x", "a-{n}", "a_{n}"])
 def test_find_mentions_does_not_match_inside_longer_names(db, text):
     gid = f.group(db, "cluster")
     db.execute("UPDATE host_group SET description = %s WHERE id = %s", (text.format(n=PLANTED), gid))
@@ -678,3 +680,41 @@ def test_every_migration_run_resets_elevated_role_attributes(db):
     finally:
         db.execute("ALTER ROLE msm_app NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS")
         db.execute("REVOKE pg_write_all_data FROM msm_grafana")
+
+
+# ------------------------------ B4B5:r1 names inside JSON strings after escapes
+
+
+@pytest.mark.parametrize("sep", ["\n", "\t", "\r", "\u00e9", "\\", '"', "\u2003"])
+@pytest.mark.parametrize(
+    "target", ["event.detail", "lock_audit.details", "llm_server.layout", "host.attributes"]
+)
+def test_find_mentions_finds_a_name_after_an_escaped_character_in_json(db, target, sep):
+    hid = _sample(db)
+    text = f"line1{sep}{PLANTED} rest"
+    if target == "event.detail":
+        f.event(db, hid, detail={"note": text})
+    elif target == "lock_audit.details":
+        db.execute(
+            "INSERT INTO lock_audit (ts_text, action, host_text, source, natural_key, details)"
+            " VALUES ('t', 'note', 'x', 'api', %s, %s)",
+            ("e" * 64 + ":1", Jsonb({"k": [1, {"deep": text}]})),
+        )
+    elif target == "llm_server.layout":
+        db.execute(
+            "INSERT INTO llm_server (host_id, record_name, layout) VALUES (%s, 'rec-x', %s)",
+            (hid, Jsonb([["notes", text]])),
+        )
+    else:
+        db.execute(
+            "UPDATE host SET attributes = %s, sources = sources || %s WHERE id = %s",
+            (Jsonb({"note": text}), Jsonb({"attributes.note": f.source(ref="test:plant")}), hid),
+        )
+    tbl, col = target.split(".")
+    assert (tbl, col) in _found(db, PLANTED)
+
+
+def test_find_mentions_finds_a_name_used_as_a_json_key(db):
+    hid = _sample(db)
+    f.event(db, hid, detail={f"x\n{PLANTED}": 1})
+    assert ("event", "detail") in _found(db, PLANTED)

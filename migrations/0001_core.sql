@@ -28,11 +28,11 @@ CREATE FUNCTION msm_is_attribute_key(v text) RETURNS boolean
     RETURN v ~ '^[a-z][a-z0-9_]{0,63}$';
 
 -- Single-line text: no C0 (incl. tab), DEL, C1, U+2028/2029, zero-width/bidi controls (U+200B-200F,
--- U+202A-202E, U+2060-2064, U+2066-206F, U+FEFF); at most 2000 characters. NULL passes.
+-- U+202A-202E, U+2060-2064, U+2066-206F, U+FEFF, U+061C, U+180E); at most 2000 characters. NULL passes.
 CREATE FUNCTION msm_single_line(v text) RETURNS boolean
     LANGUAGE sql IMMUTABLE PARALLEL SAFE
     RETURN v IS NULL OR (length(v) <= 2000
-        AND v !~ '[\u0001-\u001f\u007f-\u009f\u2028\u2029\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff]');
+        AND v !~ '[\u0001-\u001f\u007f-\u009f\u061c\u180e\u2028\u2029\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff]');
 
 CREATE FUNCTION msm_markdown_cell_ok(v text) RETURNS boolean
     LANGUAGE sql IMMUTABLE PARALLEL SAFE
@@ -41,6 +41,16 @@ CREATE FUNCTION msm_markdown_cell_ok(v text) RETURNS boolean
 CREATE FUNCTION msm_lines_ok(v text[]) RETURNS boolean
     LANGUAGE sql IMMUTABLE PARALLEL SAFE
     RETURN v IS NULL OR NOT EXISTS (SELECT 1 FROM unnest(v) AS x(line) WHERE x.line IS NULL OR NOT msm_single_line(x.line));
+
+-- B4B5:c1 - a stored comment line keeps its '#' and is emitted verbatim, so it must start with '#'
+-- (validate.check_comment).
+CREATE FUNCTION msm_comment_ok(v text) RETURNS boolean
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE
+    RETURN v IS NULL OR (msm_single_line(v) AND left(v, 1) = '#');
+
+CREATE FUNCTION msm_comment_lines_ok(v text[]) RETURNS boolean
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE
+    RETURN v IS NULL OR NOT EXISTS (SELECT 1 FROM unnest(v) AS x(line) WHERE x.line IS NULL OR NOT msm_comment_ok(x.line));
 
 CREATE FUNCTION msm_patterns_ok(v text[]) RETURNS boolean
     LANGUAGE sql IMMUTABLE PARALLEL SAFE
@@ -112,6 +122,20 @@ CREATE FUNCTION msm_ssh_option_ok(kw text, val text) RETURNS boolean
         WHEN 'serveraliveinterval' THEN val ~ '^[0-9]{1,5}$'
         WHEN 'hostkeyalias' THEN msm_is_name(val)
         ELSE false
+    END;
+
+-- B4B5:c1 - the renderer grammar of an artifact-text slot (validate.check_artifact_text): ssh_config.defaults is
+-- 'Host *' followed by '    Keyword value' lines with an allowlisted option; every other slot holds comment lines.
+CREATE FUNCTION msm_artifact_text_ok(art text, slot text, body text[]) RETURNS boolean
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE
+    RETURN msm_lines_ok(body) AND CASE
+        WHEN art = 'ssh_config' AND slot = 'defaults' THEN
+            cardinality(body) >= 1 AND body[1] = 'Host *'
+            AND NOT EXISTS (SELECT 1 FROM unnest(body[2:]) AS x(line)
+                            WHERE x.line !~ '^    [A-Za-z]+ [^ ]+$'
+                               OR NOT msm_ssh_option_ok(split_part(substr(x.line, 5), ' ', 1),
+                                                        split_part(substr(x.line, 5), ' ', 2)))
+        ELSE msm_comment_lines_ok(body)
     END;
 
 -- ------------------------------------------------------------------------------------------- triggers
@@ -219,7 +243,8 @@ CREATE TABLE host_group (
     usage_rule text CHECK (msm_single_line(usage_rule)),
     hard_restriction text CHECK (msm_single_line(hard_restriction)),
     sort_order integer NOT NULL DEFAULT 0,
-    ssh_comment text[] NOT NULL DEFAULT '{}' CHECK (msm_lines_ok(ssh_comment)),
+    ssh_comment text[] NOT NULL DEFAULT '{}' CHECK (msm_comment_lines_ok(ssh_comment)),
+    ssh_blank_after_comment boolean NOT NULL DEFAULT true,  -- B4B5:r6 SSH config layout (snapshot groups[])
     vault_heading text CHECK (msm_single_line(vault_heading)),
     vault_intro text[] NOT NULL DEFAULT '{}' CHECK (msm_lines_ok(vault_intro)),
     vault_columns text[] NOT NULL DEFAULT '{}' CHECK (msm_lines_ok(vault_columns)),
@@ -307,7 +332,7 @@ CREATE TABLE artifact_entry (
     host_id bigint NOT NULL REFERENCES host (id) ON DELETE CASCADE,
     sort_order integer NOT NULL DEFAULT 0,
     names text[] NOT NULL DEFAULT '{}' CHECK (msm_patterns_ok(names)),
-    comment_before text[] NOT NULL DEFAULT '{}' CHECK (msm_lines_ok(comment_before)),
+    comment_before text[] NOT NULL DEFAULT '{}' CHECK (msm_comment_lines_ok(comment_before)),
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (artifact, host_id)
@@ -318,13 +343,14 @@ CREATE INDEX artifact_entry_host_idx ON artifact_entry (host_id);
 CREATE TABLE artifact_text (
     artifact text NOT NULL,
     slot text NOT NULL,
-    body text[] NOT NULL DEFAULT '{}' CHECK (msm_lines_ok(body)),
+    body text[] NOT NULL DEFAULT '{}',
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (artifact, slot),
     CONSTRAINT artifact_text_slot CHECK (artifact || '.' || slot IN (
         'ssh_config.header', 'ssh_config.defaults', 'lock_registry.header', 'lock_registry.exceptions_comment',
-        'ssh_sudo.password_login_comment', 'llm_registry.header'))
+        'ssh_sudo.password_login_comment', 'llm_registry.header')),
+    CONSTRAINT artifact_text_grammar CHECK (msm_artifact_text_ok(artifact, slot, body))
 );
 
 CREATE TABLE vault_row (

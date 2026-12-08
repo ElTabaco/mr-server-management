@@ -97,7 +97,8 @@
      "Role/Status"
     ]
    },
-   "attributes": {}
+   "attributes": {},
+   "ssh_blank_after_comment": true
   },
   {
    "name": "compute",
@@ -122,7 +123,8 @@
      "Role/Status"
     ]
    },
-   "attributes": {}
+   "attributes": {},
+   "ssh_blank_after_comment": true
   },
   {
    "name": "media",
@@ -147,7 +149,8 @@
      "Role/Status"
     ]
    },
-   "attributes": {}
+   "attributes": {},
+   "ssh_blank_after_comment": true
   },
   {
    "name": "lab",
@@ -172,7 +175,8 @@
      "Role/Status"
     ]
    },
-   "attributes": {}
+   "attributes": {},
+   "ssh_blank_after_comment": true
   },
   {
    "name": "spare",
@@ -197,7 +201,8 @@
      "Role/Status"
     ]
    },
-   "attributes": {}
+   "attributes": {},
+   "ssh_blank_after_comment": true
   }
  ],
  "hosts": [

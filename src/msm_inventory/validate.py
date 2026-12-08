@@ -20,6 +20,7 @@ __all__ = [
     "ValidationError",
     "check",
     "check_alias",
+    "check_artifact_text",
     "check_attribute_key",
     "check_comment",
     "check_exception_id",
@@ -45,10 +46,11 @@ INT_RE = re.compile(r"[0-9]{1,5}")
 DNS_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
 DNS_NAME_RE = re.compile(rf"{DNS_LABEL}(?:\.{DNS_LABEL})*")
 # C0 (incl. tab), DEL, C1, U+2028/2029 line/paragraph separators, and (B2 rework v2) zero-width / bidi
-# controls (U+200B-200F, U+202A-202E, U+2060-2064, U+2066-206F, U+FEFF: Trojan-Source style text).
+# controls (U+200B-200F, U+202A-202E, U+2060-2064, U+2066-206F, U+FEFF: Trojan-Source style text; B4B5:v3
+# also U+061C ARABIC LETTER MARK and U+180E MONGOLIAN VOWEL SEPARATOR).
 # Mirrored by msm_single_line in 0001.
 FORBIDDEN_CHARS_RE = re.compile(
-    "[\x00-\x1f\x7f-\x9f\u2028\u2029\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff]"
+    "[\x00-\x1f\x7f-\x9f\u061c\u180e\u2028\u2029\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff]"
 )
 TEXT_MAX = 2000
 
@@ -222,8 +224,36 @@ def check_text(value: object) -> str:
 
 
 def check_comment(value: object) -> str:
-    """A comment line body; rendered as '# ' + text."""
-    return _single_line("comment", value)
+    """A stored comment line, '#' included (B4B5:c1): generators emit it verbatim, so it must start with
+    '#' - then the line is inert in every renderer (SSH config, Python ssh-sudo, YAML).
+    Mirrored by msm_comment_ok."""
+    s = _single_line("comment", value)
+    if not s.startswith("#"):
+        raise ValidationError("comment", "a comment line must start with '#'")
+    return s
+
+
+SSH_DEFAULTS_LINE_RE = re.compile(r"    ([A-Za-z]+) ([^ ]+)")
+
+
+def check_artifact_text(artifact: str, slot: str, lines: list[str]) -> None:
+    """The renderer grammar of an artifact-text slot (B4B5:c1). ssh_config.defaults: 'Host *' then
+    '    Keyword value' lines with an allowlisted option; every other slot: comment lines only.
+    Mirrored by msm_artifact_text_ok in 0001."""
+    for line in lines:
+        _single_line("artifact_text", line)
+    if (artifact, slot) != ("ssh_config", "defaults"):
+        for line in lines:
+            if not line.startswith("#"):
+                raise ValidationError("artifact_text", f"{artifact}.{slot} may contain comment lines only")
+        return
+    if not lines or lines[0] != "Host *":
+        raise ValidationError("artifact_text", "ssh_config.defaults must be one 'Host *' block")
+    for line in lines[1:]:
+        m = SSH_DEFAULTS_LINE_RE.fullmatch(line)
+        if not m:
+            raise ValidationError("artifact_text", "defaults lines must be '    Keyword value'")
+        check_ssh_option(m.group(1), m.group(2))
 
 
 def check_markdown_cell(value: object) -> str:

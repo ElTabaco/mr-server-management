@@ -159,19 +159,34 @@ def test_every_python_rule_constant_is_copied_verbatim_into_0003():
         "NON_ALNUM_RE",
         "CAMEL1_RE",
         "CAMEL2_RE",
-        "PEM_RE",
+        "SK_STRONG_RE",
         "VENDOR_SHAPE_RE",
         "JWT_RE",
         "FINGERPRINT_RE",
         "RUN_RE",
         "HEX_DIGEST_RE",
         "LONG_STRETCH_RE",
-        "IDENT_RE",
-        "PATH_RE",
+        "SK_RE",
+        "URL_CRED_RE",
+        "AUTH_HEADER_RE",
+        "PEM_STRETCH_RE",
+        "WORD_UPPER_RE",
+        "WORD_LOWER_RE",
+        "HAS_LOWER_RE",
+        "SEP_RE",
+        "SLASH_RE",
+        "KEY_PHRASE_RE",
         "REDACTED_KEY",
     ):
         assert f"'{getattr(secret_guard, name)}'" in text or getattr(secret_guard, name) in text, name
     assert "(" + "|".join(secret_guard.SECRET_SUBSTRINGS) + ")" in text
+    assert (
+        "PEM_BEGIN" not in text
+        and f"'{secret_guard.PEM_BEGIN}'" in text
+        and f"'{secret_guard.PEM_KEY}'" in text
+    )
+    for limit in (secret_guard.MAX_EXEMPT_RUN, secret_guard.MAX_VALUE_CHARS):
+        assert f"> {limit}" in text, limit
     for words in (secret_guard.SECRET_TOKENS, secret_guard.REF_SUFFIXES):
         assert "ARRAY[" + ", ".join(f"'{w}'" for w in words) + "]" in text
 
@@ -185,3 +200,18 @@ def test_no_column_name_of_a_guarded_table_trips_the_key_rule(db):
     assert cols
     assert [c for c in cols if secret_guard.is_secret_key(c[1])] == []
     assert [c for c in cols if db.execute("SELECT msm_is_secret_key(%s)", (c[1],)).fetchone()[0]] == []
+
+
+@pytest.mark.parametrize("name", sorted(__import__("test_secret_guard").REDOS_INPUTS))
+def test_db_guard_is_linear_on_10k_worst_case_inputs(db, name):
+    """B4B5:s3 - the trigger functions finish each worst-case input in < 50 ms (server-side clock)."""
+    from test_secret_guard import REDOS_INPUTS
+
+    value = REDOS_INPUTS[name]
+    row = db.execute(
+        "SELECT msm_is_secret_value(%(v)s) = %(py)s, msm_is_secret_key(%(v)s) = %(pyk)s,"
+        " extract(epoch FROM clock_timestamp() - statement_timestamp())",
+        {"v": value, "py": secret_guard.is_secret_value(value), "pyk": secret_guard.is_secret_key(value)},
+    ).fetchone()
+    assert row[0] and row[1], "Python and the DB disagree"
+    assert float(row[2]) < 0.05, f"{name}: {float(row[2]) * 1000:.1f} ms"

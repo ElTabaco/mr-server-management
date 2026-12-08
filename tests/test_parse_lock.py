@@ -198,3 +198,30 @@ def test_audit_parse_error_never_echoes_the_line():
     with pytest.raises(ParseError) as exc:
         lock_audit.parse(f'{{"ts": "{planted}"\n')
     assert planted not in str(exc.value)
+
+
+# ---------------------------------------------------------------- B4B5 rework (r9 malformed JSON values)
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        '{"ts":"\\ud800","action":"x"}',
+        '{"ts":"t","action":"x","n":NaN}',
+        '{"ts":"t","action":"x","n":Infinity}',
+        '{"ts":"t","action":"x","n":' + "[" * 100000 + "]" * 100000 + "}",
+    ],
+    ids=["lone_surrogate", "nan", "infinity", "deep_nesting"],
+)
+def test_malformed_audit_lines_raise_parse_error(raw):
+    with pytest.raises(ParseError) as exc:
+        lock_audit.parse(AUDIT + raw + "\n")
+    assert exc.value.line_no == AUDIT.count("\n") + 1
+
+
+@pytest.mark.parametrize("value", ["NaN", "-Infinity", "[" * 100000 + "]" * 100000])
+def test_malformed_registry_values_raise_parse_error(value):
+    text = REGISTRY.replace("version: 1", f"version: {value}", 1)
+    assert text != REGISTRY
+    with pytest.raises(ParseError):
+        lock_registry.parse(text)

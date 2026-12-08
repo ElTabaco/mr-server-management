@@ -229,3 +229,37 @@ def test_parse_error_never_echoes_the_value():
             LEGACY.replace("| mr-gamma-nas | 192.0.2.30 |", f"| {planted} x | 192.0.2.30 |", 1)
         )
     assert planted not in str(exc.value)
+
+
+# ------------------------------ B4B5 rework (r5 tolerant header, indented tables)
+
+CLUSTER_HEADER = "| Host | IP | User | Access | Role/Status |"
+
+
+def _cluster(parsed):
+    return next(s for s in parsed.groups if s.heading == "## cluster")
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        "| Host            | IP | User | Access | Role/Status |",
+        "|Host | IP | User | Access | Role/Status |",
+        "|  Host| IP | User | Access | Role/Status |",
+    ],
+)
+def test_a_padded_host_header_is_still_a_host_table(header):
+    text = LEGACY.replace(CLUSTER_HEADER, header, 1)
+    parsed = server_groups.parse(text)
+    expected = server_groups.parse(LEGACY)
+    assert [r.cells for r in _cluster(parsed).rows] == [r.cells for r in _cluster(expected).rows]
+    assert "## cluster" not in [s.heading for s in parsed.other_sections]
+
+
+def test_an_indented_table_in_a_section_fails_closed():
+    lines = LEGACY.split("\n")
+    start = lines.index(CLUSTER_HEADER)
+    lines[start] = " " + lines[start]
+    with pytest.raises(ParseError) as exc:
+        server_groups.parse("\n".join(lines))
+    assert exc.value.line_no == start + 1

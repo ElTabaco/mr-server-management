@@ -60,11 +60,26 @@ class SshSudo:
 def _entry(line: str, line_no: int) -> tuple[str, list[str]]:
     if not _ENTRY_RE.fullmatch(line):
         raise ParseError(line_no, 'entry must be 4 spaces + "<SECRET_NAME>": (names...),')
+    # B4B5:r4 - check the shape BEFORE evaluating: exactly one dict item, a str key, a tuple of str constants
+    # (two items on one line, or the same key twice, would otherwise crash or drop a tuple silently).
     try:
-        node = ast.literal_eval("{" + line.strip().rstrip(",") + "}")
+        tree = ast.parse("{" + line.strip().rstrip(",") + "}", mode="eval").body
     except (ValueError, SyntaxError, TypeError, MemoryError, RecursionError):
         raise ParseError(line_no, "entry is not a literal 'name: tuple of strings'") from None
-    ((key, value),) = node.items()
+    if not (
+        isinstance(tree, ast.Dict)
+        and len(tree.keys) == 1
+        and isinstance(tree.keys[0], ast.Constant)
+        and isinstance(tree.keys[0].value, str)
+        and isinstance(tree.values[0], ast.Tuple)
+        and all(isinstance(e, ast.Constant) and isinstance(e.value, str) for e in tree.values[0].elts)
+    ):
+        raise ParseError(line_no, "entry must be exactly one 'NAME: tuple of strings' item")
+    key, value = tree.keys[0].value, tuple(e.value for e in tree.values[0].elts)
+    # B4B5:r7 - only the canonical form (the form a regeneration writes) is accepted, so cmp-equal holds.
+    canonical = f'    "{key}": (' + ", ".join(f'"{n}"' for n in value) + "),"
+    if line != canonical:
+        raise ParseError(line_no, 'entry is not in the canonical form    "NAME": ("a", "b"),')
     try:
         validate.check_secret_name(key)
     except validate.ValidationError:
