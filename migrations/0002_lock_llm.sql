@@ -57,7 +57,10 @@ CREATE TABLE host_lock (
     unlocked_for text CHECK (msm_single_line(unlocked_for)),
     unlocked_by_text text CHECK (msm_single_line(unlocked_by_text)),
     unlocked_at_text text CHECK (msm_single_line(unlocked_at_text)),
-    extra jsonb NOT NULL DEFAULT '{}' CHECK (msm_attributes_ok(extra)),
+    -- B10:k1: the registry's own words (top level and host fields) are never an extra key
+    extra jsonb NOT NULL DEFAULT '{}' CHECK (msm_attributes_ok(extra) AND NOT extra ?| ARRAY['version',
+        'default_state', 'hosts', 'exceptions', 'name', 'aliases', 'ip', 'group', 'state', 'unlocked_for',
+        'unlocked_by_text', 'unlocked_at']),
     extra_order text[] NOT NULL DEFAULT '{}' CHECK (msm_array_shape_ok(extra_order)),
     lock_seq bigint NOT NULL DEFAULT 0 CHECK (lock_seq >= 0),
     created_at timestamptz NOT NULL DEFAULT now(),
@@ -69,7 +72,8 @@ CREATE TABLE host_lock (
 
 CREATE TABLE lock_exception (
     id text PRIMARY KEY CHECK (msm_is_name(id)),
-    fields jsonb NOT NULL DEFAULT '{}' CHECK (msm_attributes_ok(fields)),
+    fields jsonb NOT NULL DEFAULT '{}' CHECK (msm_attributes_ok(fields)
+        AND NOT fields ?| ARRAY['version', 'default_state', 'hosts', 'exceptions', 'id']),  -- B10:k1
     field_order text[] NOT NULL DEFAULT '{}' CHECK (msm_array_shape_ok(field_order)),
     sort_order integer NOT NULL DEFAULT 0,
     created_at timestamptz NOT NULL DEFAULT now(),

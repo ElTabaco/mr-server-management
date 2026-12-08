@@ -282,24 +282,230 @@ def test_force_delete_logs_one_warning_with_counts_and_no_name(env, caplog):
     assert ours and not [t for t in DELTA if t in ours]  # (httpx itself logs the request URL)
 
 
-def test_the_app_role_cannot_scrub_a_current_name_or_purge_a_live_journal_row(env, fresh_db):
+def test_the_app_role_cannot_set_the_scrub_flag_to_rewrite_an_unlock_text(env, fresh_db):
     import psycopg
 
     _, admin = env
     alpha = _hid(admin, "mr-alpha-server")
-    _audit(admin, alpha, "mr-alpha-server", 400)
-    seq = admin.execute("SELECT max(seq) FROM lock_audit WHERE host_id = %s", (alpha,)).fetchone()[0]
-    for stmt, args in (
-        ("SELECT * FROM msm_scrub_mentions(%s)", (["mr-alpha"],)),
-        ("SELECT * FROM msm_scrub_mentions(%s)", ([""],)),
-        ("SELECT msm_purge_audit_rows(%s)", ([seq],)),
-    ):
-        with (
-            psycopg.connect(fresh_db, options="-c role=msm_app") as app,
-            pytest.raises(psycopg.errors.InvalidParameterValue),
-        ):
-            app.execute(stmt, args)
     with psycopg.connect(fresh_db, options="-c role=msm_app") as app:
         app.execute("SET msm.scrub = 'on'")
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             app.execute("UPDATE host_lock SET unlocked_for = 'x' WHERE host_id = %s", (alpha,))
+
+
+# ---------------------------------------------------------------- B10 rework (B10:s1, s2, d1; B10-D1, B10-D3)
+
+
+def _app(fresh_db):
+    import psycopg
+
+    return psycopg.connect(fresh_db, options="-c role=msm_app")
+
+
+def _journal(admin) -> list:
+    return admin.execute("SELECT * FROM lock_audit ORDER BY seq").fetchall()
+
+
+def _events(admin) -> list:
+    return admin.execute("SELECT * FROM event ORDER BY id").fetchall()
+
+
+def _create(client, name):
+    body = {"name": name, "group": "lab", "access": [{"protocol": "ssh", "port": 22}]}
+    r = client.post("/v1/hosts", json=body, headers=bearer(RW))
+    assert r.status_code == 201, r.text
+
+
+def test_the_word_based_scrub_and_purge_functions_are_gone(env):
+    _, admin = env
+    for fn in (
+        "msm_scrub_mentions(text[])",
+        "msm_purge_audit_rows(bigint[])",
+        "msm_purge_audit_mentions(text[])",
+    ):
+        assert admin.execute("SELECT to_regprocedure(%s)", (fn,)).fetchone()[0] is None, fn
+
+
+def test_the_force_delete_function_needs_an_existing_locked_host(env, fresh_db):
+    import psycopg
+
+    _, admin = env
+    alpha = _hid(admin, "mr-alpha-server")  # UNLOCKED in the fixture
+    for arg, err in (
+        (None, psycopg.errors.InvalidParameterValue),
+        (987654, psycopg.errors.NoDataFound),
+        (alpha, psycopg.errors.ObjectNotInPrerequisiteState),
+    ):
+        with _app(fresh_db) as app, pytest.raises(err):
+            app.execute("SELECT * FROM msm_force_delete_host(%s)", (arg,))
+    assert admin.execute("SELECT count(*) FROM host WHERE id = %s", (alpha,)).fetchone()[0] == 1
+
+
+def test_the_force_delete_function_deletes_the_host_and_takes_no_word(env, fresh_db):
+    import psycopg
+
+    _, admin = env
+    eta = f.host(admin, "eta-box")
+    with _app(fresh_db) as app:
+        rows = app.execute("SELECT * FROM msm_force_delete_host(%s)", (eta,)).fetchall()
+        assert app.execute("SELECT count(*) FROM host WHERE id = %s", (eta,)).fetchone()[0] == 0
+        assert all(r[3] in ("purged", "scrubbed", "refused") for r in rows)
+        app.rollback()
+    sig = admin.execute(
+        "SELECT array_agg(pg_get_function_identity_arguments(oid)) FROM pg_proc WHERE proname = %s",
+        ("msm_force_delete_host",),
+    ).fetchone()[0]
+    assert sig == ["p_host_id bigint"]  # one host id, no word list
+    with _app(fresh_db) as app, pytest.raises(psycopg.errors.DataError):
+        app.execute("SELECT * FROM msm_force_delete_host(%s)", (["unlock"],))
+
+
+def test_the_app_role_cannot_redact_a_current_hosts_unlock_evidence(env, fresh_db):
+    client, admin = env
+    _unlock(admin, "mr-beta-server", "check the disks of owner", 500)  # by_user 'owner'
+    beta = _hid(admin, "mr-beta-server")
+    evidence = (
+        "SELECT seq, ts_text, action, host_id, host_text, by_user, previous_state, exception_id, key_order,"
+        " source, natural_key FROM lock_audit WHERE host_id = %s ORDER BY seq"
+    )
+    lock = "SELECT state, unlocked_at_text, lock_seq FROM host_lock WHERE host_id = %s"
+    before = (admin.execute(evidence, (beta,)).fetchall(), admin.execute(lock, (beta,)).fetchone())
+    owner = f.host(admin, "owner")
+    with _app(fresh_db) as app:
+        app.execute("SELECT * FROM msm_force_delete_host(%s)", (owner,)).fetchall()
+        after = (app.execute(evidence, (beta,)).fetchall(), app.execute(lock, (beta,)).fetchone())
+        assert after == before
+        assert any(r[5] == "owner" for r in after[0])  # by_user is evidence, never rewritten
+        app.rollback()
+    snap = _export(client)
+    r = _delete(client, "owner", force=True)
+    assert r.status_code == 409, r.text
+    assert r.json()["error"] == "unscrubbable-mentions"
+    assert ("lock_audit", "by_user") in {(m["table"], m["field"]) for m in r.json()["mentions"]}
+    assert _export(client) == snap
+
+
+@pytest.mark.parametrize(
+    "word", ["unlock", "relock", "migration", "import", "exception-add", "rename", "checkup"]
+)
+def test_force_delete_of_a_host_named_like_a_reserved_word_is_409_and_touches_nothing(env, word):
+    client, admin = env
+    _unlock(admin, "mr-beta-server", "check disks", 500)
+    f.event(admin, None, kind="migration", action="unswitch", detail={"authorization": "re-import all"})
+    f.event(admin, None, kind="checkup", action="done")  # a kind that exists in the data is reserved too
+    _create(client, word)
+    journal, events, snap = _journal(admin), _events(admin), _export(client)
+    r = _delete(client, word, force=True)
+    assert r.status_code == 409, r.text
+    assert r.json()["error"] == "reserved-name"
+    assert (_journal(admin), _events(admin), _export(client)) == (journal, events, snap)
+
+
+def test_scrubbing_never_touches_action_kind_or_lets_the_app_delete_migration_events(env, fresh_db):
+    import psycopg
+
+    _, admin = env
+    f.event(admin, None, kind="migration", action="unswitch", detail={"authorization": "drop theta-box"})
+    gamma = _hid(admin, "mr-gamma-nas")
+    _audit(admin, gamma, "mr-gamma-nas", 510, task="theta-box keeps the old disks")
+    f.event(admin, gamma, kind="theta-box.audit", action="moved")  # closed columns: never rewritten
+    theta = f.host(admin, "theta-box")
+    with _app(fresh_db) as app:
+        app.execute("SELECT * FROM msm_force_delete_host(%s)", (theta,)).fetchall()
+        kinds = app.execute("SELECT kind, action, detail FROM event WHERE kind = 'migration'").fetchall()
+        assert ("migration", "unswitch", {"authorization": "drop [former-server]"}) in kinds
+        task = app.execute("SELECT action, task FROM lock_audit WHERE natural_key = %s", (f"{510:064x}:1",))
+        assert task.fetchone() == ("relock", "[former-server] keeps the old disks")
+        closed = app.execute("SELECT kind, action FROM event WHERE kind LIKE 'theta%%'").fetchall()
+        assert closed == [("theta-box.audit", "moved")]
+        with pytest.raises(psycopg.errors.CheckViolation):
+            app.execute("DELETE FROM event WHERE kind = 'migration'")
+
+
+def test_the_purge_removes_only_journal_rows_of_the_deleted_host(env, fresh_db):
+    import psycopg
+
+    client, admin = env
+    admin.execute(  # a pushed line of a host the inventory does not know
+        "INSERT INTO lock_audit (ts_text, action, host_id, host_text, source, natural_key)"
+        " VALUES ('2026-01-05T00:00:00Z', 'unlock', NULL, 'omega-box', 'local', %s)",
+        (f"{520:064x}:1",),
+    )
+    admin.execute(  # an exception journal row (B9-D1): no host
+        "INSERT INTO lock_audit (ts_text, action, exception_id, authorization_text, source, natural_key)"
+        " VALUES ('2026-01-05T00:00:00Z', 'exception-add', 'example-x', 'ok', 'api', %s)",
+        (f"{521:064x}:1",),
+    )
+    eta = f.host(admin, "eta-box")
+    _audit(admin, eta, "eta-box", 522)
+    _audit(admin, None, "eta-box", 523)  # pushed before the host was known
+    keep = {s for (s,) in admin.execute("SELECT seq FROM lock_audit")} - {
+        s for (s,) in admin.execute("SELECT seq FROM lock_audit WHERE host_text = 'eta-box'")
+    }
+    with _app(fresh_db) as app:
+        rows = app.execute("SELECT * FROM msm_force_delete_host(%s)", (eta,)).fetchall()
+        assert len([r for r in rows if r[3] == "purged"]) == 2
+        assert {s for (s,) in app.execute("SELECT seq FROM lock_audit")} == keep
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            app.execute("DELETE FROM lock_audit WHERE host_text = 'omega-box'")
+
+
+def test_a_former_name_another_host_holds_now_is_not_scrubbed(env):
+    client, admin = env
+    iota = f.host(admin, "iota-box")
+    f.event(admin, iota, kind="rename", detail={"old": "kappa-box", "new": "iota-box"})
+    f.host(admin, "kappa-box")
+    gamma = _hid(admin, "mr-gamma-nas")
+    _audit(admin, gamma, "mr-gamma-nas", 530, task="kappa-box is the new jump host")
+    r = _delete(client, "iota-box", force=True)
+    assert r.status_code == 200, r.text
+    task = admin.execute("SELECT task FROM lock_audit WHERE natural_key = %s", (f"{530:064x}:1",)).fetchone()
+    assert task == ("kappa-box is the new jump host",)
+
+
+def test_a_host_with_an_all_numeric_name_can_be_deleted(env):
+    client, admin = env
+    f.host(admin, "007")
+    r = _delete(client, "007")
+    assert r.status_code == 200, r.text
+    assert admin.execute("SELECT count(*) FROM host WHERE name = '007'").fetchone()[0] == 0
+
+
+def test_a_scrub_that_breaks_a_length_check_is_409_with_the_cell(env):
+    client, admin = env
+    gamma = _hid(admin, "mr-gamma-nas")
+    _audit(admin, gamma, "mr-gamma-nas", 540, task=("disk " * 400)[:1990] + " eta-box")
+    f.host(admin, "eta-box")
+    journal, snap = _journal(admin), _export(client)
+    r = _delete(client, "eta-box", force=True)
+    assert r.status_code == 409, r.text
+    assert r.json()["error"] == "unscrubbable-mentions"
+    assert ("lock_audit", "task") in {(m["table"], m["field"]) for m in r.json()["mentions"]}
+    assert (_journal(admin), _export(client)) == (journal, snap)
+
+
+def test_force_delete_journals_each_exception_lane_removal(env):
+    client, admin = env
+    last = admin.execute("SELECT max(seq) FROM lock_audit").fetchone()[0]
+    r = _delete(client, "mr-delta-server", force=True)
+    assert r.status_code == 200, r.text
+    rows = admin.execute(
+        "SELECT action, exception_id, by_user, authorization_text, details, host_id, host_text"
+        " FROM lock_audit"
+        " WHERE action LIKE 'exception-%%' AND seq > %s ORDER BY seq",
+        (last,),
+    ).fetchall()
+    assert sorted((a, e) for a, e, *_ in rows) == [
+        ("exception-remove", "example-inference"),
+        ("exception-update", "example-review"),
+    ]
+    review = next(e for e in _export(client)["lock_exceptions"] if e["id"] == "example-review")
+    for action, _e, by, auth, details, host_id, host_text in rows:
+        assert by == "api" and auth and host_id is None and host_text is None
+        if action == "exception-update":
+            assert details["fields"] == review["fields"]
+        else:
+            assert "fields" not in details
+    lines = {j["line"]["action"]: j["line"] for j in r.json()["exception_journal"]}
+    assert list(lines["exception-update"]["fields"]) == review["field_order"]
+    assert not [t for t in DELTA if t in json.dumps(r.json()["exception_journal"])]

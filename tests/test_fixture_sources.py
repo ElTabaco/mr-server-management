@@ -199,7 +199,8 @@ def test_ssh_sudo_region():
 def test_servers_yaml_style():
     src = text("servers.yaml")
     lines = src.split("\n")
-    assert lines[:2] == DATASET["texts"]["llm_registry.header"]
+    header = DATASET["texts"]["llm_registry.header"]
+    assert lines[: len(header)] == header and header[-1] == ""  # B10-D2: blank line after the header
     assert "\n  mr-beta-server:\n" in src and "\n  delta-server:\n" in src
     assert "    last_verified: 2026-01-15\n" in src  # unquoted date scalar
     assert "      failures: none\n" in src and "      failures: []\n" in src

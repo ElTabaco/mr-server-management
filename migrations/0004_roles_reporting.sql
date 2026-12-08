@@ -6,7 +6,7 @@
 -- restore runbook) is provisioned by the chart, not here.
 --   msm_app      DML on public tables, EXECUTE on the public functions (incl. msm_find_mentions), no CREATE,
 --                no TEMP; least privilege (B3:r4): sequences USAGE+SELECT only (no setval), lock_audit SELECT+INSERT
---                (rows of deleted hosts go through msm_purge_audit_mentions), backup_run SELECT only, host_lock
+--                (rows of deleted hosts go through msm_force_delete_host, B10-D1), backup_run SELECT only, host_lock
 --                SELECT + INSERT(host_id, extra, extra_order) + UPDATE(extra, extra_order) - lock state changes
 --                only through msm_lock_change (0002, B3:r3), schema_migrations SELECT only.
 --   msm_backup   pg_read_all_data + INSERT on backup_run only.
@@ -172,46 +172,6 @@ BEGIN
     END LOOP;
 END $$;
 
--- Hard-delete path for audit history (plan 1.6 Delete, D11, B3:r4): deletes lock_audit rows with host_id NULL
--- whose host_text names one of TERMS. Refuses while a term is still the name or alias of a host (the host must be
--- deleted first, in the same transaction). msm_app has no DELETE on lock_audit; this is its only way.
-CREATE FUNCTION msm_purge_audit_mentions(terms text[]) RETURNS bigint
-    LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
-DECLARE
-    n bigint;
-BEGIN
-    IF terms IS NULL OR cardinality(terms) = 0
-       OR EXISTS (SELECT 1 FROM unnest(terms) AS t(x) WHERE x IS NULL OR btrim(x) = '') THEN
-        RAISE EXCEPTION 'terms must be non-blank' USING ERRCODE = 'invalid_parameter_value';
-    END IF;
-    IF EXISTS (SELECT 1 FROM unnest(terms) AS t(x)
-               WHERE EXISTS (SELECT 1 FROM host h WHERE lower(h.name) = lower(btrim(t.x)))
-                  OR EXISTS (SELECT 1 FROM host_alias ha WHERE lower(ha.alias) = lower(btrim(t.x)))) THEN
-        RAISE EXCEPTION 'a term still exists as a host name or alias' USING ERRCODE = 'invalid_parameter_value';
-    END IF;
-    DELETE FROM lock_audit a
-        WHERE a.host_id IS NULL
-          AND EXISTS (SELECT 1 FROM unnest(terms) AS t(x) WHERE a.host_text ~* msm_mention_pattern(t.x));
-    GET DIAGNOSTICS n = ROW_COUNT;
-    RETURN n;
-END $$;
-
--- T14C:d1 (B8): the deleted host's OWN journal rows by seq - the route captures them (host_id = the host) before
--- the DELETE turns them into host_id NULL rows. Refuses (22023) a seq whose row still belongs to a host, so it
--- can never shorten a live host's journal; deletes only rows that are already orphaned.
-CREATE FUNCTION msm_purge_audit_rows(seqs bigint[]) RETURNS bigint
-    LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
-DECLARE
-    n bigint;
-BEGIN
-    IF EXISTS (SELECT 1 FROM lock_audit a WHERE a.seq = ANY (coalesce(seqs, '{}')) AND a.host_id IS NOT NULL) THEN
-        RAISE EXCEPTION 'a journal row still belongs to a host' USING ERRCODE = 'invalid_parameter_value';
-    END IF;
-    DELETE FROM lock_audit a WHERE a.seq = ANY (coalesce(seqs, '{}')) AND a.host_id IS NULL;
-    GET DIAGNOSTICS n = ROW_COUNT;
-    RETURN n;
-END $$;
-
 -- B8-D1 scrub: every whole-token, case-insensitive occurrence of a host-name TERM (the msm_mention_pattern rule
 -- for names, written with look-around so adjacent occurrences are all replaced) becomes '[former-server]'.
 CREATE FUNCTION msm_scrub_text(v text, terms text[]) RETURNS text
@@ -229,7 +189,7 @@ BEGIN
     RETURN v;
 END $$;
 
--- The same for every object key and string leaf of a JSON value (numbers, booleans, null unchanged).
+-- The same for every string LEAF of a JSON value (B10:s1: object keys, numbers, booleans and null unchanged).
 CREATE FUNCTION msm_scrub_json(j jsonb, terms text[]) RETURNS jsonb
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
 BEGIN
@@ -237,56 +197,134 @@ BEGIN
         WHEN 'string' THEN to_jsonb(msm_scrub_text(j #>> '{}', terms))
         WHEN 'array' THEN coalesce((SELECT jsonb_agg(msm_scrub_json(e, terms) ORDER BY o)
                                     FROM jsonb_array_elements(j) WITH ORDINALITY AS a(e, o)), '[]'::jsonb)
-        WHEN 'object' THEN coalesce((SELECT jsonb_object_agg(msm_scrub_text(k, terms), msm_scrub_json(e, terms))
+        WHEN 'object' THEN coalesce((SELECT jsonb_object_agg(k, msm_scrub_json(e, terms))
                                      FROM jsonb_each(j) AS o(k, e)), '{}'::jsonb)
         ELSE j END;
 END $$;
 
--- B8-D1 / T14C:d2, d3: scrubs TERMS in the tables msm_app may not rewrite itself - lock_audit (journal of every
--- host), host_lock (unlock texts of other hosts; the guard accepts a text-only change under msm.scrub for a
--- superuser current_user, i.e. here), backup_run and event (migration records are guarded, B8:u1). Every text,
--- text[] and jsonb column msm_mention_columns lists for these tables. TERMS must be non-blank host-name shaped
--- (no IP) and must not be the name or alias of an existing host (22023): the caller deletes the host first.
--- The replacement is fixed, so the function can only redact, never write a chosen text. Returns the changed
--- (table, row, field) cells.
-CREATE FUNCTION msm_scrub_mentions(terms text[]) RETURNS TABLE (tbl text, row_ref text, field text)
+-- B10-D1: a word that names a journal action, an event kind/action or a source (the closed vocabularies plus
+-- every value present in the data) is never a scrub term: a host called like that cannot be force-deleted.
+CREATE FUNCTION msm_reserved_word(w text) RETURNS boolean
+    LANGUAGE sql STABLE SET search_path = public, pg_temp
+    RETURN lower(btrim(w)) = ANY (ARRAY[
+               'migration', 'unswitch', 'import-reset', 'rename', 'note', 'llm-history', 'llm-authorization',
+               'add', 'remove', 'delete', 'unlock', 'relock', 'import', 'lock-sync', 'local', 'api',
+               'exception-add', 'exception-update', 'exception-remove', 'locked', 'unlocked'])
+        OR EXISTS (SELECT 1 FROM lock_audit a WHERE lower(a.action) = lower(btrim(w)))
+        OR EXISTS (SELECT 1 FROM event e WHERE lower(e.kind) = lower(btrim(w)) OR lower(e.action) = lower(btrim(w)));
+
+-- B10-D1: the names of host P_HOST_ID, DERIVED here and never taken from the caller - its name and aliases
+-- ('current') and the former names of its own rename events and its own journal rows' host_text ('former')
+-- that no other host holds now. Not name-shaped and all-digit/dot names (IP-like) are left out.
+CREATE FUNCTION msm_host_terms(p_host_id bigint) RETURNS TABLE (term text, kind text)
+    LANGUAGE sql STABLE SET search_path = public, pg_temp
+    BEGIN ATOMIC
+        WITH cur AS (
+            SELECT h.name AS t FROM host h WHERE h.id = p_host_id
+            UNION SELECT a.alias FROM host_alias a WHERE a.host_id = p_host_id
+        ), old AS (
+            SELECT e.detail ->> 'old' AS t FROM event e
+                WHERE e.host_id = p_host_id AND e.kind = 'rename' AND jsonb_typeof(e.detail) = 'object'
+            UNION SELECT k.key FROM event e,
+                LATERAL jsonb_object_keys(CASE WHEN jsonb_typeof(e.detail -> 'aliases') = 'object'
+                                               THEN e.detail -> 'aliases' END) AS k(key)
+                WHERE e.host_id = p_host_id AND e.kind = 'rename' AND jsonb_typeof(e.detail) = 'object'
+            UNION SELECT l.host_text FROM lock_audit l WHERE l.host_id = p_host_id
+        )
+        SELECT c.t, 'current' FROM cur c WHERE btrim(c.t) !~ '^[0-9.]+$'
+        UNION
+        SELECT o.t, 'former' FROM old o
+            WHERE o.t IS NOT NULL AND public.msm_is_name(o.t) AND o.t !~ '^[0-9.]+$'
+              AND NOT EXISTS (SELECT 1 FROM cur c WHERE lower(c.t) = lower(o.t))
+              AND NOT EXISTS (SELECT 1 FROM host h WHERE h.id <> p_host_id AND lower(h.name) = lower(o.t))
+              AND NOT EXISTS (SELECT 1 FROM host_alias a WHERE a.host_id <> p_host_id AND lower(a.alias) = lower(o.t))
+        ORDER BY 2, 1;
+    END;
+
+-- B10-D1 (replaces the word-based msm_scrub_mentions / msm_purge_audit_rows / msm_purge_audit_mentions of B8):
+-- the privileged part of DELETE /v1/hosts/{name}?force=true for ONE host, in the caller's transaction.
+-- P_HOST_ID must name an existing host (P0002) that is LOCKED (55000) and none of whose derived names
+-- (msm_host_terms) is a reserved word (22023 reserved-name). The function itself
+--   1. deletes the host's own journal rows (host_id = the host) and host-less rows whose host_text names one of
+--      its terms (pushed lines of that host) - never another row (B10:s2);
+--   2. deletes the host row (cascades);
+--   3. replaces the terms by '[former-server]' in a FIXED allow-list of free-text columns only (B10:s1):
+--      lock_audit task, authorization_text, previous_task, string leaves of details; host_lock unlocked_for,
+--      unlocked_by_text, string leaves of extra; backup_run file_name, message; event task, string leaves of
+--      detail. Never action, kind, source, by_user, host_text, timestamps, seq, keys or JSON object keys: a
+--      mention left there makes the route's postcondition answer 409 (fail closed).
+--   Each changed cell is written in its own subtransaction; a CHECK that refuses the scrubbed value (length)
+--   gives outcome 'refused' instead of an error. Returns (tbl, row_ref, field, outcome purged|scrubbed|refused).
+-- The only words it can redact are names of a host the caller deletes in the same call.
+CREATE FUNCTION msm_force_delete_host(p_host_id bigint)
+    RETURNS TABLE (tbl text, row_ref text, field text, outcome text)
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
 DECLARE
+    terms text[];
+    seqs bigint[];
     c record;
-    expr text;
-    ref text;
+    r record;
+    ok boolean;
 BEGIN
-    IF terms IS NULL OR cardinality(terms) = 0
-       OR EXISTS (SELECT 1 FROM unnest(terms) AS t(x)
-                  WHERE x IS NULL OR NOT msm_is_name(lower(btrim(x))) OR btrim(x) ~ '^[0-9.]+$') THEN
-        RAISE EXCEPTION 'terms must be host names' USING ERRCODE = 'invalid_parameter_value';
+    IF p_host_id IS NULL THEN
+        RAISE EXCEPTION 'host id must not be null' USING ERRCODE = 'invalid_parameter_value';
     END IF;
-    IF EXISTS (SELECT 1 FROM unnest(terms) AS t(x)
-               WHERE EXISTS (SELECT 1 FROM host h WHERE lower(h.name) = lower(btrim(t.x)))
-                  OR EXISTS (SELECT 1 FROM host_alias ha WHERE lower(ha.alias) = lower(btrim(t.x)))) THEN
-        RAISE EXCEPTION 'a term still exists as a host name or alias' USING ERRCODE = 'invalid_parameter_value';
+    PERFORM 1 FROM host WHERE id = p_host_id FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'host-not-found' USING ERRCODE = 'no_data_found';
     END IF;
+    IF coalesce((SELECT l.state FROM host_lock l WHERE l.host_id = p_host_id), 'LOCKED') <> 'LOCKED' THEN
+        RAISE EXCEPTION 'relock-first' USING ERRCODE = 'object_not_in_prerequisite_state';
+    END IF;
+    SELECT coalesce(array_agg(t.term), '{}') INTO terms FROM msm_host_terms(p_host_id) AS t;
+    IF EXISTS (SELECT 1 FROM unnest(terms) AS u(x) WHERE msm_reserved_word(x)) THEN
+        RAISE EXCEPTION 'reserved-name' USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+    -- 1. + 2. the host's journal rows, then the host
+    SELECT coalesce(array_agg(a.seq), '{}') INTO seqs FROM lock_audit a
+        WHERE a.host_id = p_host_id
+           OR (a.host_id IS NULL AND a.host_text IS NOT NULL AND cardinality(terms) > 0
+               AND EXISTS (SELECT 1 FROM unnest(terms) AS u(x) WHERE a.host_text ~* msm_mention_pattern(x)));
+    DELETE FROM host WHERE id = p_host_id;
+    RETURN QUERY DELETE FROM lock_audit a WHERE a.seq = ANY (seqs) AND a.host_id IS NULL
+        RETURNING 'lock_audit'::text, a.seq::text, '*'::text, 'purged'::text;
+    IF cardinality(terms) = 0 THEN
+        RETURN;
+    END IF;
+    -- 3. allow-listed free text
     PERFORM set_config('msm.scrub', 'on', true);
-    FOR c IN SELECT m.tbl AS t, m.col, i.data_type, i.udt_name FROM msm_mention_columns() m
-             JOIN information_schema.columns i
-               ON i.table_schema = 'public' AND i.table_name = m.tbl AND i.column_name = m.col
-             WHERE m.tbl IN ('lock_audit', 'host_lock', 'backup_run', 'event') AND i.data_type NOT IN ('inet', 'cidr')
-             ORDER BY 1, 2 LOOP
-        expr := CASE WHEN c.data_type IN ('jsonb', 'json') THEN format('msm_scrub_json(%I::jsonb, $1)', c.col)
-                     WHEN c.data_type = 'ARRAY' THEN format(
-                         '(SELECT coalesce(array_agg(msm_scrub_text(x, $1) ORDER BY o), ''{}'') '
-                         'FROM unnest(%I) WITH ORDINALITY AS u(x, o))', c.col)
-                     ELSE format('msm_scrub_text(%I, $1)', c.col) END;
-        ref := CASE c.t WHEN 'lock_audit' THEN 'seq' WHEN 'host_lock' THEN 'host_id' ELSE 'id' END;
-        RETURN QUERY EXECUTE format(
-            'UPDATE public.%I SET %I = %s WHERE %I IS DISTINCT FROM %s RETURNING %L::text, %I::text, %L::text',
-            c.t, c.col, expr, c.col, expr, c.t, ref, c.col) USING terms;
+    FOR c IN SELECT * FROM (VALUES
+                 ('lock_audit', 'seq', 'task', 'text'), ('lock_audit', 'seq', 'authorization_text', 'text'),
+                 ('lock_audit', 'seq', 'previous_task', 'text'), ('lock_audit', 'seq', 'details', 'jsonb'),
+                 ('host_lock', 'host_id', 'unlocked_for', 'text'),
+                 ('host_lock', 'host_id', 'unlocked_by_text', 'text'), ('host_lock', 'host_id', 'extra', 'jsonb'),
+                 ('backup_run', 'id', 'file_name', 'text'), ('backup_run', 'id', 'message', 'text'),
+                 ('event', 'id', 'task', 'text'), ('event', 'id', 'detail', 'jsonb')) AS v(t, ref, col, typ)
+    LOOP
+        FOR r IN EXECUTE format(
+            'SELECT %I::text AS ref, %s AS v FROM public.%I WHERE %I IS DISTINCT FROM %s',
+            c.ref, CASE c.typ WHEN 'jsonb' THEN format('msm_scrub_json(%I, $1)::text', c.col)
+                              ELSE format('msm_scrub_text(%I, $1)', c.col) END,
+            c.t, c.col, CASE c.typ WHEN 'jsonb' THEN format('msm_scrub_json(%I, $1)', c.col)
+                                   ELSE format('msm_scrub_text(%I, $1)', c.col) END) USING terms
+        LOOP
+            BEGIN
+                EXECUTE format('UPDATE public.%I SET %I = $1::%s WHERE %I::text = $2', c.t, c.col, c.typ, c.ref)
+                    USING r.v, r.ref;
+                ok := true;
+            EXCEPTION WHEN check_violation OR string_data_right_truncation THEN
+                ok := false;
+            END;
+            tbl := c.t; row_ref := r.ref; field := c.col;
+            outcome := CASE WHEN ok THEN 'scrubbed' ELSE 'refused' END;
+            RETURN NEXT;
+        END LOOP;
     END LOOP;
     PERFORM set_config('msm.scrub', '', true);
 END $$;
 
 -- host_lock guard (0002) + the scrub path: an unlocked_* TEXT change without a new lock_seq is accepted only
--- when the state stays, msm.scrub is on AND current_user is a superuser (msm_scrub_mentions); msm_app has no
+-- when the state stays, msm.scrub is on AND current_user is a superuser (msm_force_delete_host); msm_app has no
 -- UPDATE on those columns anyway.
 CREATE OR REPLACE FUNCTION msm_host_lock_guard() RETURNS trigger
     LANGUAGE plpgsql AS $$
@@ -321,7 +359,7 @@ BEGIN
 END $$;
 
 -- B8:u1: migration records (unswitch, import-reset) are written, changed and deleted only by a superuser
--- current_user, i.e. msm_unswitch / msm_import_reset / msm_scrub_mentions (SECURITY DEFINER) or the admin.
+-- current_user, i.e. msm_unswitch / msm_import_reset / msm_force_delete_host (SECURITY DEFINER) or the admin.
 CREATE FUNCTION msm_event_guard() RETURNS trigger
     LANGUAGE plpgsql AS $$
 BEGIN

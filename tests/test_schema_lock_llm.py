@@ -161,6 +161,23 @@ def test_exception_ids_and_field_keys_are_checked(db):
         db.execute("INSERT INTO lock_exception (id, fields) VALUES ('ok', '[]')")
 
 
+@pytest.mark.parametrize("key", ["default_state", "version", "hosts", "exceptions"])
+def test_registry_words_are_refused_as_extra_and_exception_keys(db, key):
+    """B10:k1: the registry's own words never become a host extra key or an exception field key."""
+    hid = f.host(db, "mr-alpha-server")
+    with pytest.raises(errors.CheckViolation), db.transaction():
+        db.execute("INSERT INTO host_lock (host_id, extra) VALUES (%s, %s)", (hid, Jsonb({key: "x"})))
+    with pytest.raises(errors.CheckViolation), db.transaction():
+        db.execute("INSERT INTO lock_exception (id, fields) VALUES ('ok', %s)", (Jsonb({key: "x"}),))
+    for host_key in ("state", "name", "unlocked_for"):
+        with pytest.raises(errors.CheckViolation), db.transaction():
+            db.execute(
+                "INSERT INTO host_lock (host_id, extra) VALUES (%s, %s)", (hid, Jsonb({host_key: "x"}))
+            )
+    with pytest.raises(errors.CheckViolation), db.transaction():
+        db.execute("INSERT INTO lock_exception (id, fields) VALUES ('ok', %s)", (Jsonb({"id": "x"}),))
+
+
 @pytest.mark.parametrize("literal", ['[0:0]={"a"}', '{{"a","b"}}', '[2:2]={"a"}'])
 def test_order_arrays_must_be_one_based_and_one_dimensional(db, literal):
     """B6:c1a - the key-order arrays are rendered positionally, so their shape is checked like 0001's."""

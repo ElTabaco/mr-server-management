@@ -686,11 +686,17 @@ def test_roles_cannot_create_temp_tables(db, role):
         db.execute("RESET default_transaction_read_only")
 
 
-def test_audit_purge_deletes_only_orphaned_rows_naming_a_deleted_host(db):
+def test_audit_purge_deletes_only_journal_rows_of_the_force_deleted_host(db):
+    """B10-D1/B10:s2: no word-based purge; msm_force_delete_host purges the deleted host's rows only."""
     hid = _sample(db)
     gone = f.host(db, "mr-delta-server")
     for i, (h, text) in enumerate(
-        [(hid, "mr-alpha-server"), (gone, "mr-delta-server"), (None, "mr-gamma-server")]
+        [
+            (hid, "mr-alpha-server"),
+            (gone, "mr-delta-server"),
+            (None, "mr-gamma-server"),
+            (None, "mr-delta-server"),
+        ]
     ):
         db.execute(
             "INSERT INTO lock_audit (ts_text, action, host_id, host_text, source, natural_key)"
@@ -698,10 +704,9 @@ def test_audit_purge_deletes_only_orphaned_rows_naming_a_deleted_host(db):
             (h, text, str(i) * 64 + ":1"),
         )
     with as_role(db, "msm_app"):
-        with pytest.raises(psycopg.Error, match="still exists"), db.transaction():
-            db.execute("SELECT msm_purge_audit_mentions(%s)", (["mr-delta-server"],))
-        db.execute("DELETE FROM host WHERE id = %s", (gone,))
-        assert db.execute("SELECT msm_purge_audit_mentions(%s)", (["mr-delta-server"],)).fetchone() == (1,)
+        assert db.execute("SELECT to_regprocedure('msm_purge_audit_mentions(text[])')").fetchone() == (None,)
+        rows = db.execute("SELECT outcome FROM msm_force_delete_host(%s)", (gone,)).fetchall()
+        assert rows.count(("purged",)) == 2
     left = sorted(r[0] for r in db.execute("SELECT host_text FROM lock_audit"))
     assert left == ["mr-alpha-server", "mr-gamma-server"]
 

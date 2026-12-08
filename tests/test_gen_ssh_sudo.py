@@ -184,3 +184,35 @@ def test_validation_and_literal_check_refuse_before_any_reparse(monkeypatch, whe
         render_ssh_sudo(GOLDEN, snap)
     with pytest.raises(RenderError):
         gen._lit(value)
+
+
+# ---------------------------------------------------------------- B10:u1
+
+
+def test_a_crlf_target_is_refused_not_rewritten_as_lf(tmp_path):
+    target = tmp_path / "ssh-sudo"
+    target.write_bytes(GOLDEN.replace("\n", "\r\n").encode("utf-8"))
+    before = target.read_bytes()
+    with pytest.raises(RenderError):
+        write_ssh_sudo(target, _snap(), state_dir=tmp_path / "state")
+    assert target.read_bytes() == before
+
+
+def test_a_target_edited_during_the_render_is_not_overwritten(tmp_path, monkeypatch):
+    from msm_inventory.generators import ssh_sudo as gen
+
+    target = tmp_path / "ssh-sudo"
+    target.write_text(GOLDEN, encoding="utf-8")
+    real = gen.render_ssh_sudo
+
+    def render_and_edit(template, snapshot):
+        out = real(template, snapshot)
+        target.write_text(GOLDEN + "# edited meanwhile\n", encoding="utf-8")
+        return out
+
+    monkeypatch.setattr(gen, "render_ssh_sudo", render_and_edit)
+    snap = _snap()
+    _host(snap, "mr-beta-server")["artifacts"]["ssh_sudo"]["comment_before"] = ["# compute (renamed)"]
+    with pytest.raises(RenderError, match="changed"):
+        write_ssh_sudo(target, snap, state_dir=tmp_path / "state")
+    assert target.read_text(encoding="utf-8").endswith("# edited meanwhile\n")

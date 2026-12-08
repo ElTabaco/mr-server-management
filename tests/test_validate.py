@@ -191,3 +191,16 @@ def test_a_comment_must_start_with_a_hash(line):
 @pytest.mark.parametrize("line", ["#", "# x", "#x", "# Match all"])
 def test_hash_lines_are_comments(line):
     assert validate.check_comment(line) == line
+
+
+# ---------------------------------------------------------------- B10-D2: llm_registry header blank lines
+
+
+def test_the_llm_registry_header_may_end_with_blank_lines_only():
+    validate.check_artifact_text("llm_registry", "header", ["# a", "# b", ""])
+    validate.check_artifact_text("llm_registry", "header", ["# a", "", ""])
+    for lines in (["", "# a"], ["# a", "", "# b"], [""]):
+        with pytest.raises(validate.ValidationError):
+            validate.check_artifact_text("llm_registry", "header", lines)
+    with pytest.raises(validate.ValidationError):
+        validate.check_artifact_text("lock_registry", "header", ["# a", ""])

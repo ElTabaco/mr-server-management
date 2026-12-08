@@ -379,11 +379,28 @@ def test_comment_columns_refuse_lines_without_a_leading_hash(db, line):
         "llm_registry.header",
     ):
         art, sl = slot.split(".")
+        if (slot, line) == ("llm_registry.header", ""):
+            continue  # B10-D2: blank lines after the header comments (test below)
         with pytest.raises(errors.CheckViolation):
             db.execute(
                 "INSERT INTO artifact_text (artifact, slot, body) VALUES (%s, %s, %s)",
                 (art, sl, ["# ok", line]),
             )
+
+
+def test_the_llm_registry_header_may_end_with_blank_lines(db):
+    """B10-D2 (TFIX): the live servers.yaml has a blank line after the header comments."""
+    sql = "INSERT INTO artifact_text (artifact, slot, body) VALUES ('llm_registry', 'header', %s)"
+    db.execute(sql, (["# a", "# b", "", ""],))
+    db.execute("DELETE FROM artifact_text")
+    for body in (["", "# a"], ["# a", "", "# b"], [""]):
+        with pytest.raises(errors.CheckViolation), db.transaction():
+            db.execute(sql, (body,))
+    with pytest.raises(errors.CheckViolation), db.transaction():
+        db.execute(
+            "INSERT INTO artifact_text (artifact, slot, body) VALUES ('lock_registry', 'header', %s)",
+            (["# a", ""],),
+        )
 
 
 def test_comment_columns_accept_hash_lines(db):

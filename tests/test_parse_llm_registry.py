@@ -192,3 +192,17 @@ def test_malformed_yaml_raises_parse_error_quickly(name):
     with pytest.raises(ParseError) as exc:
         _bounded_parse(MALFORMED[name])
     assert exc.value.line_no >= 1
+
+
+# ---------------------------------------------------------------- B10-D2 (TFIX): blank line after the header
+
+
+def test_blank_lines_after_the_header_are_part_of_the_header_slot():
+    reg = llm_registry.parse("# a\n# b\n\nservers: {}\n")
+    assert reg.header == ["# a", "# b", ""]
+    assert llm_registry.parse("# a\nservers: {}\n").header == ["# a"]
+
+
+def test_a_comment_after_the_blank_line_is_refused():
+    with pytest.raises(ParseError):
+        llm_registry.parse("# a\n\n# b\nservers: {}\n")

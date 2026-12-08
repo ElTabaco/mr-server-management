@@ -114,6 +114,17 @@ def test_default_state_other_than_locked_is_a_render_error(lock_dir):
         (None, L, False, L),
         (U(), U(), True, L),  # pending relock
         (L, U(), True, L),
+        (
+            U(None),
+            U(None),
+            False,
+            L,
+        ),  # B10:m1: two unlocks without a task text are not the same authorization
+        (U(""), U(""), False, L),
+        (U("  "), U("  "), False, L),
+        (U(7), U(7), False, L),  # a non-string task
+        (U() | {"aliases": ["a"]}, U() | {"aliases": ["b"]}, False, L),  # B10:m2: identity changed -> LOCKED
+        (U() | {"ip": "192.0.2.1"}, U() | {"ip": "192.0.2.2"}, False, L),
     ],
 )
 def test_merge_truth_table(local, db, pending, want):
@@ -215,3 +226,106 @@ def test_a_missing_local_file_writes_every_host_locked(tmp_path):
     d.mkdir()
     assert write_lock_registry(d, _snap(), state_dir=tmp_path / "state") == "written"
     assert set(_states(d).values()) == {"LOCKED"}
+
+
+# ---------------------------------------------------------------- B10 rework (k1, m2, m3)
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "default_state",
+        "version",
+        "hosts",
+        "exceptions",
+        "name",
+        "state",
+        "unlocked_for",
+        "ip",
+        "State",
+        "a b",
+    ],
+)
+def test_a_reserved_or_invalid_lock_extra_key_is_a_render_error(key):
+    snap = _snap()
+    lock = _host(snap, "mr-alpha-server")["lock"]
+    lock["extra"] = {key: "UNLOCKED"}
+    lock["extra_order"] = [key]
+    with pytest.raises(RenderError):
+        render_lock_registry(snap)
+
+
+@pytest.mark.parametrize("key", ["default_state", "version", "hosts", "exceptions", "id", "Purpose", "x-y"])
+def test_a_reserved_or_invalid_exception_field_key_is_a_render_error(key):
+    snap = _snap()
+    exc = snap["lock_exceptions"][0]
+    exc["fields"] = {**exc["fields"], key: "x"}
+    exc["field_order"] = [*exc["field_order"], key]
+    with pytest.raises(RenderError):
+        render_lock_registry(snap)
+
+
+@pytest.mark.parametrize("state", ["unlocked", True, None, "LOCKED "])
+def test_render_refuses_a_lock_state_other_than_locked_or_unlocked(state):
+    snap = _snap()
+    _host(snap, "mr-gamma-nas")["lock"]["state"] = state
+    with pytest.raises(RenderError):
+        render_lock_registry(snap)
+
+
+@pytest.mark.parametrize("what", ["alias", "ip"])
+def test_render_refuses_a_name_alias_or_ip_used_by_two_entries(what):
+    snap = _snap()
+    gamma = _host(snap, "mr-gamma-nas")
+    if what == "alias":
+        gamma["aliases"] = ["mr-beta"]  # mr-beta-server's alias
+    else:
+        beta_ip = _host(snap, "mr-beta-server")["interfaces"][0]["ip"]
+        for n in gamma["interfaces"]:
+            n["ip"] = beta_ip
+    with pytest.raises(RenderError):
+        render_lock_registry(snap)
+
+
+def test_a_held_registry_lock_times_out_with_a_render_error(lock_dir):
+    with open(lock_dir / ".lock", "a+") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        start = time.monotonic()
+        with pytest.raises(RenderError, match="lock"):
+            _write(lock_dir, _snap(), lock_timeout=0.3)
+        assert time.monotonic() - start < 3
+    assert (lock_dir / "registry.yaml").read_text(encoding="utf-8") == GOLDEN
+
+
+def test_io_refusals_are_render_errors(tmp_path, lock_dir):
+    with pytest.raises(RenderError):
+        write_lock_registry(tmp_path / "missing", _snap(), state_dir=tmp_path / "state")
+    (lock_dir / "registry.yaml").write_bytes(b"version: 1\n\xff\xfe\n")
+    with pytest.raises(RenderError):
+        _write(lock_dir, _snap())
+
+
+def test_the_lock_file_path_is_checked_before_it_is_opened(tmp_path, monkeypatch):
+    from msm_inventory import safety
+    from msm_inventory.generators import lock_registry as gen
+
+    def refuse(path, *, live=False):
+        raise safety.LiveWriteBlocked(path, "write")
+
+    monkeypatch.setattr(gen.safety, "check_write_target", refuse)
+    d = tmp_path / "fresh"
+    d.mkdir()
+    with pytest.raises(safety.LiveWriteBlocked):
+        write_lock_registry(d, _snap(), state_dir=tmp_path / "state")
+    assert not (d / ".lock").exists()
+
+
+def test_only_write_lock_registry_writes_the_registry():
+    """B10:m2: render_lock_registry renders as stored (golden/compare only); no src module calls it."""
+    src = Path(__file__).resolve().parent.parent / "src"
+    callers = [
+        p
+        for p in src.rglob("*.py")
+        if "render_lock_registry(" in p.read_text(encoding="utf-8") and p.name != "lock_registry.py"
+    ]
+    assert callers == []

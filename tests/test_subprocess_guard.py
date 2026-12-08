@@ -490,6 +490,35 @@ def test_ssh_kind_refuses_a_server_lock_dir_outside_tmp(tmp_path, no_spawn):
         subproc.run_tool("ssh", argv, {"SERVER_LOCK_DIR": "/opt/data/server-lock"}, tmp_path)
 
 
+@pytest.mark.parametrize(
+    "line",
+    [
+        'Match exec "/opt/data/bin/server-lock check %n -q"',  # the live guard tool
+        "Match exec /usr/bin/true",  # a command outside tmp
+        'match host x EXEC "sh -c id"',  # any case, after another criterion, a bare command
+        "Include /etc/ssh/ssh_config.d/*.conf",
+    ],
+)
+def test_ssh_kind_refuses_a_config_that_would_run_a_command_outside_tmp(tmp_path, no_spawn, line):
+    """B10:t1: ssh -G executes every Match exec of the config - only a tmp stub may be named there."""
+    cfg = tmp_path / "c.conf"
+    cfg.write_text(f"{line}\nHost *\n", encoding="utf-8")
+    with pytest.raises(subproc.RunToolRefused):
+        subproc.run_tool("ssh", ["ssh", "-G", "-F", str(cfg), "mr-alpha"], {}, tmp_path)
+
+
+def test_ssh_kind_accepts_a_match_exec_of_a_tmp_stub(tmp_path):
+    if shutil.which("ssh") is None:
+        pytest.skip("ssh missing")
+    stub = tmp_path / "stub"
+    stub.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    stub.chmod(0o700)
+    cfg = tmp_path / "c.conf"
+    cfg.write_text(f'Match exec "{stub} check %n"\n    User nobody\nHost mr-alpha\n    User svcuser\n')
+    res = subproc.run_tool("ssh", ["ssh", "-G", "-F", str(cfg), "mr-alpha"], {}, tmp_path)
+    assert res.returncode == 0 and "user svcuser" in res.stdout
+
+
 def test_ssh_kind_positive_control(tmp_path):
     if shutil.which("ssh") is None:
         pytest.skip("ssh missing")

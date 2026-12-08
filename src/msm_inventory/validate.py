@@ -205,6 +205,24 @@ def check_attribute_key(value: object) -> str:
     return s
 
 
+# B10:k1: the registry's own words are never a lock.extra key or an exception field key - a loader that
+# ignores indentation would read `default_state:` inside a host item as the registry default.
+REGISTRY_TOP_KEYS = frozenset({"version", "default_state", "hosts", "exceptions"})
+REGISTRY_HOST_KEYS = frozenset(
+    {"name", "aliases", "ip", "group", "state", "unlocked_for", "unlocked_by_text", "unlocked_at"}
+)
+RESERVED_EXTRA_KEYS = REGISTRY_TOP_KEYS | REGISTRY_HOST_KEYS
+RESERVED_EXCEPTION_KEYS = REGISTRY_TOP_KEYS | {"id"}
+
+
+def check_registry_key(value: object, where: str) -> str:
+    """An attribute key that is not a registry word; WHERE is 'extra' (lock.extra) or 'exception' (fields)."""
+    s = check_attribute_key(value)
+    if s in (RESERVED_EXTRA_KEYS if where == "extra" else RESERVED_EXCEPTION_KEYS):
+        raise ValidationError("registry_key", "is a word of the registry format itself")
+    return s
+
+
 def _single_line(kind: str, value: object) -> str:
     s = _string(kind, value)
     if len(s) > TEXT_MAX:
@@ -238,10 +256,20 @@ SSH_DEFAULTS_LINE_RE = re.compile(r"    ([A-Za-z]+) ([^ ]+)")
 
 def check_artifact_text(artifact: str, slot: str, lines: list[str]) -> None:
     """The renderer grammar of an artifact-text slot (B4B5:c1). ssh_config.defaults: 'Host *' then
-    '    Keyword value' lines with an allowlisted option; every other slot: comment lines only.
+    '    Keyword value' lines with an allowlisted option; llm_registry.header: comment lines optionally
+    followed by blank lines (B10-D2); every other slot: comment lines only.
     Mirrored by msm_artifact_text_ok in 0001."""
     for line in lines:
         _single_line("artifact_text", line)
+    if (artifact, slot) == ("llm_registry", "header"):  # B10-D2: comment lines, then blank lines only
+        body = list(lines)
+        while body and body[-1] == "":
+            body.pop()
+        if len(body) != len(lines) and not body:
+            raise ValidationError(
+                "artifact_text", "llm_registry.header blank lines must follow a comment line"
+            )
+        lines = body
     if (artifact, slot) != ("ssh_config", "defaults"):
         for line in lines:
             if not line.startswith("#"):

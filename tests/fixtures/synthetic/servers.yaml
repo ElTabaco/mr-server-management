@@ -1,5 +1,6 @@
 # LLM server registry (synthetic test fixture)
 # Managed by server-registry
+
 servers:
   mr-beta-server:
     server:

@@ -151,11 +151,24 @@ def write_ssh_sudo(
     live: bool = False,
     template: str | None = None,
 ) -> str:
-    """Region replacement into the current file (or TEMPLATE), then atomic write. 'written' | 'unchanged'."""
+    """Region replacement into the current file (or TEMPLATE), then atomic write. 'written' | 'unchanged'.
+
+    B10:u1: the file is read byte-exact (newline=""), so a CRLF file is refused by the parser instead of being
+    rewritten as LF; the target is read again right before the write and a change made meanwhile (another
+    writer) is a RenderError - nothing is overwritten.
+    """
+    current = None
     if template is None:
         if not os.path.isfile(target):
             raise RenderError("ssh-sudo needs its template: the target is missing and no template was given")
-        with open(target, encoding="utf-8") as fh:
-            template = fh.read()
+        current = _read_exact(target)
+        template = current
     text = render_ssh_sudo(template, snapshot)
+    if current is not None and _read_exact(target) != current:
+        raise RenderError("ssh-sudo changed while it was rendered; run again")
     return atomic.write(target, text, state_dir=state_dir, artifact="ssh_sudo", live=live)
+
+
+def _read_exact(target: str | os.PathLike) -> str:
+    with open(target, encoding="utf-8", newline="") as fh:
+        return fh.read()

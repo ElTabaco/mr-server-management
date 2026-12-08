@@ -236,6 +236,8 @@ def _check_bash(argv: Sequence[str], tmp: str, cwd: str, explicit_cwd) -> None:
 
 
 _SSH_ALIAS = re.compile(r"[a-z0-9][a-z0-9._-]{0,62}")
+_SSH_EXEC = re.compile(r"(?i)^\s*match\b.*?\bexec\b\s*=?\s*(.*)$")
+_SSH_INCLUDE = re.compile(r"(?i)^\s*include\b")
 
 
 def _check_ssh(argv: Sequence[str], env: Mapping[str, str], tmp: str, cwd: str) -> None:
@@ -247,9 +249,38 @@ def _check_ssh(argv: Sequence[str], env: Mapping[str, str], tmp: str, cwd: str) 
         or not _SSH_ALIAS.fullmatch(argv[4])
     ):
         raise RunToolRefused("ssh kind: argv must be ssh -G -F CONFIG ALIAS")
-    _under_tmp(_resolve(argv[3], cwd), tmp, "ssh -F config")
+    config = _resolve(argv[3], cwd)
+    _under_tmp(config, tmp, "ssh -F config")
+    _check_ssh_commands(config, tmp)
     if env.get("SERVER_LOCK_DIR") is not None:
         _under_tmp(env["SERVER_LOCK_DIR"], tmp, "SERVER_LOCK_DIR")
+
+
+def _check_ssh_commands(config: str, tmp: str) -> None:
+    """B10:t1: `ssh -G` runs every `Match exec` command - each must be a program under tmp (a stub), never the
+    live guard tool; Include (another file, unchecked) is refused."""
+    import shlex
+
+    from msm_inventory.generators.ssh_guard import GUARD_PATH
+
+    try:
+        with open(config, encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+    except (OSError, UnicodeDecodeError):
+        raise RunToolRefused("ssh kind: the config cannot be read") from None
+    for line in lines:
+        if _SSH_INCLUDE.match(line):
+            raise RunToolRefused("ssh kind: Include is not allowed in a test config")
+        m = _SSH_EXEC.match(line)
+        if m is None:
+            continue
+        try:
+            words = shlex.split(m.group(1))
+        except ValueError:
+            raise RunToolRefused("ssh kind: unparseable Match exec") from None
+        program = shlex.split(words[0])[0] if words else ""
+        if GUARD_PATH in line or not program.startswith("/") or not _inside(os.path.realpath(program), tmp):
+            raise RunToolRefused("ssh kind: Match exec must run a program under tmp")
 
 
 def _preconditions(kind: str, argv: Sequence[str], env: Mapping[str, str], tmp: str, cwd) -> None:

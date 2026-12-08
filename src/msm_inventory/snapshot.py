@@ -332,6 +332,13 @@ class _Checker:
             else:
                 self.leaves(f"{path}.{key}", item, kind)
 
+    def registry_keys(self, path: str, value: object, reserved: frozenset) -> None:
+        """B10:k1: a registry word (version, default_state, hosts, ...) is never an extra/exception key."""
+        if isinstance(value, dict):
+            for key in value:
+                if key in reserved:
+                    self.add(f"{path}.{key}", "registry_key", "is a word of the registry format itself")
+
     def leaves(self, path: str, value: object, kind: str) -> None:
         if isinstance(value, str):
             self.kind(path, kind, value)
@@ -522,6 +529,7 @@ def _check_host(c: _Checker, path: str, h: dict, groups: set, entity_types: set)
         c.texts(f"{path}.lock", lock, ("unlocked_for", "unlocked_by_text", "unlocked_at"))
         c.json_values(f"{path}.lock.extra", lock.get("extra", {}), "registry_value")
         c.lines(f"{path}.lock.extra_order", lock.get("extra_order", []), "attribute_key")
+        c.registry_keys(f"{path}.lock.extra", lock.get("extra"), v.RESERVED_EXTRA_KEYS)
     for fact in ("hardware", "os"):
         obj = c.mapping(f"{path}.{fact}", h.get(fact), nullable=True)
         if obj is not None:
@@ -629,6 +637,7 @@ def validate(doc: object) -> list[Issue]:
         c.kind(f"{p}.id", "exception_id", e.get("id"), nullable=False)
         c.json_values(f"{p}.fields", e.get("fields", {}), "registry_value")
         c.lines(f"{p}.field_order", e.get("field_order", []), "attribute_key")
+        c.registry_keys(f"{p}.fields", e.get("fields"), v.RESERVED_EXCEPTION_KEYS)
         for j, lane in enumerate(c.items(f"{p}.lanes", e.get("lanes", []))):
             lp = f"{p}.lanes[{j}]"
             lane = c.mapping(lp, lane) or {}

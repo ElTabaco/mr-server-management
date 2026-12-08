@@ -7,7 +7,8 @@ of its own:
     yaml.safe_load(text) -> yamltags.to_tagged(record) -> llm_record.split(record)   (per record, file order)
 
 Layout (server-registry.py: `_HEADER` + `yaml.safe_dump(sort_keys=False, default_flow_style=False,
-width=100)`): the header slot = the leading comment lines; the document root is a mapping with the single
+width=100)`): the header slot = the leading comment lines plus the blank lines right after them (B10-D2: the
+live file has one blank line before `servers:`); the document root is a mapping with the single
 key `servers` whose value maps record_name -> record. Fail closed (ParseError with a line number, never a
 value): invalid YAML or an unsafe tag, a duplicate mapping key anywhere (safe_load would silently keep the
 last one), another root key, a comment line after the header (a regeneration would drop it), a bad record
@@ -141,9 +142,13 @@ def parse(text: str) -> LlmRegistry:
     yaml = _yaml()
     reg = LlmRegistry()
     lines = text.split("\n")
-    in_header = True
+    in_header, in_blank = True, False
     for line_no, line in enumerate(lines, 1):
-        if in_header and line.startswith("#"):
+        if in_header and not in_blank and line.startswith("#"):
+            reg.header.append(line)
+            continue
+        if in_header and reg.header and line == "" and line_no < len(lines):
+            in_blank = True
             reg.header.append(line)
             continue
         in_header = False

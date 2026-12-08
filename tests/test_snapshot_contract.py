@@ -335,6 +335,9 @@ def test_comment_slots_refuse_non_comment_lines(slot, line):
     doc = snapshot.normalize(minimal())
     doc["artifact_texts"] = [{"artifact": slot[0], "slot": slot[1], "body": "# ok\n" + line}]
     issues = snapshot.validate(doc)
+    if (slot, line) == (("llm_registry", "header"), ""):  # B10-D2: blank line after the servers.yaml header
+        assert issues == []
+        return
     assert [i.path for i in issues] == ["$.artifact_texts[0].body"], issues
 
 
@@ -506,3 +509,14 @@ def test_dhcp_and_reservation_are_booleans(key):
     doc = snapshot.normalize(_full())
     doc["hosts"][0]["interfaces"][0][key] = "yes"
     assert f"$.hosts[0].interfaces[0].{key}" in {i.path for i in snapshot.validate(doc)}
+
+
+@pytest.mark.parametrize("key", ["default_state", "version", "hosts", "exceptions"])
+def test_registry_words_are_reported_as_lock_extra_and_exception_keys(key):
+    """B10:k1."""
+    doc = snapshot.normalize(_full())
+    doc["hosts"][0]["lock"]["extra"] = {key: "x"}
+    doc["lock_exceptions"][0]["fields"] = {key: "x"}
+    paths = {(i.path, i.kind) for i in snapshot.validate(doc)}
+    assert (f"$.hosts[0].lock.extra.{key}", "registry_key") in paths
+    assert (f"$.lock_exceptions[0].fields.{key}", "registry_key") in paths

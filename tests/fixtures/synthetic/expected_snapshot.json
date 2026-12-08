@@ -8,7 +8,7 @@
   {
    "artifact": "llm_registry",
    "slot": "header",
-   "body": "# LLM server registry (synthetic test fixture)\n# Managed by server-registry"
+   "body": "# LLM server registry (synthetic test fixture)\n# Managed by server-registry\n"
   },
   {
    "artifact": "lock_registry",

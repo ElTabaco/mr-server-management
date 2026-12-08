@@ -34,7 +34,8 @@
   ],
   "llm_registry.header": [
    "# LLM server registry (synthetic test fixture)",
-   "# Managed by server-registry"
+   "# Managed by server-registry",
+   ""
   ]
  },
  "vault": {
