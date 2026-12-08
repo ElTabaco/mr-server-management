@@ -90,10 +90,10 @@ def test_name_sources_follow_the_precedence_and_add_hosts_found_only_later():
     # a host only in the SSH config becomes a host; one only in the vault table too
     extra_ssh = _text("ssh_config").replace(
         "# ===== GROUP: spare =====",
-        "Host mr-theta-server\n    HostName 192.0.2.60\n\n# ===== GROUP: spare =====",
+        "Host mr-omega-server\n    HostName 192.0.2.60\n\n# ===== GROUP: spare =====",
     )
     doc, _ = _build(ssh_config=extra_ssh)
-    theta = _host(doc, "mr-theta-server")
+    theta = _host(doc, "mr-omega-server")
     assert theta["group"] == "lab"
     assert theta["interfaces"][0]["sources"]["ip"]["ref"] == "import:ssh_config"
     names = [h["name"] for h in doc["hosts"]]
