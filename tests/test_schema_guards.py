@@ -1,6 +1,7 @@
 """T07: migrations/0003_guards.sql - msm_reject_secrets() mirrors msm_inventory.secret_guard (e13)."""
 
 import itertools
+from pathlib import Path
 
 import factories as f
 import psycopg
@@ -126,3 +127,61 @@ def test_the_core_dataset_shapes_still_pass(db):
     db.execute("INSERT INTO setting (key, value) VALUES ('ui.theme', %s)", (Jsonb({"name": "dark"}),))
     with pytest.raises(psycopg.Error, match=r"\$\.value\.api_key"):
         db.execute("INSERT INTO setting (key, value) VALUES ('ui.extra', %s)", (Jsonb({"api_key": "x"}),))
+
+
+def test_a_secret_shaped_key_is_rejected_like_secret_guard(db):
+    key = build({"gen": "b64", "n": 44})
+    assert _python_rejects({key: 1})
+    assert _db_rejects(db, "lock_exception.fields", {key: 1})
+
+
+@pytest.mark.parametrize(
+    ("key", "norm"),
+    [
+        ("privateKey", "private_key"),
+        ("APIKey", "api_key"),
+        ("x-api-key", "x_api_key"),
+        ("password ", "password"),
+        ("to\u212aen", "to_en"),
+        ("__db--pass__", "db_pass"),
+    ],
+)
+def test_key_normalisation_is_identical_in_the_db(db, key, norm):
+    assert secret_guard.normalize_key(key) == norm
+    assert db.execute("SELECT msm_normalize_key(%s)", (key,)).fetchone()[0] == norm
+
+
+def test_every_python_rule_constant_is_copied_verbatim_into_0003():
+    text = (Path(__file__).resolve().parent.parent / "migrations" / "0003_guards.sql").read_text(
+        encoding="utf-8"
+    )
+    for name in (
+        "NON_ALNUM_RE",
+        "CAMEL1_RE",
+        "CAMEL2_RE",
+        "PEM_RE",
+        "VENDOR_SHAPE_RE",
+        "JWT_RE",
+        "FINGERPRINT_RE",
+        "RUN_RE",
+        "HEX_DIGEST_RE",
+        "LONG_STRETCH_RE",
+        "IDENT_RE",
+        "PATH_RE",
+        "REDACTED_KEY",
+    ):
+        assert f"'{getattr(secret_guard, name)}'" in text or getattr(secret_guard, name) in text, name
+    assert "(" + "|".join(secret_guard.SECRET_SUBSTRINGS) + ")" in text
+    for words in (secret_guard.SECRET_TOKENS, secret_guard.REF_SUFFIXES):
+        assert "ARRAY[" + ", ".join(f"'{w}'" for w in words) + "]" in text
+
+
+def test_no_column_name_of_a_guarded_table_trips_the_key_rule(db):
+    cols = db.execute(
+        "SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = 'public'"
+        " AND table_name <> ALL (%s)",
+        (sorted(EXEMPT),),
+    ).fetchall()
+    assert cols
+    assert [c for c in cols if secret_guard.is_secret_key(c[1])] == []
+    assert [c for c in cols if db.execute("SELECT msm_is_secret_key(%s)", (c[1],)).fetchone()[0]] == []

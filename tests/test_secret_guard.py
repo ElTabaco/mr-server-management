@@ -15,6 +15,13 @@ CORPUS = json.loads(
     (Path(__file__).resolve().parent / "data" / "secret_corpus.json").read_text(encoding="utf-8")
 )
 B64 = string.ascii_letters + string.digits + "+/"
+B64URL = string.ascii_letters + string.digits + "-_"
+ALNUM = string.ascii_letters + string.digits
+UPPER = string.ascii_uppercase + string.digits
+
+
+def _seq(alphabet: str, n: int, step: int = 7) -> str:
+    return "".join(alphabet[(i * step + 3) % len(alphabet)] for i in range(n))
 
 
 def build(recipe: dict) -> str:
@@ -22,16 +29,25 @@ def build(recipe: dict) -> str:
         return recipe["value"]
     gen, n = recipe["gen"], recipe.get("n", 0)
     if gen == "b64":
-        body = "".join(B64[(i * 7 + 3) % len(B64)] for i in range(n)) + recipe.get("pad", "")
+        body = _seq(B64, n) + recipe.get("pad", "")
+    elif gen == "b64url":
+        body = _seq(B64URL, n)
+    elif gen == "alnum":
+        body = _seq(ALNUM, n)
+    elif gen == "upper":
+        body = _seq(UPPER, n, step=5)
     elif gen == "hex":
         body = "".join("0123456789abcdef"[(i * 5 + 1) % 16] for i in range(n))
         body = body.upper() if recipe.get("case") == "upper" else body
     elif gen == "pem":
         kind = recipe["type"]
         body = "-----BEGIN " + (kind + " " if kind else "") + "PRIVATE" + " KEY-----"
+        body = body.lower() if recipe.get("lower") else body
+    elif gen == "jwt":
+        body = "eyJ" + _seq(B64URL, 20) + ".eyJ" + _seq(B64URL, 30, step=11) + "." + _seq(B64URL, 43, step=13)
     else:
         raise AssertionError(gen)
-    return recipe.get("prefix", "") + body
+    return recipe.get("prefix", "") + body + recipe.get("suffix", "")
 
 
 def _rid(r):
@@ -91,3 +107,44 @@ def test_path_points_into_nested_lists_and_message_never_contains_the_value():
 
 def test_non_string_leaves_pass():
     secret_guard.check({"n": 10**60, "f": 1.5, "b": True, "z": None})
+
+
+# ---------------------------------------------------------------- B2 rework (s1/s2, r9)
+
+
+@pytest.mark.parametrize(
+    ("key", "norm"),
+    [
+        ("privateKey", "private_key"),
+        ("APIKey", "api_key"),
+        ("Api.Key", "api_key"),
+        ("x-api-key", "x_api_key"),
+        ("password ", "password"),
+        ("SessionCookie", "session_cookie"),
+        ("__db--pass__", "db_pass"),
+        ("to\u212aen", "to_en"),  # non-ASCII is a separator, never case-folded (same in PG)
+    ],
+)
+def test_keys_are_normalised_camel_and_separator_aware(key, norm):
+    assert secret_guard.normalize_key(key) == norm
+
+
+def test_a_secret_shaped_key_is_rejected_by_its_value_shape():
+    key = build({"gen": "b64", "n": 44})
+    with pytest.raises(secret_guard.SecretRejected):
+        secret_guard.check({key: 1})
+
+
+def test_bytes_values_are_inspected_too():
+    with pytest.raises(secret_guard.SecretRejected):
+        secret_guard.check({"note": build({"gen": "b64", "n": 48}).encode()})
+    secret_guard.check({"note": b"short"})
+
+
+def test_value_scan_has_no_catastrophic_backtracking():
+    import time
+
+    hostile = "1_" * 5000 + "X" + "/a" * 5000 + "-" * 10
+    start = time.monotonic()
+    secret_guard.is_secret_value(hostile)
+    assert time.monotonic() - start < 1.0

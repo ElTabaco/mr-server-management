@@ -1,22 +1,60 @@
--- 0003_guards: the DB layer of the secret guard (plan 1.2 "Secret guard", D7, e13). Same rules as
--- src/msm_inventory/secret_guard.py (one corpus, tests/data/secret_corpus.json, is tested against both):
---   keys (case-insensitive): ^(password|passwd|secret|private_key|token|apikey|api_key)$
---                            or ending in _(password|passwd|secret|token|apikey|api_key)
---   string values: contain 'BEGIN [A-Z ]*PRIVATE KEY', or fully match ^[A-Za-z0-9+/]{40,}={0,2}$ EXCEPT pure
---                  lowercase hex of length 40 or 64 (git SHA-1, sha256) and absolute paths (^/).
+-- 0003_guards: the DB layer of the secret guard (plan 1.2 "Secret guard", D7, e13; B2 rework s1/s2/r9).
+-- SAME rules as src/msm_inventory/secret_guard.py: every regex and word list below is copied verbatim from
+-- there (tests/test_schema_guards.py asserts it) and one corpus, tests/data/secret_corpus.json, is tested against
+-- both. Only ASCII classes are used, so PostgreSQL ARE and Python re agree.
+--   keys: normalised (non-alphanumerics -> '_', camelCase -> snake, lower-case, '_' runs collapsed/trimmed);
+--         rejected when the compact form contains a secret word, or a '_' token is a secret token, unless the last
+--         token names a reference (sudo_secret_ref, token_helper, password_login, ...). A key that is itself
+--         secret-shaped is rejected too (path '<secret-shaped key>', the key is never echoed).
+--   string values: contain a PEM private-key header (any case), a well-known token shape (ghp_/github_pat_/
+--         glpat-/xox?-/sk-/AKIA), a JWT, or - after blanking 'SHA256:' fingerprints - a run of >= 40
+--         [A-Za-z0-9+/_-] chars that is not lower-case hex 40/64 and not (with no alphanumeric stretch > 32) a
+--         separated identifier of >= 3 words or a path of >= 2 segments of such words.
 -- The trigger walks to_jsonb(NEW) (columns AND nested JSON) on every table except backup_run (sha256 digests
 -- of dumps) and schema_migrations. SQLSTATE 23514 'secret-shaped value refused at <path>'; never the value.
 -- This migration adds NO constraint that earlier tests could violate (c2-a5).
 
-CREATE FUNCTION msm_is_secret_key(k text) RETURNS boolean
+CREATE FUNCTION msm_normalize_key(k text) RETURNS text
     LANGUAGE sql IMMUTABLE PARALLEL SAFE
-    RETURN k ~* '^(password|passwd|secret|private_key|token|apikey|api_key)$'
-        OR k ~* '_(password|passwd|secret|token|apikey|api_key)$';
+    RETURN trim(BOTH '_' FROM regexp_replace(lower(
+        regexp_replace(regexp_replace(regexp_replace(k, '[^A-Za-z0-9]+', '_', 'g'),
+            '([a-z0-9])([A-Z])', '\1_\2', 'g'), '([A-Z])([A-Z][a-z])', '\1_\2', 'g')), '_+', '_', 'g'));
+
+CREATE FUNCTION msm_is_secret_key(k text) RETURNS boolean
+    LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
+DECLARE
+    norm text := msm_normalize_key(k);
+    toks text[] := string_to_array(norm, '_');
+    n integer := coalesce(array_length(toks, 1), 0);
+BEGIN
+    IF n > 1 AND toks[n] = ANY (ARRAY['ref', 'refs', 'name', 'names', 'env', 'var', 'helper', 'path', 'file', 'login', 'rotated', 'method', 'type', 'count']) THEN
+        RETURN false;
+    END IF;
+    RETURN replace(norm, '_', '') ~ '(password|passwd|passphrase|secret|privatekey|apikey|accesskey|authtoken|credential|cookie|bearer)'
+        OR toks && ARRAY['pass', 'pwd', 'token', 'auth', 'session', 'sessionid', 'creds', 'jwt'];
+END $$;
 
 CREATE FUNCTION msm_is_secret_value(v text) RETURNS boolean
-    LANGUAGE sql IMMUTABLE PARALLEL SAFE
-    RETURN v ~ 'BEGIN [A-Z ]*PRIVATE KEY'
-        OR (v ~ '^[A-Za-z0-9+/]{40,}={0,2}$' AND NOT (v ~ '^([0-9a-f]{40}|[0-9a-f]{64})$' OR v LIKE '/%'));
+    LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
+DECLARE
+    r text;
+BEGIN
+    IF v ~ '[Bb][Ee][Gg][Ii][Nn] [A-Za-z ]*[Pp][Rr][Ii][Vv][Aa][Tt][Ee] [Kk][Ee][Yy]'
+        OR v ~ '(?<![A-Za-z0-9])(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|xox[abposr]-[A-Za-z0-9-]{10,}|sk-(?=[A-Za-z0-9_-]*[A-Z0-9])[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}(?![0-9A-Z]))'
+        OR v ~ '(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}[.]eyJ[A-Za-z0-9_-]{8,}[.]' THEN
+        RETURN true;
+    END IF;
+    FOR r IN SELECT m[1] FROM regexp_matches(regexp_replace(v, 'SHA256:[A-Za-z0-9+/]{43}(?![A-Za-z0-9+/_-])', ' ', 'g'),
+                                             '[A-Za-z0-9+/_-]{40,}', 'g') AS m LOOP
+        IF NOT (r ~ '^([0-9a-f]{40}|[0-9a-f]{64})$'
+                OR (r !~ '[A-Za-z0-9]{33,}'
+                    AND (r ~ '^(?:[A-Z]?[a-z0-9]*[a-z][a-z0-9]*|[A-Z0-9]+)(?:[_-]+(?:[A-Z]?[a-z0-9]*[a-z][a-z0-9]*|[A-Z0-9]+)){2,}$'
+                         OR r ~ '^/*(?:[A-Z]?[a-z0-9]*[a-z][a-z0-9]*|[A-Z0-9]+)(?:[_-]+(?:[A-Z]?[a-z0-9]*[a-z][a-z0-9]*|[A-Z0-9]+))*(?:/+(?:[A-Z]?[a-z0-9]*[a-z][a-z0-9]*|[A-Z0-9]+)(?:[_-]+(?:[A-Z]?[a-z0-9]*[a-z][a-z0-9]*|[A-Z0-9]+))*)+/*$'))) THEN
+            RETURN true;
+        END IF;
+    END LOOP;
+    RETURN false;
+END $$;
 
 -- First offending JSON path below PATH, or NULL.
 CREATE FUNCTION msm_secret_path(j jsonb, path text) RETURNS text
@@ -30,6 +68,9 @@ BEGIN
     CASE jsonb_typeof(j)
         WHEN 'object' THEN
             FOR k, v IN SELECT e.key, e.value FROM jsonb_each(j) AS e LOOP
+                IF msm_is_secret_value(k) THEN
+                    RETURN path || '.<secret-shaped key>';
+                END IF;
                 IF msm_is_secret_key(k) THEN
                     RETURN path || '.' || k;
                 END IF;
