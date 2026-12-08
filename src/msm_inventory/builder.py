@@ -23,6 +23,13 @@ rule from a remark; vault heading/intro/columns; SSH blank-line layout).
 No source format carries an entity type: every host gets the default `server`; the real type comes with
 Phase-2 population (A2).
 
+Part B1 (T24A): lock states from the registry (host_lock + lock_seq null; a host missing from a present
+registry gets the registry default state - server-lock treats unknown hosts as LOCKED - and no registry gives
+no lock facts), lock exceptions in file order with lanes from `msm_inventory.lanes` over the built hosts'
+names/aliases/IPs, the registry texts (header, exceptions comment) and audit lines (seq, line, key_order,
+natural_key, source "import"). An audit `host` that names no built host (name or alias) is kept as text and
+listed in Report.orphan_audit_hosts (stored with host_id NULL).
+
 Every imported value carries {kind: "import", ref: "import:<artifact>", at: Sources.import_at}.
 Partial source sets are allowed only with partial=True (diff); a full build needs every REQUIRED source.
 """
@@ -32,15 +39,16 @@ from __future__ import annotations
 import ipaddress
 from dataclasses import dataclass, field
 
-from msm_inventory import snapshot
-from msm_inventory.parsers.lock_registry import Registry
+from msm_inventory import lanes, snapshot
+from msm_inventory.parsers.lock_audit import AuditLine
+from msm_inventory.parsers.lock_registry import Registry, exception_record, host_lock
 from msm_inventory.parsers.server_groups import GroupSection, ServerGroups, doc_links
 from msm_inventory.parsers.ssh_config import SshConfig, SshHost
 from msm_inventory.parsers.ssh_sudo import SshSudo
 
 __all__ = ["REQUIRED", "BuildError", "Conflict", "Report", "Sources", "build"]
 
-REQUIRED = ("lock_registry", "ssh_config", "ssh_sudo", "server_groups")
+REQUIRED = ("lock_registry", "lock_audit", "ssh_config", "ssh_sudo", "server_groups")
 DEFAULT_ENTITY_TYPE = "server"
 CONTAINER_HOSTNAME = "host.containers.internal"
 DERIVED_VAULT_COLUMNS = ("Host", "IP", "User")
@@ -58,6 +66,7 @@ class BuildError(ValueError):
 @dataclass
 class Sources:
     lock_registry: Registry | None = None
+    lock_audit: list[AuditLine] | None = None
     ssh_config: SshConfig | None = None
     ssh_sudo: SshSudo | None = None
     server_groups: ServerGroups | None = None
@@ -74,6 +83,7 @@ class Conflict:
 @dataclass
 class Report:
     conflicts: list[Conflict] = field(default_factory=list)
+    orphan_audit_hosts: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -89,6 +99,7 @@ class _Host:
     ssh_order: int = 0
     row: tuple | None = None  # (GroupSection, Row, index)
     reg_order: int | None = None
+    reg: dict | None = None
 
 
 def _is_ipv4(value: object) -> bool:
@@ -143,6 +154,7 @@ class _Builder:
                 host.ips["lock_registry"] = ip
                 host.groups["lock_registry"] = h.get("group")
                 host.reg_order = i
+                host.reg = h
         if ssh is not None:
             n = 0
             for g in ssh.groups:
@@ -192,6 +204,7 @@ class _Builder:
             "ssh_options": [],
             "artifacts": {},
             "vault_row": None,
+            "lock": self._lock(h),
             "role": None,
             "doc_links": [dict(link) for link in self.links.get(h.name, [])],
             "is_container_host": False,
@@ -221,6 +234,22 @@ class _Builder:
             }
         self._vault(h, out)
         return out
+
+    def _lock(self, h: _Host) -> dict | None:
+        reg = self.src.lock_registry
+        if reg is None:
+            return None
+        if h.reg is not None:
+            return {**host_lock(h.reg), "lock_seq": None}
+        return {
+            "state": reg.default_state,
+            "unlocked_for": None,
+            "unlocked_by_text": None,
+            "unlocked_at": None,
+            "extra": {},
+            "extra_order": [],
+            "lock_seq": None,
+        }
 
     def _ssh(self, h: _Host, out: dict) -> None:
         if h.ssh is None:
@@ -329,6 +358,51 @@ class _Builder:
         return out
 
 
+def _tokens(host: dict) -> list[str]:
+    return [host["name"], *host["aliases"], *(nic["ip"] for nic in host["interfaces"] if nic["ip"])]
+
+
+def _lock_exceptions(reg: Registry | None, hosts: list[dict]) -> list[dict]:
+    if reg is None:
+        return []
+    tokens = {h["name"]: _tokens(h) for h in hosts}
+    out = []
+    for i, exc in enumerate(reg.exceptions):
+        rec = exception_record(exc)
+        out.append({**rec, "lanes": lanes.lanes(rec["fields"], tokens), "sort_order": (i + 1) * 10})
+    return out
+
+
+def _lock_audit(lines: list[AuditLine] | None, hosts: list[dict], report: Report) -> list[dict]:
+    known = {t for h in hosts for t in (h["name"], *h["aliases"])}
+    out = []
+    for i, a in enumerate(lines or []):
+        orphan = a.host_text is not None and a.host_text not in known
+        if orphan and a.host_text not in report.orphan_audit_hosts:
+            report.orphan_audit_hosts.append(a.host_text)
+        out.append(
+            {
+                "seq": i + 1,
+                "line": dict(a.line),
+                "key_order": list(a.key_order),
+                "source": "import",
+                "natural_key": a.natural_key,
+            }
+        )
+    return out
+
+
+def _registry_texts(reg: Registry | None) -> list[dict]:
+    if reg is None:
+        return []
+    slots = (("header", reg.header), ("exceptions_comment", reg.exceptions_comment))
+    return [
+        {"artifact": "lock_registry", "slot": slot, "body": "\n".join(lines)}
+        for slot, lines in slots
+        if lines
+    ]
+
+
 def build(sources: Sources, *, partial: bool = False) -> tuple[dict, Report]:
     """(normalized msm-snapshot/2 document, Report) of SOURCES; partial=True only for diff."""
     if not partial:
@@ -338,12 +412,16 @@ def build(sources: Sources, *, partial: bool = False) -> tuple[dict, Report]:
     b = _Builder(sources)
     b.collect()
     hosts = [b.host(h) for h in b.hosts]
+    reg = sources.lock_registry
     doc = {
         "format": snapshot.FORMAT,
         "settings": {"lock.default_state": "LOCKED"},
+        "artifact_texts": _registry_texts(reg),
         "groups": b.groups(),
         "hosts": hosts,
+        "lock_exceptions": _lock_exceptions(reg, hosts),
+        "lock_audit": _lock_audit(sources.lock_audit, hosts, b.report),
     }
-    if sources.lock_registry is not None:
-        doc["settings"]["lock.version"] = sources.lock_registry.version
+    if reg is not None:
+        doc["settings"] = {"lock.version": reg.version, "lock.default_state": reg.default_state}
     return snapshot.normalize(doc), b.report
