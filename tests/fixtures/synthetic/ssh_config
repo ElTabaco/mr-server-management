@@ -1,0 +1,67 @@
+# Synthetic SSH config (test fixture, plan 1.15)
+# Hosts are grouped by GROUP blocks below
+
+# ===== SERVER-LOCK GUARD (managed, do not edit) =====
+# LOCKED hosts are refused before any connection: server-lock check exits 3
+Match exec "/opt/data/bin/server-lock check %n -q >/dev/null 2>&1; [ \"$?\" = 3 ]"
+    ProxyCommand /bin/false
+
+Host *
+    User svcuser
+    IdentityFile /home/example/.ssh/id_example
+    IdentitiesOnly yes
+    StrictHostKeyChecking accept-new
+    ConnectTimeout 10
+    ServerAliveInterval 30
+
+# ===== GROUP: cluster =====
+# Example cluster nodes
+# cluster workloads only
+
+# mr-alpha-server: example cluster control node
+Host mr-alpha-server mr-alpha
+    HostName 192.0.2.10
+    User svcuser
+
+Host mr-gamma-nas
+    HostName 192.0.2.30
+    User nasuser
+
+# ===== GROUP: compute =====
+# Example compute nodes
+# LLM inference
+
+# mr-beta-server: example LLM node
+Host mr-beta-server mr-beta
+    HostName 192.0.2.20
+    User svcuser
+
+Host mr-delta-server mr-delta delta-server
+    HostName 192.0.2.21
+    User svcuser
+    PubkeyAuthentication no
+    PreferredAuthentications password
+
+# ===== GROUP: media =====
+# Example media devices
+# HARD: media only
+
+# mr-epsilon-device: example media player
+# media use only, never batch jobs
+Host mr-epsilon-device mr-epsilon
+    HostName 192.0.2.40
+    User svcuser
+
+# ===== GROUP: lab =====
+# Example lab
+# experiments
+
+# mr-eta-device: example container host
+Host mr-eta-device mr-eta 192.0.2.50
+    HostName host.containers.internal
+    User svcuser
+    HostKeyAlias mr-eta-device
+
+# ===== GROUP: spare =====
+# Spare capacity
+# no hosts yet

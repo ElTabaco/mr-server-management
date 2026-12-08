@@ -1,0 +1,89 @@
+# Server Groups
+
+Synthetic overview of the example home lab (test fixture).
+
+## cluster
+
+Example cluster nodes.
+
+<!-- msm:begin group=cluster sha256=306d512c7248b9dc8571fd63e1da87122d5aa67d0991be50fb22390a260d59ed -->
+| Host | IP | User | Access | Role/Status |
+|---|---|---|---|---|
+| mr-alpha-server | 192.0.2.10 | svcuser | ssh key, sudo | control node, active |
+| mr-gamma-nas | 192.0.2.30 | nasuser | ssh key | storage, not a K8s node |
+<!-- msm:end group=cluster -->
+
+### mr-alpha-server
+
+- **CPU:** example-cpu-1
+- **MAC:** 00:00:5e:00:53:10
+
+### mr-gamma-nas
+
+- **MAC:** 00:00:5e:00:53:30
+- Storage export for the example cluster.
+
+## compute
+
+Example compute nodes.
+
+<!-- msm:begin group=compute sha256=10ad6aa578fe32291172791bf44bb225d680dd4b6ba649a05281952459efdfd2 -->
+| Host | IP | User | Access | Role/Status |
+|---|---|---|---|---|
+| mr-beta-server | 192.0.2.20 | svcuser | ssh key, sudo | LLM inference, active |
+| mr-delta-server | 192.0.2.21 | svcuser | password | LLM fallback, idle |
+<!-- msm:end group=compute -->
+
+### mr-beta-server
+
+- **MAC:** 00:00:5e:00:53:20
+
+### mr-delta-server
+
+- **MAC:** 00:00:5e:00:53:21
+
+## media
+
+Example media devices. HARD: media only.
+
+<!-- msm:begin group=media sha256=f20f473c151273429031c8be67d9d1d31b680d30333ae9374190c68152e59ed3 -->
+| Host | IP | User | Access | Role/Status |
+|---|---|---|---|---|
+| mr-epsilon-device | 192.0.2.40 | svcuser | ssh key, sudo | media player |
+| mr-zeta-device | 192.0.2.41 | - | adb | media stick |
+<!-- msm:end group=media -->
+
+### mr-epsilon-device
+
+- **MAC:** 00:00:5e:00:53:40
+
+### mr-zeta-device
+
+- **MAC:** 00:00:5e:00:53:41
+
+## lab
+
+Example lab hosts.
+
+<!-- msm:begin group=lab sha256=63e46a44b95bdede357ed2334963ba17b72c538e783e046a86e2e3e9617d5632 -->
+| Host | IP | User | Access | Role/Status |
+|---|---|---|---|---|
+| mr-eta-device | 192.0.2.50 | svcuser | ssh key, sudo | lab container host |
+<!-- msm:end group=lab -->
+
+### mr-eta-device
+
+- **MAC:** 00:00:5e:00:53:50
+
+## spare
+
+No hosts yet.
+
+<!-- msm:begin group=spare sha256=3395691d0626168cd7b093f25f7887d9b4e805655914388b70ae7c3c6bd6a13b -->
+| Host | IP | User | Access | Role/Status |
+|---|---|---|---|---|
+<!-- msm:end group=spare -->
+
+## Notes
+
+Free notes section that belongs to no group.

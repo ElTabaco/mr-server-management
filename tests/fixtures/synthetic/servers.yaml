@@ -1,0 +1,64 @@
+# LLM server registry (synthetic test fixture)
+# Managed by server-registry
+servers:
+  mr-beta-server:
+    server:
+      host: 192.0.2.20
+      ssh: mr-beta
+    model:
+      name: example-model-a
+      quantization: Q4_K_M
+      context: 32768
+    runtime:
+      backend: llama.cpp
+      endpoint: http://192.0.2.20:8080/v1
+      flags:
+      - --example-flag
+      - --threads 8
+    hardware:
+      cpu: example-cpu-2
+      cpu_cores: 16
+      memory_mb: 65536
+      gpu: example-gpu-1
+    os:
+      name: Debian
+      version: '13'
+      kernel: 6.12.0-example
+    objective: example inference objective
+    state: serving
+    llm_active: true
+    lock:
+      workload_lock: null
+      authorized_workload: inference
+      owner: hermes
+      reason: null
+    checklist:
+      model_loaded: true
+      endpoint_verified: true
+      benchmarked: false
+    history:
+      changes:
+      - at: '2026-01-10T09:00:00Z'
+        action: deploy
+        detail: initial example deployment
+      - at: '2026-01-15T14:30:00Z'
+        action: tune
+        detail: example context increase
+      failures: []
+    last_verified: 2026-01-15
+  delta-server:
+    server:
+      host: 192.0.2.21
+      ssh: delta-server
+    model:
+      name: example-model-b
+      quantization: Q5_K_M
+      context: 8192
+    state: idle
+    llm_active: false
+    history:
+      changes:
+      - at: '2026-01-12T08:00:00Z'
+        action: deploy
+        detail: example fallback
+      failures: none

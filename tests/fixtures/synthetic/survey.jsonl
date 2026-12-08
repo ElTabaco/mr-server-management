@@ -1,0 +1,4 @@
+{"format": "msm-survey/1", "host": "mr-gamma-nas", "at": "2026-01-08T12:00:00Z", "kind": "interface", "facts": {"ifname": "eth0", "ip": "192.0.2.30", "mac": "00:00:5e:00:53:30"}}
+{"format": "msm-survey/1", "host": "mr-gamma-nas", "at": "2026-01-08T12:00:00Z", "kind": "os", "facts": {"os_name": "Debian", "os_version": "13", "kernel": "6.12.0-example", "arch": "x86_64"}}
+{"format": "msm-survey/1", "host": "mr-gamma-nas", "at": "2026-01-08T12:00:00Z", "kind": "hardware", "facts": {"cpu": "example-cpu-3", "cpu_cores": 4, "memory_mb": 8192, "arch": "x86_64"}}
+{"format": "msm-survey/1", "host": "mr-gamma-nas", "at": "2026-01-08T12:00:00Z", "kind": "storage", "facts": {"mount": "/srv/export/example", "fs": "nfs", "size": "2T", "export_rule": "192.0.2.0/24(ro)", "purpose": "example media export"}}
