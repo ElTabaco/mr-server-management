@@ -15,10 +15,13 @@ Derived: aliases (registry), SSH options and `is_container_host` (HostName host.
 the SSH config, access (ssh :22 when the host has an SSH Host block; else an `adb` Access cell -> adb :5555),
 sudo secret NAME and password_login from ssh-sudo, artifact entries (sort_order = position * 10: per group for
 the SSH config and the vault table, file-wide for ssh-sudo and the registry), vault rows (cells except
-Host/IP/User, which are derived), groups (description = first SSH group comment line, then `usage_rule`, or
-`hard_restriction` for a 'HARD: ' line; vault heading/intro/columns; SSH blank-line layout).
-Not in any source file and therefore not built: entity_type (default `server`), role, doc links (a `### host`
-heading is not a link, coder-notes B5-n2).
+Host/IP/User, which are derived), role (the host's `Role/Status` or `Role` table cell, sourced
+import:server_groups), doc links (one vault link `Projects/Server-Groups#<heading>` per `### <host>` heading),
+groups (description = first SSH group comment line; `hard_restriction` = a 'HARD: ' line; `usage_rule` = the
+first other line after the description, taken as written - the real comments carry no marker that tells a
+rule from a remark; vault heading/intro/columns; SSH blank-line layout).
+No source format carries an entity type: every host gets the default `server`; the real type comes with
+Phase-2 population (A2).
 
 Every imported value carries {kind: "import", ref: "import:<artifact>", at: Sources.import_at}.
 Partial source sets are allowed only with partial=True (diff); a full build needs every REQUIRED source.
@@ -31,7 +34,7 @@ from dataclasses import dataclass, field
 
 from msm_inventory import snapshot
 from msm_inventory.parsers.lock_registry import Registry
-from msm_inventory.parsers.server_groups import GroupSection, ServerGroups
+from msm_inventory.parsers.server_groups import GroupSection, ServerGroups, doc_links
 from msm_inventory.parsers.ssh_config import SshConfig, SshHost
 from msm_inventory.parsers.ssh_sudo import SshSudo
 
@@ -41,6 +44,9 @@ REQUIRED = ("lock_registry", "ssh_config", "ssh_sudo", "server_groups")
 DEFAULT_ENTITY_TYPE = "server"
 CONTAINER_HOSTNAME = "host.containers.internal"
 DERIVED_VAULT_COLUMNS = ("Host", "IP", "User")
+ROLE_COLUMNS = ("Role/Status", "Role")
+VAULT_NOTE = "Projects/Server-Groups"
+HARD_PREFIX = "HARD: "
 ADB_PORT = 5555
 SSH_PORT = 22
 
@@ -99,6 +105,8 @@ class _Builder:
         self.report = Report()
         self.hosts: list[_Host] = []
         self.by_token: dict[str, _Host] = {}
+        sg = sources.server_groups
+        self.links = doc_links(sg, VAULT_NOTE) if sg is not None else {}
 
     def source(self, artifact: str) -> dict:
         return {"kind": "import", "ref": f"import:{artifact}", "at": self.src.import_at}
@@ -184,6 +192,8 @@ class _Builder:
             "ssh_options": [],
             "artifacts": {},
             "vault_row": None,
+            "role": None,
+            "doc_links": [dict(link) for link in self.links.get(h.name, [])],
             "is_container_host": False,
             "attributes": {},
             "sources": {},
@@ -258,6 +268,10 @@ class _Builder:
         _section, row, index = h.row
         cells = {k: v for k, v in row.cells.items() if k not in DERIVED_VAULT_COLUMNS}
         out["vault_row"] = {"cells": cells, "sort_order": (index + 1) * 10}
+        role = next((cells[c] for c in ROLE_COLUMNS if c in cells), None)
+        if role:
+            out["role"] = role
+            out["sources"]["role"] = self.source("server_groups")
         out["artifacts"]["server_groups"] = {
             "sort_order": (index + 1) * 10,
             "names": [],
@@ -300,11 +314,10 @@ class _Builder:
                 "vault": None,
                 "attributes": {},
             }
-            for text in texts[1:2]:
-                if text.startswith("HARD: "):
-                    group["hard_restriction"] = text[len("HARD: ") :]
-                else:
-                    group["usage_rule"] = text
+            hard = [t[len(HARD_PREFIX) :] for t in texts[1:] if t.startswith(HARD_PREFIX)]
+            rules = [t for t in texts[1:] if not t.startswith(HARD_PREFIX)]
+            group["hard_restriction"] = hard[0] if hard else None
+            group["usage_rule"] = rules[0] if rules else None
             section = sections.get(name)
             if section is not None:
                 group["vault"] = {

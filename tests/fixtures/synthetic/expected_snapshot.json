@@ -134,6 +134,7 @@
    "hard_restriction": "media only",
    "ssh_comment": [
     "# Example media devices",
+    "# media playback",
     "# HARD: media only"
    ],
    "vault": {
@@ -182,7 +183,7 @@
    "name": "spare",
    "sort_order": 50,
    "description": "Spare capacity",
-   "usage_rule": null,
+   "usage_rule": "no hosts yet",
    "hard_restriction": null,
    "ssh_comment": [
     "# Spare capacity",
@@ -210,7 +211,7 @@
    "name": "mr-alpha-server",
    "entity_type": "server",
    "group": "cluster",
-   "role": null,
+   "role": "control node, active",
    "is_container_host": false,
    "device_hostname": null,
    "purpose_restriction": null,
@@ -322,13 +323,19 @@
    ],
    "events": [],
    "attributes": {},
-   "sources": {}
+   "sources": {
+    "role": {
+     "kind": "import",
+     "ref": "import:server_groups",
+     "at": "2026-01-01T00:00:00Z"
+    }
+   }
   },
   {
    "name": "mr-beta-server",
    "entity_type": "server",
    "group": "compute",
-   "role": null,
+   "role": "LLM inference, active",
    "is_container_host": false,
    "device_hostname": null,
    "purpose_restriction": null,
@@ -701,7 +708,13 @@
     },
     "sort_order": 10
    },
-   "doc_links": [],
+   "doc_links": [
+    {
+     "kind": "vault",
+     "target": "Projects/Server-Groups#mr-beta-server",
+     "title": "mr-beta-server"
+    }
+   ],
    "events": [
     {
      "kind": "llm-history",
@@ -735,13 +748,19 @@
     }
    ],
    "attributes": {},
-   "sources": {}
+   "sources": {
+    "role": {
+     "kind": "import",
+     "ref": "import:server_groups",
+     "at": "2026-01-01T00:00:00Z"
+    }
+   }
   },
   {
    "name": "mr-delta-server",
    "entity_type": "server",
    "group": "compute",
-   "role": null,
+   "role": "LLM fallback, idle",
    "is_container_host": false,
    "device_hostname": null,
    "purpose_restriction": null,
@@ -921,7 +940,13 @@
     },
     "sort_order": 20
    },
-   "doc_links": [],
+   "doc_links": [
+    {
+     "kind": "vault",
+     "target": "Projects/Server-Groups#mr-delta-server",
+     "title": "mr-delta-server"
+    }
+   ],
    "events": [
     {
      "kind": "llm-history",
@@ -940,13 +965,19 @@
     }
    ],
    "attributes": {},
-   "sources": {}
+   "sources": {
+    "role": {
+     "kind": "import",
+     "ref": "import:server_groups",
+     "at": "2026-01-01T00:00:00Z"
+    }
+   }
   },
   {
    "name": "mr-epsilon-device",
-   "entity_type": "device",
+   "entity_type": "server",
    "group": "media",
-   "role": null,
+   "role": "media player",
    "is_container_host": false,
    "device_hostname": null,
    "purpose_restriction": null,
@@ -1045,16 +1076,28 @@
     },
     "sort_order": 10
    },
-   "doc_links": [],
+   "doc_links": [
+    {
+     "kind": "vault",
+     "target": "Projects/Server-Groups#mr-epsilon-device",
+     "title": "mr-epsilon-device"
+    }
+   ],
    "events": [],
    "attributes": {},
-   "sources": {}
+   "sources": {
+    "role": {
+     "kind": "import",
+     "ref": "import:server_groups",
+     "at": "2026-01-01T00:00:00Z"
+    }
+   }
   },
   {
    "name": "mr-eta-device",
-   "entity_type": "device",
+   "entity_type": "server",
    "group": "lab",
-   "role": null,
+   "role": "lab container host",
    "is_container_host": true,
    "device_hostname": null,
    "purpose_restriction": null,
@@ -1158,10 +1201,21 @@
     },
     "sort_order": 10
    },
-   "doc_links": [],
+   "doc_links": [
+    {
+     "kind": "vault",
+     "target": "Projects/Server-Groups#mr-eta-device",
+     "title": "mr-eta-device"
+    }
+   ],
    "events": [],
    "attributes": {},
    "sources": {
+    "role": {
+     "kind": "import",
+     "ref": "import:server_groups",
+     "at": "2026-01-01T00:00:00Z"
+    },
     "is_container_host": {
      "kind": "import",
      "ref": "import:ssh_config",
@@ -1171,7 +1225,7 @@
   },
   {
    "name": "mr-gamma-nas",
-   "entity_type": "nas",
+   "entity_type": "server",
    "group": "cluster",
    "role": "storage, not a K8s node",
    "is_container_host": false,
@@ -1256,7 +1310,13 @@
     },
     "sort_order": 20
    },
-   "doc_links": [],
+   "doc_links": [
+    {
+     "kind": "vault",
+     "target": "Projects/Server-Groups#mr-gamma-nas",
+     "title": "mr-gamma-nas"
+    }
+   ],
    "events": [],
    "attributes": {},
    "sources": {
@@ -1269,9 +1329,9 @@
   },
   {
    "name": "mr-zeta-device",
-   "entity_type": "adb-device",
+   "entity_type": "server",
    "group": "media",
-   "role": null,
+   "role": "media stick",
    "is_container_host": false,
    "device_hostname": null,
    "purpose_restriction": null,
@@ -1338,10 +1398,22 @@
     },
     "sort_order": 20
    },
-   "doc_links": [],
+   "doc_links": [
+    {
+     "kind": "vault",
+     "target": "Projects/Server-Groups#mr-zeta-device",
+     "title": "mr-zeta-device"
+    }
+   ],
    "events": [],
    "attributes": {},
-   "sources": {}
+   "sources": {
+    "role": {
+     "kind": "import",
+     "ref": "import:server_groups",
+     "at": "2026-01-01T00:00:00Z"
+    }
+   }
   }
  ],
  "services": [

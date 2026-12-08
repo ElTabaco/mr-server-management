@@ -7,8 +7,9 @@ msm-snapshot/2, normalized (snapshot.normalize), LLM records split by llm_record
 columns + hardware/os_info of the LLM host + llm-history events), every imported value sourced
 {kind: "import", ref: "import:<artifact>", at: dataset.import_at}, lock_audit rows with
 natural_key = sha256(canonical JSON of the line) + ":" + n (n-th identical line) and source "import".
-Facts that only population adds later (MACs from notes, survey hardware/os/storage, prose CPU lines) are NOT
-part of the import snapshot; tests of those steps read them from dataset.json.
+Facts that only population adds later (MACs from notes, survey hardware/os/storage, prose CPU lines, the
+entity type - no source format carries one, so the import holds the builder default `server`) are NOT part of
+the import snapshot; tests of those steps read them from dataset.json.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ sys.path.insert(0, str(HERE.parent.parent.parent / "src"))
 from msm_inventory import llm_record, snapshot  # noqa: E402
 
 HOST_TEXT = ("device_hostname", "purpose_restriction", "status", "notes_link")
+IMPORT_ENTITY_TYPE = "server"  # builder default; the real type comes with Phase-2 population (A2)
 
 
 def _src(dataset: dict, ref: str) -> dict:
@@ -58,7 +60,7 @@ def _llm(dataset: dict, host: dict, out: dict) -> None:
 def _host(dataset: dict, h: dict) -> dict:
     out = {
         "name": h["name"],
-        "entity_type": h["entity_type"],
+        "entity_type": IMPORT_ENTITY_TYPE,
         "group": h["group"],
         "role": h["role"],
         "is_container_host": h["is_container_host"],

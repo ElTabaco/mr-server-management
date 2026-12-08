@@ -150,6 +150,14 @@ def test_natural_keys_and_import_sources_in_the_expected_snapshot():
     assert [e["action"] for e in beta["events"]] == ["deploy", "tune"]
 
 
+def test_entity_type_is_not_an_import_fact():
+    """No source format carries an entity type: the import snapshot holds the builder default `server`.
+    dataset.json keeps the real type, which Phase-2 population (A2) sets later (like MACs, survey facts)."""
+    expected = json.loads((FIX / "expected_snapshot.json").read_text(encoding="utf-8"))
+    assert {h["entity_type"] for h in expected["hosts"]} == {"server"}
+    assert {h["entity_type"] for h in DATASET["hosts"]} == {"server", "nas", "device", "adb-device"}
+
+
 def test_lanes_follow_the_lane_rule():
     def lanes(fields: dict, hosts: dict) -> set:
         found = set()

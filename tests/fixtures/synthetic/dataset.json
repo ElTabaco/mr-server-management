@@ -142,6 +142,7 @@
    "hard_restriction": "media only",
    "ssh_comment": [
     "# Example media devices",
+    "# media playback",
     "# HARD: media only"
    ],
    "vault": {
@@ -186,7 +187,7 @@
    "name": "spare",
    "sort_order": 50,
    "description": "Spare capacity",
-   "usage_rule": null,
+   "usage_rule": "no hosts yet",
    "hard_restriction": null,
    "ssh_comment": [
     "# Spare capacity",
@@ -217,7 +218,7 @@
    ],
    "ip": "192.0.2.10",
    "mac": "00:00:5e:00:53:10",
-   "role": null,
+   "role": "control node, active",
    "is_container_host": false,
    "access": [
     {
@@ -383,7 +384,13 @@
      "purpose": "example media export"
     }
    ],
-   "doc_links": [],
+   "doc_links": [
+    {
+     "kind": "vault",
+     "target": "Projects/Server-Groups#mr-gamma-nas",
+     "title": "mr-gamma-nas"
+    }
+   ],
    "llm": null
   },
   {
@@ -395,7 +402,7 @@
    ],
    "ip": "192.0.2.20",
    "mac": "00:00:5e:00:53:20",
-   "role": null,
+   "role": "LLM inference, active",
    "is_container_host": false,
    "access": [
     {
@@ -469,7 +476,13 @@
     "- **MAC:** 00:00:5e:00:53:20"
    ],
    "storage": [],
-   "doc_links": [],
+   "doc_links": [
+    {
+     "kind": "vault",
+     "target": "Projects/Server-Groups#mr-beta-server",
+     "title": "mr-beta-server"
+    }
+   ],
    "llm": {
     "record_name": "mr-beta-server",
     "sort_order": 10,
@@ -548,7 +561,7 @@
    ],
    "ip": "192.0.2.21",
    "mac": "00:00:5e:00:53:21",
-   "role": null,
+   "role": "LLM fallback, idle",
    "is_container_host": false,
    "access": [
     {
@@ -628,7 +641,13 @@
     "- **MAC:** 00:00:5e:00:53:21"
    ],
    "storage": [],
-   "doc_links": [],
+   "doc_links": [
+    {
+     "kind": "vault",
+     "target": "Projects/Server-Groups#mr-delta-server",
+     "title": "mr-delta-server"
+    }
+   ],
    "llm": {
     "record_name": "delta-server",
     "sort_order": 20,
@@ -666,7 +685,7 @@
    ],
    "ip": "192.0.2.40",
    "mac": "00:00:5e:00:53:40",
-   "role": null,
+   "role": "media player",
    "is_container_host": false,
    "access": [
     {
@@ -741,7 +760,13 @@
     "- **MAC:** 00:00:5e:00:53:40"
    ],
    "storage": [],
-   "doc_links": [],
+   "doc_links": [
+    {
+     "kind": "vault",
+     "target": "Projects/Server-Groups#mr-epsilon-device",
+     "title": "mr-epsilon-device"
+    }
+   ],
    "llm": null
   },
   {
@@ -751,7 +776,7 @@
    "aliases": [],
    "ip": "192.0.2.41",
    "mac": "00:00:5e:00:53:41",
-   "role": null,
+   "role": "media stick",
    "is_container_host": false,
    "access": [
     {
@@ -796,7 +821,13 @@
     "- **MAC:** 00:00:5e:00:53:41"
    ],
    "storage": [],
-   "doc_links": [],
+   "doc_links": [
+    {
+     "kind": "vault",
+     "target": "Projects/Server-Groups#mr-zeta-device",
+     "title": "mr-zeta-device"
+    }
+   ],
    "llm": null
   },
   {
@@ -808,7 +839,7 @@
    ],
    "ip": "192.0.2.50",
    "mac": "00:00:5e:00:53:50",
-   "role": null,
+   "role": "lab container host",
    "is_container_host": true,
    "access": [
     {
@@ -888,7 +919,13 @@
     "- **MAC:** 00:00:5e:00:53:50"
    ],
    "storage": [],
-   "doc_links": [],
+   "doc_links": [
+    {
+     "kind": "vault",
+     "target": "Projects/Server-Groups#mr-eta-device",
+     "title": "mr-eta-device"
+    }
+   ],
    "llm": null
   }
  ],

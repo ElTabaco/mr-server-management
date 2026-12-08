@@ -44,6 +44,7 @@ Host mr-delta-server mr-delta delta-server
 
 # ===== GROUP: media =====
 # Example media devices
+# media playback
 # HARD: media only
 
 # mr-epsilon-device: example media player

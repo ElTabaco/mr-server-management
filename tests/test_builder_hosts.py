@@ -208,14 +208,49 @@ def test_hosts_part_of_the_fixture_build_equals_the_expected_snapshot_for_source
             assert got[key] == want[key], (want["name"], key)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="fixture gap (blocked, FFIX needed): entity_type, gamma role and alpha's doc link are in "
-    "dataset.json but in none of the five source files",
-)
+# lock is builder part B1 (T24A); llm/hardware/os/events are part B2 (T24B)
+NOT_PART_A = ("lock", "llm", "hardware", "os", "events")
+
+
 def test_hosts_part_of_the_fixture_build_equals_the_expected_snapshot_exactly():
     doc, _ = builder.build(_sources())
-    drop = ("llm", "hardware", "os", "events")
-    got = [{k: v for k, v in h.items() if k not in drop} for h in doc["hosts"]]
-    want = [{k: v for k, v in h.items() if k not in drop} for h in EXPECTED["hosts"]]
+    got = [{k: v for k, v in h.items() if k not in NOT_PART_A} for h in doc["hosts"]]
+    want = [{k: v for k, v in h.items() if k not in NOT_PART_A} for h in EXPECTED["hosts"]]
     assert got == want
+
+
+def test_groups_of_the_fixture_build_equal_the_expected_snapshot_exactly():
+    doc, _ = builder.build(_sources())
+    assert doc["groups"] == EXPECTED["groups"]
+
+
+def test_role_is_the_role_status_cell_and_sourced_from_the_vault():
+    doc, _ = _build(
+        server_groups=_text("Server-Groups.md").replace("| storage, not a K8s node |", "| archive box |")
+    )
+    gamma = _host(doc, "mr-gamma-nas")
+    assert gamma["role"] == "archive box"
+    assert gamma["sources"]["role"]["ref"] == "import:server_groups"
+    doc, _ = _build(server_groups=_text("Server-Groups.md").replace("| Role/Status |", "| Notes |"))
+    gamma = _host(doc, "mr-gamma-nas")
+    assert gamma["role"] is None and "role" not in gamma["sources"]
+
+
+def test_every_host_heading_is_a_vault_doc_link():
+    doc, _ = _build()
+    assert _host(doc, "mr-delta-server")["doc_links"] == [
+        {"kind": "vault", "target": "Projects/Server-Groups#mr-delta-server", "title": "mr-delta-server"}
+    ]
+    doc, _ = _build(server_groups=_text("Server-Groups.md").replace("### mr-delta-server\n", ""))
+    assert _host(doc, "mr-delta-server")["doc_links"] == []
+
+
+def test_usage_rule_is_the_first_comment_line_after_the_description_that_is_not_hard():
+    swapped = _text("ssh_config").replace(
+        "# media playback\n# HARD: media only\n", "# HARD: media only\n# media playback\n"
+    )
+    doc, _ = _build(ssh_config=swapped)
+    media = next(g for g in doc["groups"] if g["name"] == "media")
+    assert (media["usage_rule"], media["hard_restriction"]) == ("media playback", "media only")
+    spare = next(g for g in _build()[0]["groups"] if g["name"] == "spare")
+    assert spare["usage_rule"] == "no hosts yet"  # a placeholder in the rule position is taken as written

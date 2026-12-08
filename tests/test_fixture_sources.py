@@ -236,6 +236,35 @@ def test_vault_tables_rows_and_prose():
     assert "- **CPU:** example-cpu-1" in legacy
 
 
+VAULT_NOTE = "Projects/Server-Groups"
+
+
+def test_every_import_fact_of_the_dataset_is_carried_by_a_source_file():
+    """FFIX for the T23 golden gap: the dataset holds no import fact that the real formats cannot carry.
+
+    role = the host's Role/Status table cell; one vault doc link per `### <host>` heading; group description =
+    first SSH group comment line, hard_restriction = a `HARD: ` line, usage_rule = the first other line after
+    the description (a placeholder such as `no hosts yet` included: the real comments have no marker that
+    tells a rule from a remark, so the import takes the line and the owner edits it later).
+    """
+    legacy = text("Server-Groups.md").split("\n")
+    ssh = text("ssh_config")
+    for h in DATASET["hosts"]:
+        assert h["role"] == h["vault_row"]["cells"]["Role/Status"], h["name"]
+        headings = [line[4:] for line in legacy if line == f"### {h['name']}"]
+        assert h["doc_links"] == [
+            {"kind": "vault", "target": f"{VAULT_NOTE}#{t}", "title": t} for t in headings
+        ], h["name"]
+    for g in DATASET["groups"]:
+        assert "\n".join(g["ssh_comment"]) in ssh
+        texts = [line[2:] for line in g["ssh_comment"]]
+        hard = [t[len("HARD: ") :] for t in texts[1:] if t.startswith("HARD: ")]
+        rules = [t for t in texts[1:] if not t.startswith("HARD: ")]
+        assert g["description"] == texts[0]
+        assert g["hard_restriction"] == (hard[0] if hard else None), g["name"]
+        assert g["usage_rule"] == (rules[0] if rules else None), g["name"]
+
+
 def test_survey_jsonl():
     rows = [json.loads(r) for r in text("survey.jsonl").splitlines()]
     assert rows and all(r["format"] == "msm-survey/1" and r["host"] == "mr-gamma-nas" for r in rows)
