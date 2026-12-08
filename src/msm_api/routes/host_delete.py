@@ -1,25 +1,35 @@
-"""DELETE /v1/hosts/{name}[?force=true] (plan 1.6 Delete, A3, D11; rw token).
+"""DELETE /v1/hosts/{name}[?force=true] (plan 1.6 Delete, A3, D11, decision B8-D1; rw token).
 
-mentions = every OTHER record naming the host by name, alias or IP (msm_api.mentions.find without the host's
-own rows). Without force and mentions != [] -> 409 {error: mentions, mentions}; nothing changes.
+Refused, nothing written: unknown host -> 404; host UNLOCKED -> 409 relock-first (T14C:d4, like rename).
+Terms = the name, every alias and every FORMER name/alias (rename events of the host, host_text of its journal
+rows) that no other host holds now. mentions = every OTHER record naming a term or an interface IP
+(msm_api.mentions.find + msm_find_mentions for former names, the host's own rows dropped). Without force and
+mentions != [] -> 409 {error: mentions, mentions}.
 Otherwise ONE transaction (the host row locked FOR UPDATE):
 1. For each lane linking the host (msm_inventory.lanes via mentions.lane_links): remove that lane's keys from
    the exception's `fields` and `field_order`; delete the exception when no field is left, or when no lane
    is left of an exception that had lanes (it belonged to this host only).
-2. Remove elements equal to the name/aliases/IPs from other hosts' artifact_entry.names.
-3. service.endpoint_url naming the host (name/alias, as value or URL host part - the lane rule) -> NULL
-   (its source goes with it; the provenance trigger drops it).
-4. Free text naming the name/aliases (msm_find_mentions kind free_text) -> "[former-server]" (whole-token,
-   case-insensitive, also inside JSON keys and string leaves). IP mentions are only listed (`ip_mentions`):
-   a reused IP belongs to the new host. History rows of other hosts (events, lock_audit) are never rewritten.
-5. DELETE the host (every host_id row cascades; its lock_audit rows become host_id NULL), then
-   msm_purge_audit_mentions(name + aliases) deletes the lock_audit rows with host_id NULL naming the host.
+2. Remove elements equal to a term or IP from other hosts' artifact_entry.names.
+3. service.endpoint_url naming the host (a term, as value or URL host part - the lane rule) -> NULL.
+4. DELETE the host (every host_id row cascades); its journal rows (captured by host_id before) are deleted by
+   msm_purge_audit_rows, orphaned rows naming a term by msm_purge_audit_mentions (T14C:d1).
+5. Scrub (B8-D1, "removal = no traces"): every remaining whole-token mention of a term in ANY record of other
+   owners - history (events, journal), structured columns, exceptions, free text, JSON keys and leaves -
+   becomes "[former-server]": lock_audit/host_lock/backup_run/event through msm_scrub_mentions (SECURITY
+   DEFINER), every other table here, each cell in a savepoint. IP mentions are only listed (`ip_mentions`):
+   a reused IP belongs to the new host.
+6. Postcondition: msm_find_mentions(term) = [] for every term and the lanes of the other hosts are unchanged;
+   otherwise (a cell a CHECK refuses, e.g. a service named like the host) everything rolls back -> 409
+   {error: unscrubbable-mentions, mentions: [{table, row, field, kind}]}.
 Response: {deleted, counts (rows per table removed with the host), stripped_lanes, deleted_exceptions,
-rewritten (free-text fields), artifact_names_removed, services_cleared, audit_rows_purged, ip_mentions}.
+rewritten (cells changed here), scrubbed (cells per table, counts only), artifact_names_removed,
+services_cleared, audit_rows_purged, ip_mentions}. One WARNING log line with the request id and the counts,
+never a name.
 """
 
 from __future__ import annotations
 
+import logging
 import re
 
 import psycopg
@@ -33,8 +43,12 @@ from msm_api.errors import db_error
 from msm_inventory import lanes
 
 router = APIRouter(tags=["hosts"])
+log = logging.getLogger("msm.delete")
 
 FORMER = "[former-server]"
+PRIVILEGED = ("lock_audit", "host_lock", "backup_run", "event")  # rewritten by msm_scrub_mentions only
+NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,62}")
+IP_SHAPED = re.compile(r"[0-9.]+|.*:.*")
 CASCADE = (
     "host_alias",
     "network_interface",
@@ -95,14 +109,28 @@ def _row_key(conn, table: str) -> list[str]:
     ]
 
 
-def _rewrite_free_text(conn, rows: list[dict], pattern: re.Pattern) -> list[dict]:
-    done = []
-    for m in rows:
+class _Refused(Exception):
+    def __init__(self, status: int, body: dict) -> None:
+        super().__init__(body.get("error"))
+        self.response = JSONResponse(body, status_code=status)
+
+
+def _col_type(conn, table: str, col: str) -> str:
+    return conn.execute(
+        "SELECT data_type FROM information_schema.columns"
+        " WHERE table_schema = 'public' AND table_name = %s AND column_name = %s",
+        (table, col),
+    ).fetchone()[0]
+
+
+def _rewrite_cells(conn, cells: list[dict], pattern: re.Pattern) -> tuple[list[dict], list[dict]]:
+    """Scrub every cell in its own savepoint -> (done, refused); refused = a CHECK or privilege refused it."""
+    done, refused = [], []
+    for m in cells:
         keys = _row_key(conn, m["table"])
         parts = m["row"].split(":", len(keys) - 1)
         where = sql.SQL(" AND ").join(sql.SQL("{}::text = %s").format(sql.Identifier(k)) for k in keys)
-        ident = sql.Identifier(m["field"])
-        table = sql.Identifier(m["table"])
+        ident, table = sql.Identifier(m["field"]), sql.Identifier(m["table"])
         found = conn.execute(
             sql.SQL("SELECT {} FROM {} WHERE ").format(ident, table) + where, parts
         ).fetchone()
@@ -112,28 +140,82 @@ def _rewrite_free_text(conn, rows: list[dict], pattern: re.Pattern) -> list[dict
         new = _scrub(value, pattern)
         if new == value:
             continue
-        param = (
-            Jsonb(new)
-            if isinstance(new, dict) or (isinstance(new, list) and m["table"] == "llm_server")
-            else new
-        )
-        conn.execute(sql.SQL("UPDATE {} SET {} = %s WHERE ").format(table, ident) + where, [param, *parts])
+        param = Jsonb(new) if _col_type(conn, m["table"], m["field"]) in ("jsonb", "json") else new
+        try:
+            with conn.transaction():
+                conn.execute(
+                    sql.SQL("UPDATE {} SET {} = %s WHERE ").format(table, ident) + where, [param, *parts]
+                )
+        except psycopg.Error:
+            refused.append(m)
+            continue
         done.append({"table": m["table"], "row": m["row"], "field": m["field"]})
-    return done
+    return done, refused
 
 
-def _delete(conn, name: str, force: bool) -> dict | JSONResponse:
+def _found(conn, term: str, hid: int | None = None) -> list[dict]:
+    """msm_find_mentions(term) without the rows of host HID: [{table, row, field, kind}]."""
+    return [
+        {"table": t, "row": r, "field": fld, "kind": k}
+        for t, r, fld, k, owner in conn.execute(
+            "SELECT tbl, row_ref, field, kind, owner_host_id FROM msm_find_mentions(%s) ORDER BY 1, 2, 3",
+            (term,),
+        )
+        if hid is None or owner != hid
+    ]
+
+
+def _former_names(conn, hid: int, current: list[str]) -> list[str]:
+    """Names/aliases the host had before (rename events, its journal's host_text) no other host holds now."""
+    olds: set[str] = set()
+    for (detail,) in conn.execute("SELECT detail FROM event WHERE host_id = %s AND kind = 'rename'", (hid,)):
+        if isinstance(detail, dict):
+            olds.add(detail.get("old"))
+            if isinstance(detail.get("aliases"), dict):
+                olds.update(detail["aliases"])
+    olds.update(
+        t for (t,) in conn.execute("SELECT DISTINCT host_text FROM lock_audit WHERE host_id = %s", (hid,))
+    )
+    taken = {
+        t.lower()
+        for (t,) in conn.execute(
+            "SELECT name FROM host WHERE id <> %s UNION SELECT alias FROM host_alias WHERE host_id <> %s",
+            (hid, hid),
+        )
+    }
+    return sorted(
+        t
+        for t in olds
+        if isinstance(t, str)
+        and t not in current
+        and NAME.fullmatch(t)
+        and not IP_SHAPED.fullmatch(t)
+        and t.lower() not in taken
+    )
+
+
+def _lane_set(conn) -> set:
+    return {(x["exception"], x["lane"], x["host"], tuple(x["keys"])) for x in mentions.lane_links(conn)}
+
+
+def _delete(conn, name: str, force: bool) -> dict:
     row = conn.execute("SELECT id FROM host WHERE name = %s FOR UPDATE", (name,)).fetchone()
     if row is None:
-        return JSONResponse({"error": "host-not-found"}, status_code=404)
+        raise _Refused(404, {"error": "host-not-found"})
     hid = row[0]
+    state = conn.execute("SELECT state FROM host_lock WHERE host_id = %s", (hid,)).fetchone()
+    if state is not None and state[0] != "LOCKED":
+        raise _Refused(409, {"error": "relock-first", "detail": "delete needs a LOCKED host"})
     tokens = mentions.host_tokens(conn)[name]
     aliases = [r[0] for r in conn.execute("SELECT alias FROM host_alias WHERE host_id = %s", (hid,))]
     names = [name, *aliases]
     ips = [t for t in tokens if t not in names]
+    former = _former_names(conn, hid, names)
+    terms = [*names, *former]
     found = [m for m in mentions.find(conn, name) if not m["own"]]
+    found += [m | {"term": t, "own": False} for t in former for m in _found(conn, t, hid)]
     if found and not force:
-        return JSONResponse({"error": "mentions", "mentions": found}, status_code=409)
+        raise _Refused(409, {"error": "mentions", "mentions": found})
     conn.execute("SELECT id FROM lock_exception FOR UPDATE")
     counts = {  # rows that go with the host (counted before the lane strip deletes exceptions)
         t: conn.execute(
@@ -168,11 +250,12 @@ def _delete(conn, name: str, force: bool) -> dict | JSONResponse:
             )
     # 2. other hosts' artifact names
     removed = 0
+    gone = [*tokens, *former]
     for art, owner, entry in conn.execute(
         "SELECT artifact, host_id, names FROM artifact_entry WHERE host_id <> %s AND names && %s",
-        (hid, tokens),
+        (hid, gone),
     ).fetchall():
-        keep = [n for n in entry if n not in tokens]
+        keep = [n for n in entry if n not in gone]
         removed += len(entry) - len(keep)
         conn.execute(
             "UPDATE artifact_entry SET names = %s WHERE artifact = %s AND host_id = %s", (keep, art, owner)
@@ -184,23 +267,43 @@ def _delete(conn, name: str, force: bool) -> dict | JSONResponse:
         " WHERE endpoint_url IS NOT NULL AND (host_id IS NULL OR host_id <> %s)",
         (hid,),
     ).fetchall():
-        if lanes.linked_host(url, {name: names}) is not None:
+        if lanes.linked_host(url, {name: terms}) is not None:
             conn.execute("UPDATE service SET endpoint_url = NULL WHERE id = %s", (sid,))
             cleared.append(sname)
-    # 4. free text (names/aliases only); IP mentions listed
-    pattern = _token_re(names)
-    free = [m for t in names for m in mentions.find(conn, t) if not m["own"] and m["kind"] == "free_text"]
-    rewritten = _rewrite_free_text(conn, free, pattern)
     ip_mentions = [m for ip in ips for m in mentions.find(conn, ip) if not m["own"]]
-    # 5. the host and its orphaned audit rows
+    # 4. the host, its journal rows and orphaned journal rows naming a term
+    seqs = [r[0] for r in conn.execute("SELECT seq FROM lock_audit WHERE host_id = %s", (hid,))]
     counts["host"] = conn.execute("DELETE FROM host WHERE id = %s", (hid,)).rowcount
-    purged = conn.execute("SELECT msm_purge_audit_mentions(%s)", (names,)).fetchone()[0]
+    purged = conn.execute("SELECT msm_purge_audit_rows(%s)", (seqs,)).fetchone()[0]
+    purged += conn.execute("SELECT msm_purge_audit_mentions(%s)", (terms,)).fetchone()[0]
+    # 5. scrub every remaining mention of a term (B8-D1)
+    lanes_before = _lane_set(conn)
+    scrubbed: dict[str, int] = {}
+    for tbl, _row, _field in conn.execute("SELECT * FROM msm_scrub_mentions(%s)", (terms,)).fetchall():
+        scrubbed[tbl] = scrubbed.get(tbl, 0) + 1
+    cells = {
+        (m["table"], m["row"], m["field"]): m
+        for t in terms
+        for m in _found(conn, t)
+        if m["table"] not in PRIVILEGED
+    }
+    rewritten, refused = _rewrite_cells(conn, list(cells.values()), _token_re(terms))
+    for m in rewritten:
+        scrubbed[m["table"]] = scrubbed.get(m["table"], 0) + 1
+    # 6. postcondition
+    left = {(m["table"], m["row"], m["field"]): m for t in terms for m in _found(conn, t)}
+    if left or refused:
+        rows = {(m["table"], m["row"], m["field"]): m for m in [*refused, *left.values()]}
+        raise _Refused(409, {"error": "unscrubbable-mentions", "mentions": list(rows.values())})
+    if _lane_set(conn) != lanes_before:
+        raise _Refused(409, {"error": "lane-drift", "detail": "scrubbing changed another host's lanes"})
     return {
         "deleted": name,
         "counts": {k: v for k, v in counts.items() if v},
         "stripped_lanes": stripped,
         "deleted_exceptions": deleted_exc,
         "rewritten": rewritten,
+        "scrubbed": scrubbed,
         "artifact_names_removed": removed,
         "services_cleared": cleared,
         "audit_rows_purged": purged,
@@ -212,6 +315,14 @@ def _delete(conn, name: str, force: bool) -> dict | JSONResponse:
 def delete_host(request: Request, name: str, force: bool = False):
     try:
         with request.app.state.db.connection() as conn:
-            return _delete(conn, name, force)  # a refusal returns before the first write
+            result = _delete(conn, name, force)  # any refusal raises: the transaction rolls back
+    except _Refused as exc:
+        return exc.response
     except psycopg.Error as exc:
         return db_error(exc)
+    log.warning(
+        "host deleted request_id=%s %s",
+        request.state.request_id,
+        " ".join(f"{k}={v}" for k, v in sorted(result["counts"].items())),
+    )
+    return result

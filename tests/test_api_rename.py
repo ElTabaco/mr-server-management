@@ -251,3 +251,49 @@ def test_unknown_host_is_404_and_ro_is_403(env):
     client, _ = env
     assert _rename(client, "mr-omega-nas", {"new_name": "mr-tau-box"}).status_code == 404
     assert _rename(client, "mr-delta-server", {"new_name": "mr-kappa-box"}, token=RO).status_code == 403
+
+
+# ---------------------------------------------------------------- B8 rework (T14B:r1, r2)
+
+
+def test_unrewritten_structured_mentions_of_the_old_name_are_followups(env):
+    client, admin = env
+    delta, beta = _host_id(admin, "mr-delta-server"), _host_id(admin, "mr-beta-server")
+    admin.execute("UPDATE host SET device_hostname = 'mr-delta-server' WHERE id = %s", (delta,))
+    admin.execute(
+        "UPDATE llm_server SET endpoint = 'http://mr-delta-server:8080/v1' WHERE host_id = %s", (beta,)
+    )
+    r = _rename(client, "mr-delta-server", {"new_name": "mr-kappa-box", "secret_refs": "keep"})
+    assert r.status_code == 200, r.text
+    structured = {(x["table"], x["field"]) for x in r.json()["followups"] if x["kind"] == "structured"}
+    assert {("host", "device_hostname"), ("llm_server", "endpoint")} <= structured
+    remaining = client.get("/v1/mentions", params={"term": "mr-delta-server"}, headers=bearer(RW)).json()
+    listed = {(x["table"], x["row"], x["field"]) for x in r.json()["followups"] if "table" in x}
+    assert {(m["table"], m["row"], m["field"]) for m in remaining if m["kind"] != "history"} <= listed
+
+
+def test_the_old_name_can_be_kept_as_an_alias_in_the_same_call(env):
+    client, admin = env
+    r = _rename(
+        client,
+        "mr-delta-server",
+        {"new_name": "mr-kappa-box", "aliases": {"mr-delta": "mr-delta-server"}, "secret_refs": "keep"},
+    )
+    assert r.status_code == 200, r.text
+    aliases = admin.execute(
+        "SELECT array_agg(alias ORDER BY ord) FROM host_alias WHERE host_id = %s",
+        (_host_id(admin, "mr-kappa-box"),),
+    ).fetchone()[0]
+    assert aliases == ["mr-delta-server", "delta-server"]
+
+
+def test_an_alias_cannot_be_renamed_and_become_the_new_name_at_once(env):
+    client, _ = env
+    before = _export(client)
+    r = _rename(
+        client,
+        "mr-delta-server",
+        {"new_name": "mr-delta", "aliases": {"mr-delta": "mr-kappa"}, "secret_refs": "keep"},
+    )
+    assert r.status_code == 422 and r.json()["error"] == "invalid-rename"
+    assert _export(client) == before

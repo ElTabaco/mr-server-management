@@ -18,6 +18,7 @@ from msm_api.db import Database, DatabaseUnavailable
 __all__ = ["CONTENT_TYPE", "Metrics"]
 
 CONTENT_TYPE = "text/plain; version=0.0.4; charset=utf-8"
+PING_SECONDS = 1.0
 log = logging.getLogger("msm.metrics")
 
 _QUERIES = {
@@ -90,6 +91,8 @@ class Metrics:
         self, database: Database, *, cache_seconds: float = 10.0, clock: Callable[[], float] = time.monotonic
     ) -> None:
         self.db = database
+        self._clock = clock
+        self._ping: tuple[float, str | None] | None = None
         self.registry = CollectorRegistry(auto_describe=False)
         self.requests = Counter(
             "msm_http_requests",
@@ -100,9 +103,19 @@ class Metrics:
         self.db_up = Gauge("msm_db_up", "1 when the database answered the last check", registry=self.registry)
         self.registry.register(_InventoryCollector(database, cache_seconds, clock))
 
+    def ping(self) -> str | None:
+        """database.ping(); a SUCCESS is cached for PING_SECONDS (B8:a8n: /health and /metrics need no
+        token). A failure is never cached, so recovery shows at once (the pool's back-off limits retries)."""
+        now = self._clock()
+        if self._ping is not None and now - self._ping[0] < PING_SECONDS:
+            return self._ping[1]
+        version = self.db.ping()
+        self._ping = (now, version)
+        return version
+
     def render(self) -> bytes:
         try:
-            self.db.ping()
+            self.ping()
             self.db_up.set(1)
         except DatabaseUnavailable:
             self.db_up.set(0)

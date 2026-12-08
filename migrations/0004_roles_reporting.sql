@@ -196,6 +196,147 @@ BEGIN
     RETURN n;
 END $$;
 
+-- T14C:d1 (B8): the deleted host's OWN journal rows by seq - the route captures them (host_id = the host) before
+-- the DELETE turns them into host_id NULL rows. Refuses (22023) a seq whose row still belongs to a host, so it
+-- can never shorten a live host's journal; deletes only rows that are already orphaned.
+CREATE FUNCTION msm_purge_audit_rows(seqs bigint[]) RETURNS bigint
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+DECLARE
+    n bigint;
+BEGIN
+    IF EXISTS (SELECT 1 FROM lock_audit a WHERE a.seq = ANY (coalesce(seqs, '{}')) AND a.host_id IS NOT NULL) THEN
+        RAISE EXCEPTION 'a journal row still belongs to a host' USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+    DELETE FROM lock_audit a WHERE a.seq = ANY (coalesce(seqs, '{}')) AND a.host_id IS NULL;
+    GET DIAGNOSTICS n = ROW_COUNT;
+    RETURN n;
+END $$;
+
+-- B8-D1 scrub: every whole-token, case-insensitive occurrence of a host-name TERM (the msm_mention_pattern rule
+-- for names, written with look-around so adjacent occurrences are all replaced) becomes '[former-server]'.
+CREATE FUNCTION msm_scrub_text(v text, terms text[]) RETURNS text
+    LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
+DECLARE
+    t text;
+BEGIN
+    IF v IS NULL THEN
+        RETURN NULL;
+    END IF;
+    FOR t IN SELECT x FROM unnest(terms) AS u(x) ORDER BY length(x) DESC LOOP
+        v := regexp_replace(v, '(?<![a-z0-9_-])' || regexp_replace(btrim(t), '([^a-zA-Z0-9])', '\\\1', 'g')
+                               || '(?![a-z0-9_-])', '[former-server]', 'gi');
+    END LOOP;
+    RETURN v;
+END $$;
+
+-- The same for every object key and string leaf of a JSON value (numbers, booleans, null unchanged).
+CREATE FUNCTION msm_scrub_json(j jsonb, terms text[]) RETURNS jsonb
+    LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $$
+BEGIN
+    RETURN CASE jsonb_typeof(j)
+        WHEN 'string' THEN to_jsonb(msm_scrub_text(j #>> '{}', terms))
+        WHEN 'array' THEN coalesce((SELECT jsonb_agg(msm_scrub_json(e, terms) ORDER BY o)
+                                    FROM jsonb_array_elements(j) WITH ORDINALITY AS a(e, o)), '[]'::jsonb)
+        WHEN 'object' THEN coalesce((SELECT jsonb_object_agg(msm_scrub_text(k, terms), msm_scrub_json(e, terms))
+                                     FROM jsonb_each(j) AS o(k, e)), '{}'::jsonb)
+        ELSE j END;
+END $$;
+
+-- B8-D1 / T14C:d2, d3: scrubs TERMS in the tables msm_app may not rewrite itself - lock_audit (journal of every
+-- host), host_lock (unlock texts of other hosts; the guard accepts a text-only change under msm.scrub for a
+-- superuser current_user, i.e. here), backup_run and event (migration records are guarded, B8:u1). Every text,
+-- text[] and jsonb column msm_mention_columns lists for these tables. TERMS must be non-blank host-name shaped
+-- (no IP) and must not be the name or alias of an existing host (22023): the caller deletes the host first.
+-- The replacement is fixed, so the function can only redact, never write a chosen text. Returns the changed
+-- (table, row, field) cells.
+CREATE FUNCTION msm_scrub_mentions(terms text[]) RETURNS TABLE (tbl text, row_ref text, field text)
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+DECLARE
+    c record;
+    expr text;
+    ref text;
+BEGIN
+    IF terms IS NULL OR cardinality(terms) = 0
+       OR EXISTS (SELECT 1 FROM unnest(terms) AS t(x)
+                  WHERE x IS NULL OR NOT msm_is_name(lower(btrim(x))) OR btrim(x) ~ '^[0-9.]+$') THEN
+        RAISE EXCEPTION 'terms must be host names' USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+    IF EXISTS (SELECT 1 FROM unnest(terms) AS t(x)
+               WHERE EXISTS (SELECT 1 FROM host h WHERE lower(h.name) = lower(btrim(t.x)))
+                  OR EXISTS (SELECT 1 FROM host_alias ha WHERE lower(ha.alias) = lower(btrim(t.x)))) THEN
+        RAISE EXCEPTION 'a term still exists as a host name or alias' USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+    PERFORM set_config('msm.scrub', 'on', true);
+    FOR c IN SELECT m.tbl AS t, m.col, i.data_type, i.udt_name FROM msm_mention_columns() m
+             JOIN information_schema.columns i
+               ON i.table_schema = 'public' AND i.table_name = m.tbl AND i.column_name = m.col
+             WHERE m.tbl IN ('lock_audit', 'host_lock', 'backup_run', 'event') AND i.data_type NOT IN ('inet', 'cidr')
+             ORDER BY 1, 2 LOOP
+        expr := CASE WHEN c.data_type IN ('jsonb', 'json') THEN format('msm_scrub_json(%I::jsonb, $1)', c.col)
+                     WHEN c.data_type = 'ARRAY' THEN format(
+                         '(SELECT coalesce(array_agg(msm_scrub_text(x, $1) ORDER BY o), ''{}'') '
+                         'FROM unnest(%I) WITH ORDINALITY AS u(x, o))', c.col)
+                     ELSE format('msm_scrub_text(%I, $1)', c.col) END;
+        ref := CASE c.t WHEN 'lock_audit' THEN 'seq' WHEN 'host_lock' THEN 'host_id' ELSE 'id' END;
+        RETURN QUERY EXECUTE format(
+            'UPDATE public.%I SET %I = %s WHERE %I IS DISTINCT FROM %s RETURNING %L::text, %I::text, %L::text',
+            c.t, c.col, expr, c.col, expr, c.t, ref, c.col) USING terms;
+    END LOOP;
+    PERFORM set_config('msm.scrub', '', true);
+END $$;
+
+-- host_lock guard (0002) + the scrub path: an unlocked_* TEXT change without a new lock_seq is accepted only
+-- when the state stays, msm.scrub is on AND current_user is a superuser (msm_scrub_mentions); msm_app has no
+-- UPDATE on those columns anyway.
+CREATE OR REPLACE FUNCTION msm_host_lock_guard() RETURNS trigger
+    LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'UPDATE' THEN
+        IF NEW.host_id IS DISTINCT FROM OLD.host_id THEN
+            RAISE EXCEPTION 'host_lock.host_id cannot change' USING ERRCODE = 'check_violation';
+        END IF;
+        IF NEW.lock_seq < OLD.lock_seq THEN
+            RAISE EXCEPTION 'lock_seq must not decrease' USING ERRCODE = 'check_violation';
+        END IF;
+        IF (NEW.state, NEW.unlocked_for, NEW.unlocked_by_text, NEW.unlocked_at_text)
+               IS DISTINCT FROM (OLD.state, OLD.unlocked_for, OLD.unlocked_by_text, OLD.unlocked_at_text)
+           AND NEW.lock_seq = OLD.lock_seq
+           AND NOT (NEW.state = OLD.state
+                    AND coalesce(current_setting('msm.scrub', true), '') = 'on'
+                    AND coalesce((SELECT r.rolsuper FROM pg_catalog.pg_roles r WHERE r.rolname = current_user),
+                                 false)) THEN
+            RAISE EXCEPTION 'a lock state change needs a new lock_seq (audit row)' USING ERRCODE = 'check_violation';
+        END IF;
+        IF NEW.lock_seq = OLD.lock_seq THEN
+            RETURN NEW;
+        END IF;
+    ELSIF NEW.state = 'LOCKED' AND NEW.lock_seq = 0 THEN
+        RETURN NEW;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM lock_audit a WHERE a.seq = NEW.lock_seq AND a.host_id = NEW.host_id) THEN
+        RAISE EXCEPTION 'lock state change without a lock_audit row of this host at lock_seq'
+            USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+END $$;
+
+-- B8:u1: migration records (unswitch, import-reset) are written, changed and deleted only by a superuser
+-- current_user, i.e. msm_unswitch / msm_import_reset / msm_scrub_mentions (SECURITY DEFINER) or the admin.
+CREATE FUNCTION msm_event_guard() RETURNS trigger
+    LANGUAGE plpgsql AS $$
+BEGIN
+    IF ((TG_OP IN ('UPDATE', 'DELETE') AND OLD.kind = 'migration')
+        OR (TG_OP IN ('INSERT', 'UPDATE') AND NEW.kind = 'migration'))
+       AND NOT coalesce((SELECT r.rolsuper FROM pg_catalog.pg_roles r WHERE r.rolname = current_user), false) THEN
+        RAISE EXCEPTION 'migration events are written by the database functions only'
+            USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
+END $$;
+
+CREATE TRIGGER msm_event_guard BEFORE INSERT OR UPDATE OR DELETE ON event
+    FOR EACH ROW EXECUTE FUNCTION msm_event_guard();
+
 -- c3-a1, B7:a4: the ONLY path from migration.switched = true back to false for msm_app (POST
 -- /v1/migration/unswitch). Runs as the owner (the migration superuser), so msm_setting_guard accepts the
 -- transition; writes the authorization verbatim as an event row (kind migration, action unswitch, host_id

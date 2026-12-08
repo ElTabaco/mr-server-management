@@ -8,7 +8,8 @@ without `secret_refs` -> 409 secret-refs-decision with the refs.
 
 ONE transaction (host, its exceptions and every artifact_entry row locked FOR UPDATE). Tokens = the old
 name and every renamed alias (old -> new):
-1. host.name := new_name (id stable); alias rows renamed; an alias equal to new_name is dropped.
+1. host.name := new_name (id stable), then alias rows renamed (so an alias may take the old name); an alias
+   equal to new_name is dropped; renaming that same alias in the call -> 422.
 2. Rewrites: values of the host's lane keys (exact value, or the URL host part incl. `<token>.<domain>`),
    artifact_entry.names elements of ALL hosts and artifacts (duplicates dropped), ssh_host_option
    HostKeyAlias/HostName values, llm_server.record_name, service.endpoint_url host part (new source
@@ -16,9 +17,11 @@ name and every renamed alias (old -> new):
    secret_refs = rename the token inside sudo_secret_ref/credential_ref of this host.
 3. Lanes recomputed with msm_inventory.lanes; a different lane set -> rollback, 500 lane-drift.
 4. Event (kind rename, detail {old, new, aliases}) on the host. lock_audit/events stay (history, A3).
-Response: {renamed: {old, new}, changed: {table: rows}, followups: [{kind, ...}]} - free-text mentions and
-doc links (never rewritten), known_hosts (HostKeyAlias changed), secret_store_key (refs renamed: run
-rename-secret-key.py FIRST), llm_provider_keys (record_name changed).
+Response: {renamed: {old, new}, changed: {table: rows}, followups: [{kind, ...}]}: every remaining
+non-history mention of an old token (T14B:r1; kind structured - e.g. device_hostname, another host's llm
+endpoint - or free_text incl. doc links; never rewritten), the host's doc links, known_hosts (HostKeyAlias
+changed), secret_store_key (refs renamed: run rename-secret-key.py FIRST), llm_provider_keys (record_name
+changed). Aliases can be renamed only; adding or dropping one has no API path (B7-N2).
 """
 
 from __future__ import annotations
@@ -121,6 +124,9 @@ def _rename(conn, name: str, new_name: str, aliases: dict, decision: str | None,
     if unknown:
         issues = [{"path": "$.aliases", "kind": "reference", "reason": "not an alias of this host"}]
         raise _Refused(422, "invalid-rename", issues=issues)
+    if aliases.get(new_name, new_name) != new_name:
+        issues = [{"path": "$.aliases", "kind": "reference", "reason": "the new name cannot also be renamed"}]
+        raise _Refused(422, "invalid-rename", issues=issues)
     tokens = {name: new_name} | {o: n for o, n in aliases.items() if o != n}
     if new_name == name and len(tokens) == 1:
         raise _Refused(422, "invalid-rename", detail="nothing to rename")
@@ -155,17 +161,17 @@ def _rename(conn, name: str, new_name: str, aliases: dict, decision: str | None,
         if n:
             changed[table] = changed.get(table, 0) + n
 
-    # (1) name and aliases
+    # (1) name, then aliases (an alias may take the old name, T14B:r2)
     conn.execute("DELETE FROM host_alias WHERE host_id = %s AND alias = %s", (hid, new_name))
+    count("host", conn.execute("UPDATE host SET name = %s WHERE id = %s", (new_name, hid)).rowcount)
     for old, new in aliases.items():
-        if old != new and old != new_name:
+        if old != new:
             count(
                 "host_alias",
                 conn.execute(
                     "UPDATE host_alias SET alias = %s WHERE host_id = %s AND alias = %s", (new, hid, old)
                 ).rowcount,
             )
-    count("host", conn.execute("UPDATE host SET name = %s WHERE id = %s", (new_name, hid)).rowcount)
     # (2) token rewrites
     for exc_id in sorted({x["exception"] for x in my_lanes}):
         fields = conn.execute("SELECT fields FROM lock_exception WHERE id = %s", (exc_id,)).fetchone()[0]
@@ -223,12 +229,12 @@ def _rename(conn, name: str, new_name: str, aliases: dict, decision: str | None,
         (hid, Jsonb({"old": name, "new": new_name, "aliases": {o: n for o, n in aliases.items() if o != n}})),
     )
     followups = []
-    for old in tokens:
+    for old in tokens:  # every mention rename did not rewrite (T14B:r1); history stays as written (A3)
         for m in mentions.find(conn, old):
-            if m["kind"] == "free_text" or m["table"] == "doc_link":
-                followups.append(
-                    {"kind": "free_text", "table": m["table"], "row": m["row"], "field": m["field"]}
-                )
+            if m["kind"] == "history" or m["own"] or m["table"] == "lock_exception_lane":
+                continue
+            kind = "structured" if m["kind"] == "structured" and m["table"] != "doc_link" else "free_text"
+            followups.append({"kind": kind, "table": m["table"], "row": m["row"], "field": m["field"]})
     followups += [
         {"kind": "doc_link", "target": t}
         for (t,) in conn.execute("SELECT target FROM doc_link WHERE host_id = %s ORDER BY id", (hid,))

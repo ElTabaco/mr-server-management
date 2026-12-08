@@ -122,7 +122,7 @@ def create_app(
     @app.get("/health", include_in_schema=False)
     def health():
         try:
-            version = database.ping()
+            version = metrics.ping()  # B8:a8n: a success is cached for a second
         except DatabaseUnavailable:
             metrics.db_up.set(0)
             return JSONResponse({"db": "down"}, status_code=503)

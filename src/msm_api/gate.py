@@ -3,9 +3,10 @@
 1. /v1 and /v1/*: the bearer token is checked from the headers alone (auth.role_of): missing/unknown -> 401
    with WWW-Authenticate: Bearer, the ro token on a write -> 403. The router dependency (auth.require_token)
    stays as a second line.
-2. Every request: a Content-Length above `max_body_bytes` -> 413 without reading; a body without
-   Content-Length (chunked) is read up to max_body_bytes + 1 bytes and -> 413 once it is larger, else it is
-   replayed to the application unchanged. A Content-Length that is not a number -> 400.
+2. Every request: a Content-Length above `max_body_bytes` -> 413 without reading; a Content-Length that is not
+   an ASCII number -> 400. A /v1 write without Content-Length or with Transfer-Encoding (also next to a
+   Content-Length, B8:g1) is read up to max_body_bytes + 1 bytes and -> 413 once it is larger, else it is
+   replayed to the application unchanged. Other paths are never buffered (B8:g2).
 """
 
 from __future__ import annotations
@@ -60,8 +61,8 @@ class RequestGate:
                 return
         cap = self.settings.max_body_bytes
         length = headers.get("content-length")
-        if length is not None:
-            if not length.strip().isdigit():
+        if length is not None and "transfer-encoding" not in headers:
+            if not (length.strip().isascii() and length.strip().isdigit()):  # B8:g2: no superscript digits
                 await _answer(send, 400, {"error": "bad-content-length"})
                 return
             if int(length) > cap:
@@ -69,7 +70,9 @@ class RequestGate:
                 return
             await self.app(scope, receive, send)
             return
-        if scope.get("method") in ("GET", "HEAD", "OPTIONS", "DELETE"):
+        # No Content-Length, or Transfer-Encoding next to one (it wins, B8:g1): count every byte. Only /v1
+        # routes read a body (B8:g2): other paths are passed through unread.
+        if not _is_v1(scope.get("path", "")) or scope.get("method") in ("GET", "HEAD", "OPTIONS", "DELETE"):
             await self.app(scope, receive, send)
             return
         chunks, size, more = [], 0, True

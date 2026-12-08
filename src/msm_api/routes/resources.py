@@ -54,7 +54,7 @@ router = APIRouter(tags=["resources"])
 log = logging.getLogger("msm.resources")
 
 SERVICE_FACTS = ("namespace", "argo_app", "endpoint_url", "lb_ip", "port", "protocol", "repo_url", "status")
-RESERVED_EVENT_KINDS = ("migration", "llm-history")
+RESERVED_EVENT_KINDS = ("migration", "llm-history", "llm-authorization", "rename")  # B8: written by endpoints
 SETTING_KEY_RE = re.compile(r"[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+")
 READERS = {
     "groups": snapshot_io._groups,  # noqa: SLF001 - the export readers ARE the wire form

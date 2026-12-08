@@ -136,3 +136,170 @@ def test_unknown_host_is_404_and_ro_is_403(env):
     client, _ = env
     assert _delete(client, "mr-omega-nas").status_code == 404
     assert _delete(client, "mr-delta-server", force=True, token=RO).status_code == 403
+
+
+# ---------------------------------------------------------------- B8 rework (T14C:d1-d4, t1; decision B8-D1)
+
+KAPPA = ("mr-kappa-box", "mr-kappa", "kappa-server")
+
+
+def _audit(admin, host_id, host_text, n, task=None):
+    admin.execute(
+        "INSERT INTO lock_audit (ts_text, action, host_id, host_text, task, source, natural_key)"
+        " VALUES ('2026-01-02T00:00:00Z', 'relock', %s, %s, %s, 'local', %s)",
+        (host_id, host_text, task, f"{n:064x}:1"),
+    )
+
+
+def _hid(admin, name):
+    return admin.execute("SELECT id FROM host WHERE name = %s", (name,)).fetchone()[0]
+
+
+def _unlock(admin, name, task, n):
+    from psycopg.types.json import Jsonb
+
+    line = {
+        "ts_text": "2026-02-01T00:00:00Z",
+        "action": "unlock",
+        "host_text": name,
+        "by_user": "owner",
+        "task": task,
+        "key_order": ["ts", "action", "host", "by", "task"],
+        "source": "api",
+        "natural_key": f"{n:064x}:1",
+    }
+    admin.execute(
+        "SELECT * FROM msm_lock_change(%s, 'UNLOCKED', %s, 'owner', '2026-02-01T00:00:00Z', %s)",
+        (_hid(admin, name), task, Jsonb(line)),
+    )
+
+
+def test_force_delete_after_rename_purges_the_hosts_journal_and_every_former_name(env):
+    client, admin = env
+    delta = _hid(admin, "mr-delta-server")
+    for n, text in enumerate(("mr-delta-server", "mr-delta", "mr-delta-server"), start=100):
+        _audit(admin, delta, text, n)
+    r = client.post(
+        "/v1/hosts/mr-delta-server/rename",
+        json={
+            "new_name": "mr-kappa-box",
+            "aliases": {"mr-delta": "mr-kappa", "delta-server": "kappa-server"},
+            "secret_refs": "keep",
+        },
+        headers=bearer(RW),
+    )
+    assert r.status_code == 200, r.text
+    r = _delete(client, "mr-kappa-box", force=True)
+    assert r.status_code == 200, r.text
+    assert r.json()["audit_rows_purged"] >= 4  # 3 journal rows of the host + the orphaned fixture row
+    left = admin.execute("SELECT host_text FROM lock_audit").fetchall()
+    assert not [t for (t,) in left if t in DELTA + KAPPA]
+    for term in DELTA + KAPPA:
+        assert _mentions(client, term) == [], term
+
+
+def test_force_delete_scrubs_history_and_structured_mentions_of_other_owners(env):
+    client, admin = env
+    gamma, beta = _hid(admin, "mr-gamma-nas"), _hid(admin, "mr-beta-server")
+    f.event(admin, None, kind="note", detail={"text": "moved mr-delta-server to rack 2"})
+    f.event(admin, gamma, kind="note", task="copy from mr-delta")
+    f.event(
+        admin, None, kind="migration", action="unswitch", detail={"authorization": "re-import delta-server"}
+    )
+    _audit(admin, gamma, "mr-gamma-nas", 200, task="moved jobs from mr-delta-server")
+    admin.execute(
+        "UPDATE llm_server SET endpoint = 'http://mr-delta-server:8080/v1' WHERE host_id = %s", (beta,)
+    )
+    admin.execute(
+        'UPDATE lock_exception SET fields = fields || \'{"purpose": "general, not on mr-delta"}\''
+        " WHERE id = 'example-general'"
+    )
+    seqs = admin.execute("SELECT seq, natural_key FROM lock_audit WHERE host_id = %s", (gamma,)).fetchall()
+    r = _delete(client, "mr-delta-server", force=True)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["scrubbed"] and all(isinstance(v, int) for v in body["scrubbed"].values())
+    assert not [x for x in json.dumps(body["scrubbed"]).split('"') if x in DELTA]
+    for term in DELTA:
+        assert _mentions(client, term) == [], term
+    task = admin.execute("SELECT task FROM lock_audit WHERE host_id = %s AND task IS NOT NULL", (gamma,))
+    assert task.fetchone()[0] == "moved jobs from [former-server]"
+    assert (
+        admin.execute("SELECT seq, natural_key FROM lock_audit WHERE host_id = %s", (gamma,)).fetchall()
+        == seqs
+    )
+    endpoint = admin.execute("SELECT endpoint FROM llm_server WHERE host_id = %s", (beta,)).fetchone()[0]
+    assert endpoint == "http://[former-server]:8080/v1"
+    general = next(e for e in _export(client)["lock_exceptions"] if e["id"] == "example-general")
+    assert general["fields"]["purpose"] == "general, not on [former-server]"
+    auth = admin.execute(
+        "SELECT detail FROM event WHERE kind = 'migration' AND action = 'unswitch'"
+    ).fetchone()
+    assert auth[0] == {"authorization": "re-import [former-server]"}
+
+
+def test_force_delete_scrubs_the_unlock_text_of_another_unlocked_host(env):
+    client, admin = env
+    _unlock(admin, "mr-alpha-server", "migrate jobs off mr-delta-server", 300)
+    alpha = _hid(admin, "mr-alpha-server")
+    seq = admin.execute("SELECT lock_seq FROM host_lock WHERE host_id = %s", (alpha,)).fetchone()[0]
+    r = _delete(client, "mr-delta-server", force=True)
+    assert r.status_code == 200, r.text
+    row = admin.execute("SELECT state, unlocked_for, lock_seq FROM host_lock WHERE host_id = %s", (alpha,))
+    assert row.fetchone() == ("UNLOCKED", "migrate jobs off [former-server]", seq)
+    for term in DELTA:
+        assert _mentions(client, term) == [], term
+
+
+def test_a_mention_that_cannot_be_scrubbed_is_409_with_the_list_and_nothing_changes(env):
+    client, admin = env
+    f.service(admin, "mr-delta")  # a service named like the alias: the name CHECK refuses the placeholder
+    before = _export(client)
+    r = _delete(client, "mr-delta-server", force=True)
+    assert r.status_code == 409, r.text
+    assert r.json()["error"] == "unscrubbable-mentions"
+    assert {(x["table"], x["field"]) for x in r.json()["mentions"]} == {("service", "name")}
+    assert _export(client) == before
+
+
+def test_an_unlocked_host_must_be_relocked_before_delete(env):
+    client, admin = env
+    r = _delete(client, "mr-alpha-server", force=True)
+    assert r.status_code == 409 and r.json()["error"] == "relock-first"
+    assert admin.execute("SELECT count(*) FROM host WHERE name = 'mr-alpha-server'").fetchone()[0] == 1
+
+
+def test_force_delete_logs_one_warning_with_counts_and_no_name(env, caplog):
+    client, _ = env
+    caplog.set_level("INFO")
+    r = _delete(client, "mr-delta-server", force=True)
+    assert r.status_code == 200
+    lines = [x for x in caplog.records if x.name == "msm.delete"]
+    assert len(lines) == 1 and lines[0].levelname == "WARNING"
+    text = lines[0].getMessage()
+    assert "request_id=" in text and "host=1" in text
+    ours = " ".join(x.getMessage() for x in caplog.records if x.name.startswith("msm"))
+    assert ours and not [t for t in DELTA if t in ours]  # (httpx itself logs the request URL)
+
+
+def test_the_app_role_cannot_scrub_a_current_name_or_purge_a_live_journal_row(env, fresh_db):
+    import psycopg
+
+    _, admin = env
+    alpha = _hid(admin, "mr-alpha-server")
+    _audit(admin, alpha, "mr-alpha-server", 400)
+    seq = admin.execute("SELECT max(seq) FROM lock_audit WHERE host_id = %s", (alpha,)).fetchone()[0]
+    for stmt, args in (
+        ("SELECT * FROM msm_scrub_mentions(%s)", (["mr-alpha"],)),
+        ("SELECT * FROM msm_scrub_mentions(%s)", ([""],)),
+        ("SELECT msm_purge_audit_rows(%s)", ([seq],)),
+    ):
+        with (
+            psycopg.connect(fresh_db, options="-c role=msm_app") as app,
+            pytest.raises(psycopg.errors.InvalidParameterValue),
+        ):
+            app.execute(stmt, args)
+    with psycopg.connect(fresh_db, options="-c role=msm_app") as app:
+        app.execute("SET msm.scrub = 'on'")
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            app.execute("UPDATE host_lock SET unlocked_for = 'x' WHERE host_id = %s", (alpha,))

@@ -318,18 +318,27 @@ def _next_order(conn, artifact: str, gid: int, hid: int) -> int:
     return conn.execute(sql, (artifact, hid)).fetchone()[0]
 
 
-def _sync_artifacts(conn, hid: int, name: str, data: dict, regroup: bool) -> None:
-    """The create rule on create AND update (e5, B7-D1); see the module docstring."""
+def _wanted(access: list[dict]) -> set[str]:
     want = {"lock_registry", "server_groups"}
-    if any(a["protocol"] == "ssh" for a in data["access"]):
+    if any(a["protocol"] == "ssh" for a in access):
         want.add("ssh_config")
-    if any(a["sudo_secret_ref"] for a in data["access"]):
+    if any(a["sudo_secret_ref"] for a in access):
         want.add("ssh_sudo")
+    return want
+
+
+def _sync_artifacts(conn, hid: int, name: str, data: dict, regroup: bool, old: dict | None = None) -> None:
+    """The create rule on create AND update (e5, B7-D1); see the module docstring. On update it acts on the
+    TRANSITION of the access list only (B8:h3n): an entry the old access did not imply is never removed, one
+    the new access does not add is never created, so a stored non-conforming entry set survives an unrelated
+    update."""
+    want = _wanted(data["access"])
+    was = _wanted(old["access"]) if old is not None else set()
     have = {r[0] for r in conn.execute("SELECT artifact FROM artifact_entry WHERE host_id = %s", (hid,))}
     gid = _group_id(conn, data["group"])
-    for art in sorted(have - want):
+    for art in sorted((was - want) & have):
         conn.execute("DELETE FROM artifact_entry WHERE host_id = %s AND artifact = %s", (hid, art))
-    for art in sorted(want - have):
+    for art in sorted((want - was) - have):
         names = [name, *data["aliases"]] if art in ("ssh_config", "ssh_sudo") else []
         conn.execute(
             "INSERT INTO artifact_entry (artifact, host_id, sort_order, names) VALUES (%s, %s, %s, %s)",
@@ -453,7 +462,7 @@ def _update(request: Request, name: str, body: object, patch: bool):
                     (*_host_values(conn, data, old, stamp), real[0]),
                 )
                 _write_rows(conn, real[0], data, old, stamp)
-                _sync_artifacts(conn, real[0], name, data, regroup=data["group"] != old["group"])
+                _sync_artifacts(conn, real[0], name, data, regroup=data["group"] != old["group"], old=old)
                 return _hosts(conn)[name]
 
         return _db_errors(write)

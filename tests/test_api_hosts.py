@@ -494,3 +494,16 @@ def test_host_reads_run_in_one_read_only_repeatable_read_snapshot(env, monkeypat
     assert client.get("/v1/hosts", headers=bearer(RO)).status_code == 200
     assert client.get("/v1/hosts/mr-delta-server", headers=bearer(RO)).status_code == 200
     assert seen == [("repeatable read", "on")] * 2
+
+
+def test_an_unrelated_patch_keeps_a_non_conforming_artifact_entry_set(env):
+    """B8:h3n - the create rule acts on access TRANSITIONS only, never on the absolute state."""
+    client, admin = env
+    gamma = admin.execute("SELECT id FROM host WHERE name = 'mr-gamma-nas'").fetchone()[0]
+    f.artifact_entry(admin, gamma, "ssh_sudo", ["mr-gamma-nas"], sort_order=990)  # no sudo ref on gamma
+    admin.execute("DELETE FROM artifact_entry WHERE host_id = %s AND artifact = 'server_groups'", (gamma,))
+    before = _export(client)
+    r = client.patch("/v1/hosts/mr-gamma-nas", json={"role": "archive box"}, headers=bearer(RW))
+    assert r.status_code == 200, r.text
+    after = next(h for h in _export(client)["hosts"] if h["name"] == "mr-gamma-nas")
+    assert after["artifacts"] == next(h for h in before["hosts"] if h["name"] == "mr-gamma-nas")["artifacts"]

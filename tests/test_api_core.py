@@ -300,7 +300,7 @@ async def _run(app, method, path, headers, chunks):
         "path": path,
         "raw_path": path.encode(),
         "query_string": b"",
-        "headers": [(k.lower().encode(), v.encode()) for k, v in headers.items()],
+        "headers": [(k.lower().encode(), v.encode("latin-1")) for k, v in headers.items()],
         "client": ("127.0.0.1", 1),
         "server": ("test", 80),
         "scheme": "http",
@@ -378,6 +378,51 @@ def test_metrics_cache_the_inventory_queries():
     now[0] += 11
     m.render()
     assert len(calls) == 2
+
+
+def test_metrics_cache_a_successful_ping_for_a_second():
+    """B8:a8n - an unauthenticated poller does not take a pool connection per request."""
+    pings = []
+
+    class FakeDb:
+        def ping(self):
+            pings.append(1)
+            return "0004"
+
+        def connection(self):
+            raise db.DatabaseUnavailable("x")
+
+    now = [0.0]
+    from msm_api.metrics import Metrics
+
+    m = Metrics(FakeDb(), cache_seconds=10, clock=lambda: now[0])
+    m.render()
+    m.render()
+    assert m.ping() == "0004" and len(pings) == 1
+    now[0] += 1.5
+    m.render()
+    assert len(pings) == 2
+
+
+def test_both_length_and_chunked_framing_still_enforce_the_cap():
+    """B8:g1 - Content-Length under the cap + Transfer-Encoding: chunked must not bypass the body cap."""
+    import asyncio
+
+    app = _gate_app()
+    headers = bearer(RW) | {"content-length": "5", "transfer-encoding": "chunked"}
+    status, pulled = asyncio.run(_run(app, "POST", "/v1/import/initial", headers, [b"x" * 600] * 50))
+    assert status in (400, 413) and pulled <= 2
+
+
+def test_a_non_ascii_digit_length_is_400_and_bodies_outside_v1_are_not_buffered():
+    """B8:g2 - str.isdigit() accepts superscripts; /metrics etc. never read a body."""
+    import asyncio
+
+    app = _gate_app()
+    status, pulled = asyncio.run(_run(app, "POST", "/metrics", {"content-length": "\u00b2"}, [b"x"]))
+    assert (status, pulled) == (400, 0)
+    status, pulled = asyncio.run(_run(app, "POST", "/metrics", {}, [b"x" * 600] * 50))
+    assert status == 405 and pulled == 0
 
 
 def test_request_validation_errors_never_echo_the_input(real_client):

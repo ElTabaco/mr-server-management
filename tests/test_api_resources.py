@@ -215,6 +215,20 @@ def test_events_post_get_delete_and_404(env):
     assert _delete(client, f"/events/{ev['id']}").status_code == 404
 
 
+@pytest.mark.parametrize("kind", ["llm-authorization", "rename", "migration", "llm-history"])
+def test_reserved_event_kinds_cannot_be_posted_or_deleted(env, kind):
+    """B8 rework: llm-authorization (T17) and rename (B8-D1 former names) rows come from their endpoints."""
+    import factories as f
+
+    client, admin = env
+    r = _post(client, "/events", {"kind": kind, "action": "x"})
+    assert r.status_code == 422 and r.json()["error"] == "reserved-kind"
+    eid = f.event(admin, None, kind=kind, action="x")
+    r = _delete(client, f"/events/{eid}")
+    assert r.status_code == 409 and r.json()["error"] == "reserved-kind"
+    assert admin.execute("SELECT count(*) FROM event WHERE id = %s", (eid,)).fetchone()[0] == 1
+
+
 # ---------------------------------------------------------------- lock exceptions
 
 
