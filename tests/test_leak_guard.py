@@ -9,11 +9,10 @@ import json
 import os
 import shutil
 import stat
-import subprocess
-import sys
 from pathlib import Path
 
 import pytest
+import subproc
 
 ROOT = Path(__file__).resolve().parent.parent
 LEAK_GUARD = ROOT / "scripts" / "leak-guard.py"
@@ -59,8 +58,26 @@ def _git_env(home: Path) -> dict:
     return env
 
 
+# B1-n1 (T25): every spawn goes through tests/subproc.py run_tool (guard env in the child; git only in
+# tmp repos, bash only for tmp or scripts/ scripts, hooks = executables under tmp).
+# _TMP is the current test's tmp_path.
+_TMP: list[Path] = []
+
+
+@pytest.fixture(autouse=True)
+def _tmp_root(tmp_path):
+    _TMP[:] = [tmp_path]
+    yield
+    _TMP.clear()
+
+
+def _kind(cmd) -> str:
+    exe = os.path.basename(str(cmd[0]))
+    return exe if exe in ("git", "bash") else "stub"
+
+
 def _run(cmd, cwd, env, stdin=None):
-    return subprocess.run(cmd, cwd=cwd, env=env, input=stdin, capture_output=True, text=True, check=False)
+    return subproc.run_tool(_kind(cmd), [str(c) for c in cmd], env, _TMP[0], cwd=cwd, input=stdin)
 
 
 # ---------------------------------------------------------------- build
@@ -323,7 +340,7 @@ def test_staged_denylist_file_is_refused(hooked_repo):
 # ---------------------------------------------------------------- check-no-real-values.sh
 
 
-def _check_repo(tmp_path: Path, name: str, content: str) -> subprocess.CompletedProcess:
+def _check_repo(tmp_path: Path, name: str, content: str):
     home = tmp_path / "home"
     home.mkdir(exist_ok=True)
     env = _git_env(home)
@@ -371,20 +388,13 @@ def test_check_no_real_values_allows_synthetic_and_placeholders(tmp_path):
 
 
 def test_check_no_real_values_passes_on_this_repo():
-    res = subprocess.run(
-        ["bash", str(CHECK_REAL), str(ROOT)],
-        capture_output=True,
-        text=True,
-        check=False,
-        env=dict(os.environ),
-    )
+    res = _run(["bash", str(CHECK_REAL), str(ROOT)], None, {})
     assert res.returncode == 0, res.stdout
 
 
 def test_leak_guard_cli_runs_under_stdlib_python(tmp_path):
     # Hooks run the guard with the interpreter recorded at install time; scan needs the stdlib only.
-    res = subprocess.run(
-        [sys.executable, "-I", str(LEAK_GUARD), "--help"], capture_output=True, text=True, check=False
-    )
+    # /usr/bin/python3 has no third-party packages; run_tool refuses -I (it would skip the guard).
+    res = subproc.run_tool("python", [subproc.SYSTEM_PYTHON, "-s", str(LEAK_GUARD), "--help"], {}, tmp_path)
     assert res.returncode == 0
     assert "install-hooks" in res.stdout
