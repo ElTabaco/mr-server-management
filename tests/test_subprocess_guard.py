@@ -460,3 +460,40 @@ def test_run_tool_children_carry_the_parent_pid(tmp_path):
     res = subproc.run_tool("python", [sys.executable, "-c", code], {}, tmp_path)
     parent, ppid = res.stdout.split()
     assert parent == ppid == str(os.getpid())
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["ssh", "mr-alpha"],  # would connect
+        ["ssh", "-F", "CFG", "mr-alpha"],  # no -G
+        ["ssh", "-G", "mr-alpha"],  # no -F: reads ~/.ssh/config
+        ["ssh", "-G", "-F", "/etc/ssh/ssh_config", "mr-alpha"],  # config outside tmp
+        ["ssh", "-G", "-F", "CFG", "-o", "ProxyCommand=x", "mr-alpha"],  # extra options
+        ["ssh", "-G", "-F", "CFG", "mr-alpha;id"],  # not a host pattern
+        ["scp", "-G", "-F", "CFG", "mr-alpha"],
+    ],
+)
+def test_ssh_kind_only_runs_ssh_G_with_a_tmp_config(tmp_path, no_spawn, argv):
+    """T27 (coder note c4-s1): `ssh -G -F <config under tmp> <alias>` - prints the config, never connects."""
+    cfg = tmp_path / "c.conf"
+    cfg.write_text("Host *\n", encoding="utf-8")
+    with pytest.raises(subproc.RunToolRefused):
+        subproc.run_tool("ssh", [str(cfg) if a == "CFG" else a for a in argv], {}, tmp_path)
+
+
+def test_ssh_kind_refuses_a_server_lock_dir_outside_tmp(tmp_path, no_spawn):
+    cfg = tmp_path / "c.conf"
+    cfg.write_text("Host *\n", encoding="utf-8")
+    argv = ["ssh", "-G", "-F", str(cfg), "mr-alpha"]
+    with pytest.raises(subproc.RunToolRefused):
+        subproc.run_tool("ssh", argv, {"SERVER_LOCK_DIR": "/opt/data/server-lock"}, tmp_path)
+
+
+def test_ssh_kind_positive_control(tmp_path):
+    if shutil.which("ssh") is None:
+        pytest.skip("ssh missing")
+    cfg = tmp_path / "c.conf"
+    cfg.write_text("Host mr-alpha\n    User svcuser\n", encoding="utf-8")
+    res = subproc.run_tool("ssh", ["ssh", "-G", "-F", str(cfg), "mr-alpha"], {}, tmp_path)
+    assert res.returncode == 0 and "user svcuser" in res.stdout

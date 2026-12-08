@@ -17,6 +17,8 @@ env/paths point under `tmp`:
   bash             argv[0] = bash; either `bash SCRIPT ARGS` with SCRIPT an existing file under tmp or
                    scripts/, or `bash -c CMD` with the cwd under tmp and no live path in CMD; every other
                    argument / option value resolved against the cwd lies under tmp or this repo (r1)
+  ssh              exactly `ssh -G -F CONFIG ALIAS` (prints the evaluated config, never connects), CONFIG
+                   under tmp, SERVER_LOCK_DIR unset or under tmp (T27, coder note c4-s1)
 Every kind: tmp is a real dir that is neither live nor an ancestor of a live path; the cwd is under tmp or
 the repo; no argument (also --opt=VALUE values and relative paths, resolved against the cwd) is a live path;
 argv[0] does not resolve (PATH lookup) to a live tool; caller env has no BASH_ENV/ENV and no GIT_* variable
@@ -27,6 +29,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -232,6 +235,23 @@ def _check_bash(argv: Sequence[str], tmp: str, cwd: str, explicit_cwd) -> None:
     _args_under(argv[2:], cwd, [tmp, str(REPO)], "bash kind")
 
 
+_SSH_ALIAS = re.compile(r"[a-z0-9][a-z0-9._-]{0,62}")
+
+
+def _check_ssh(argv: Sequence[str], env: Mapping[str, str], tmp: str, cwd: str) -> None:
+    """Exactly `ssh -G -F <config under tmp> <alias>`: -G only prints the evaluated config, never connects."""
+    if (
+        len(argv) != 5
+        or os.path.basename(argv[0]) != "ssh"
+        or argv[1:3] != ["-G", "-F"]
+        or not _SSH_ALIAS.fullmatch(argv[4])
+    ):
+        raise RunToolRefused("ssh kind: argv must be ssh -G -F CONFIG ALIAS")
+    _under_tmp(_resolve(argv[3], cwd), tmp, "ssh -F config")
+    if env.get("SERVER_LOCK_DIR") is not None:
+        _under_tmp(env["SERVER_LOCK_DIR"], tmp, "SERVER_LOCK_DIR")
+
+
 def _preconditions(kind: str, argv: Sequence[str], env: Mapping[str, str], tmp: str, cwd) -> None:
     if not argv:
         raise RunToolRefused("empty argv")
@@ -270,6 +290,8 @@ def _preconditions(kind: str, argv: Sequence[str], env: Mapping[str, str], tmp: 
         if exe != "bash":
             raise RunToolRefused("bash kind: argv[0] must be bash")
         _check_bash(argv, tmp, eff_cwd, cwd)
+    elif kind == "ssh":
+        _check_ssh(argv, env, tmp, eff_cwd)
     else:
         raise RunToolRefused(f"unknown kind {kind!r}")
 
