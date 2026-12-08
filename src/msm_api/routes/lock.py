@@ -1,0 +1,350 @@
+"""Lock endpoints (plan 1.6 Lock, 1.7 r4-r9, D3, e6, c2-e2) - the only API path that changes a lock state.
+
+- GET /v1/lock -> {"default_state": "LOCKED", "hosts": [{host, state, unlocked_for, unlocked_by_text,
+  unlocked_at, lock_seq}]} (a host without a host_lock row is LOCKED with lock_seq 0; lock_seq = the database
+  journal seq of the row that set the state).
+- POST /v1/hosts/{name}/lock/unlock {task, authorization, by?} (name or alias): task and authorization
+  non-blank single-line text, no secret shape (else 422); unknown host -> 404 {"error": "host-not-found"}.
+  Writes UNLOCKED (unlocked_for = task, unlocked_by_text = authorization verbatim, unlocked_at = ts) and the
+  journal line {ts, action: unlock, host, by (default "api"), task, authorization, previous_state
+  [, previous_task]} (source api) through msm_lock_change - state and audit row in ONE transaction.
+- POST /v1/hosts/{name}/lock/relock {by, reason?}: UNLOCKED -> LOCKED (unlocked_* cleared) with the line
+  {ts, action: relock, host, by, previous_state, previous_task[, reason]}; an already LOCKED host -> 200
+  {changed: false}, nothing written (a replayed queued relock is idempotent).
+- POST /v1/lock/relock-all {by, reason?}: every UNLOCKED host as above, each line with "all": true.
+- Answers of a change: {host, state, lock_seq, changed, line, natural_key} - `line` is the journal line in
+  key order, so lockops can append exactly that line to the local audit.log (its natural key then matches).
+- POST /v1/lock/audit {lines: [{line, natural_key}]}: local audit.log lines (source local), idempotent by
+  natural_key (an existing key is counted as known); the key must be sha256(canonical line) + ":" + n; a
+  line's host (name or alias) links host_id, an unknown host is stored with host_id NULL. A pushed line never
+  changes a lock state. Any bad line -> 422 and nothing is stored. -> {stored, known}.
+- POST /v1/lock/audit/known {natural_keys: [...]} -> {"known": [the stored subset, request order]}.
+Changes serialise on an advisory transaction lock; the n of a new natural key counts identical lines.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import re
+
+import psycopg
+from fastapi import APIRouter, Body, Request
+from fastapi.responses import JSONResponse
+from psycopg.types.json import Jsonb
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from msm_api import mentions
+from msm_api.errors import db_error
+from msm_inventory import secret_guard
+from msm_inventory import validate as v
+from msm_inventory.parsers.lock_audit import COLUMN_KEYS, canonical
+
+router = APIRouter(tags=["lock"])
+
+NATURAL_KEY_RE = re.compile(r"([0-9a-f]{64}):[1-9][0-9]{0,9}")
+MAX_PUSH = 5000
+MAX_KNOWN = 10000
+LOCK_TX = "SELECT pg_advisory_xact_lock(hashtext('msm.lock'))"
+
+
+class _Refused(Exception):
+    def __init__(self, status: int, error: str, **extra) -> None:
+        super().__init__(error)
+        self.response = JSONResponse({"error": error, **extra}, status_code=status)
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class UnlockBody(_Strict):
+    task: str
+    authorization: str
+    by: str | None = None
+
+
+class RelockBody(_Strict):
+    by: str
+    reason: str | None = None
+
+
+class AuditEntry(_Strict):
+    line: dict
+    natural_key: str
+
+
+class AuditPush(_Strict):
+    lines: list[AuditEntry] = Field(max_length=MAX_PUSH)
+
+
+class KnownBody(_Strict):
+    natural_keys: list[str] = Field(max_length=MAX_KNOWN)
+
+
+def _issue(path: str, kind: str, reason: str) -> dict:
+    return {"path": path, "kind": kind, "reason": reason}
+
+
+def _parse(model, body: object) -> dict:
+    if not isinstance(body, dict):
+        raise _Refused(422, "invalid-request", issues=[_issue("$", "structure", "an object")])
+    try:
+        return model.model_validate(body).model_dump()
+    except ValidationError as exc:
+        issues = [
+            _issue(
+                "$" + "".join(f"[{p}]" if isinstance(p, int) else f".{p}" for p in e["loc"]),
+                "structure",
+                e["msg"],
+            )
+            for e in exc.errors()
+        ]
+        raise _Refused(422, "invalid-request", issues=issues) from None
+
+
+def _texts(values: dict, required: tuple = ()) -> None:
+    """Single-line text without a secret shape; REQUIRED keys non-blank. Never echoes a value."""
+    issues = []
+    for k, value in values.items():
+        if value is None:
+            continue
+        if k in required and not value.strip():
+            issues.append(_issue(f"$.{k}", "required", "must not be blank"))
+            continue
+        try:
+            v.check_text(value)
+        except v.ValidationError as exc:
+            issues.append(_issue(f"$.{k}", exc.kind, exc.reason))
+            continue
+        if secret_guard.is_secret_value(value):
+            issues.append(_issue(f"$.{k}", "secret", "secret-shaped value"))
+    if issues:
+        raise _Refused(422, "invalid-request", issues=issues)
+
+
+def _ts() -> str:
+    return dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _host(conn, name: str) -> tuple[int, str]:
+    host = mentions.resolve(conn, name)
+    if host is None:
+        raise _Refused(404, "host-not-found")
+    return host
+
+
+def _state(conn, hid: int) -> tuple[str, str | None, int]:
+    row = conn.execute(
+        "SELECT state, unlocked_for, lock_seq FROM host_lock WHERE host_id = %s", (hid,)
+    ).fetchone()
+    return row if row is not None else ("LOCKED", None, 0)
+
+
+def _change(conn, hid: int, name: str, new: tuple, line: dict) -> dict:
+    """msm_lock_change: NEW = (state, unlocked_for, unlocked_by_text, unlocked_at_text) + the journal LINE."""
+    digest = hashlib.sha256(canonical(line).encode("utf-8")).hexdigest()
+    n = conn.execute(
+        "SELECT count(*) FROM lock_audit WHERE natural_key LIKE %s", (digest + ":%",)
+    ).fetchone()[0]
+    nkey = f"{digest}:{n + 1}"
+    audit = {col: line.get(key) for key, col in COLUMN_KEYS.items()}
+    audit |= {
+        "details": {k: x for k, x in line.items() if k not in COLUMN_KEYS},
+        "key_order": list(line),
+        "source": "api",
+        "natural_key": nkey,
+    }
+    state, seq = conn.execute(
+        "SELECT * FROM msm_lock_change(%s, %s, %s, %s, %s, %s)", (hid, *new, Jsonb(audit))
+    ).fetchone()
+    return {"host": name, "state": state, "lock_seq": seq, "changed": True, "line": line, "natural_key": nkey}
+
+
+def _relock(conn, hid: int, name: str, by: str, reason: str | None, every: bool = False) -> dict:
+    state, task, seq = _state(conn, hid)
+    if state == "LOCKED":
+        return {"host": name, "state": state, "lock_seq": seq, "changed": False}
+    line = {"ts": _ts(), "action": "relock", "host": name, "by": by, "previous_state": state}
+    if task is not None:
+        line["previous_task"] = task
+    if every:
+        line["all"] = True
+    if reason is not None:
+        line["reason"] = reason
+    return _change(conn, hid, name, ("LOCKED", None, None, None), line)
+
+
+def _run(fn):
+    try:
+        return fn()
+    except _Refused as exc:
+        return exc.response
+    except psycopg.errors.NoDataFound:  # msm_lock_change: the host vanished meanwhile
+        return JSONResponse({"error": "host-not-found"}, status_code=404)
+    except (psycopg.errors.IntegrityError, psycopg.errors.DataError, psycopg.errors.RaiseException) as exc:
+        return db_error(exc)
+    except RecursionError:
+        return JSONResponse(
+            {"error": "invalid-request", "issues": [_issue("$", "structure", "too deep")]}, 422
+        )
+
+
+# ------------------------------------------------------------------------------------------- routes
+
+
+@router.get("/lock", summary="Lock state of every host")
+def get_lock(request: Request) -> dict:
+    with request.app.state.db.connection() as conn:
+        conn.execute("SET TRANSACTION READ ONLY, ISOLATION LEVEL REPEATABLE READ")
+        rows = conn.execute(
+            "SELECT h.name, coalesce(l.state, 'LOCKED'), l.unlocked_for, l.unlocked_by_text,"
+            " l.unlocked_at_text, coalesce(l.lock_seq, 0)"
+            " FROM host h LEFT JOIN host_lock l ON l.host_id = h.id ORDER BY h.name"
+        ).fetchall()
+    keys = ("host", "state", "unlocked_for", "unlocked_by_text", "unlocked_at", "lock_seq")
+    return {"default_state": "LOCKED", "hosts": [dict(zip(keys, r, strict=True)) for r in rows]}
+
+
+@router.post("/hosts/{name}/lock/unlock", summary="Unlock a host for a task (authorization verbatim)")
+def unlock(request: Request, name: str, body: dict = Body(...)):  # noqa: B008
+    def write():
+        data = _parse(UnlockBody, body)
+        _texts(data, required=("task", "authorization", "by"))
+        with request.app.state.db.connection() as conn:
+            conn.execute(LOCK_TX)
+            hid, real = _host(conn, name)
+            state, task, _seq = _state(conn, hid)
+            ts = _ts()
+            line = {
+                "ts": ts,
+                "action": "unlock",
+                "host": real,
+                "by": data["by"] or "api",
+                "task": data["task"],
+                "authorization": data["authorization"],
+                "previous_state": state,
+            }
+            if state != "LOCKED" and task is not None:
+                line["previous_task"] = task
+            return _change(conn, hid, real, ("UNLOCKED", data["task"], data["authorization"], ts), line)
+
+    return _run(write)
+
+
+@router.post("/hosts/{name}/lock/relock", summary="Relock a host")
+def relock(request: Request, name: str, body: dict = Body(...)):  # noqa: B008
+    def write():
+        data = _parse(RelockBody, body)
+        _texts(data, required=("by",))
+        with request.app.state.db.connection() as conn:
+            conn.execute(LOCK_TX)
+            hid, real = _host(conn, name)
+            return _relock(conn, hid, real, data["by"], data["reason"])
+
+    return _run(write)
+
+
+@router.post("/lock/relock-all", summary="Relock every UNLOCKED host")
+def relock_all(request: Request, body: dict = Body(...)):  # noqa: B008
+    def write():
+        data = _parse(RelockBody, body)
+        _texts(data, required=("by",))
+        with request.app.state.db.connection() as conn:
+            conn.execute(LOCK_TX)
+            hosts = conn.execute(
+                "SELECT h.id, h.name FROM host h JOIN host_lock l ON l.host_id = h.id"
+                " WHERE l.state = 'UNLOCKED' ORDER BY h.name"
+            ).fetchall()
+            done = [_relock(conn, hid, real, data["by"], data["reason"], every=True) for hid, real in hosts]
+        return {"relocked": done}
+
+    return _run(write)
+
+
+def _check_line(i: int, entry: dict) -> list[dict]:
+    p = f"$.lines[{i}]"
+    line, nkey = entry["line"], entry["natural_key"]
+    issues = []
+    for key in ("ts", "action"):
+        if not isinstance(line.get(key), str) or not line[key]:
+            issues.append(_issue(f"{p}.line.{key}", "required", "a non-empty string"))
+    for key in COLUMN_KEYS:
+        if line.get(key) is not None and not isinstance(line[key], str):
+            issues.append(_issue(f"{p}.line.{key}", "structure", "must be a string"))
+
+    def leaves(value: object, path: str) -> None:
+        if isinstance(value, str):
+            try:
+                v.check_text(value)
+            except v.ValidationError as exc:
+                issues.append(_issue(path, exc.kind, exc.reason))
+        elif isinstance(value, list):
+            for j, item in enumerate(value):
+                leaves(item, f"{path}[{j}]")
+        elif isinstance(value, dict):
+            for k, item in value.items():
+                leaves(item, f"{path}.{k}")
+
+    leaves(line, f"{p}.line")
+    try:
+        secret_guard.check(line, f"{p}.line")
+    except secret_guard.SecretRejected as exc:
+        issues.append(_issue(exc.path, "secret", "secret-shaped value"))
+    m = NATURAL_KEY_RE.fullmatch(nkey)
+    if not m or (not issues and m.group(1) != hashlib.sha256(canonical(line).encode("utf-8")).hexdigest()):
+        issues.append(_issue(f"{p}.natural_key", "natural_key", "must be sha256(canonical line):n"))
+    return issues
+
+
+@router.post("/lock/audit", summary="Push local audit.log lines (idempotent by natural_key)")
+def push_audit(request: Request, body: dict = Body(...)):  # noqa: B008
+    def write():
+        entries = _parse(AuditPush, body)["lines"]
+        issues = [x for i, e in enumerate(entries) for x in _check_line(i, e)]
+        if issues:
+            raise _Refused(422, "invalid-audit", issues=issues)
+        stored = known = 0
+        with request.app.state.db.connection() as conn:
+            conn.execute(LOCK_TX)
+            for e in entries:
+                line = e["line"]
+                host = mentions.resolve(conn, line["host"]) if isinstance(line.get("host"), str) else None
+                cols = {col: line.get(key) for key, col in COLUMN_KEYS.items()}
+                row = conn.execute(
+                    "INSERT INTO lock_audit (ts_text, action, host_text, by_user, task, authorization_text,"
+                    " previous_state, previous_task, exception_id, host_id, details, key_order, source,"
+                    " natural_key) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'local', %s)"
+                    " ON CONFLICT (natural_key) DO NOTHING RETURNING seq",
+                    (
+                        *(cols[c] for c in COLUMN_KEYS.values()),
+                        host[0] if host else None,
+                        Jsonb({k: x for k, x in line.items() if k not in COLUMN_KEYS}),
+                        list(line),
+                        e["natural_key"],
+                    ),
+                ).fetchone()
+                if row is None:
+                    known += 1
+                else:
+                    stored += 1
+        return {"stored": stored, "known": known}
+
+    return _run(write)
+
+
+@router.post("/lock/audit/known", summary="The subset of natural keys the database holds")
+def known_audit(request: Request, body: dict = Body(...)):  # noqa: B008
+    def read():
+        keys = _parse(KnownBody, body)["natural_keys"]
+        with request.app.state.db.connection() as conn:
+            conn.execute("SET TRANSACTION READ ONLY")
+            have = {
+                r[0]
+                for r in conn.execute(
+                    "SELECT natural_key FROM lock_audit WHERE natural_key = ANY(%s)", (keys,)
+                )
+            }
+        return {"known": [k for k in dict.fromkeys(keys) if k in have]}
+
+    return _run(read)
