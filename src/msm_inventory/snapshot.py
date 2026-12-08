@@ -385,7 +385,7 @@ def _check_host(c: _Checker, path: str, h: dict, groups: set, entity_types: set)
             except (ValueError, TypeError):
                 c.add(f"{p}.ip", "ip", "must be an IPv4/IPv6 address")
         if nic.get("mac") is not None and not (isinstance(nic["mac"], str) and MAC_RE.fullmatch(nic["mac"])):
-            c.add(f"{p}.mac", "mac", "must be a lower-case MAC aa:bb:cc:dd:ee:ff")
+            c.add(f"{p}.mac", "mac", "must be a lower-case MAC (six hex pairs joined by colons)")
         c.json_values(f"{p}.attributes", nic.get("attributes", {}))
         c.sources(f"{p}.sources", nic.get("sources", {}))
     for i, acc in enumerate(c.items(f"{path}.access", h.get("access", []))):
