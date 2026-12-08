@@ -1,0 +1,88 @@
+"""Prometheus metrics (plan 1.6): msm_http_requests_total{method,route,status}, msm_db_up, and - read from
+the database at scrape time when it is reachable and migrated - msm_hosts{group}, msm_hosts_unlocked,
+msm_last_backup_success_timestamp_seconds, msm_gaps_total. One registry per app (no global state)."""
+
+from __future__ import annotations
+
+import logging
+
+import psycopg
+from prometheus_client import CollectorRegistry, Counter, Gauge, generate_latest
+from prometheus_client.core import GaugeMetricFamily
+
+from msm_api.db import Database, DatabaseUnavailable
+
+__all__ = ["CONTENT_TYPE", "Metrics"]
+
+CONTENT_TYPE = "text/plain; version=0.0.4; charset=utf-8"
+log = logging.getLogger("msm.metrics")
+
+_QUERIES = {
+    "hosts": "SELECT g.name, count(h.id) FROM host_group g LEFT JOIN host h ON h.group_id = g.id"
+    " GROUP BY g.name",
+    "unlocked": "SELECT count(*) FROM host_lock WHERE state = 'UNLOCKED'",
+    "backup": "SELECT extract(epoch FROM max(finished_at)) FROM backup_run WHERE status = 'ok'",
+    "gaps": "SELECT count(*) FROM reporting.gaps",
+}
+
+
+class _InventoryCollector:
+    def __init__(self, database: Database) -> None:
+        self.db = database
+
+    def describe(self):
+        return []
+
+    def _query(self, conn, name: str) -> list | None:
+        try:
+            with conn.transaction():
+                return conn.execute(_QUERIES[name]).fetchall()
+        except psycopg.Error:
+            log.warning("metrics query %s failed", name)
+            return None
+
+    def collect(self):
+        try:
+            with self.db.connection() as conn:
+                if conn.execute("SELECT to_regclass('public.host')").fetchone()[0] is None:
+                    return
+                rows = {name: self._query(conn, name) for name in _QUERIES}
+        except (DatabaseUnavailable, psycopg.Error):
+            return
+        if rows["hosts"] is not None:
+            fam = GaugeMetricFamily("msm_hosts", "Hosts per group", labels=["group"])
+            for group, n in rows["hosts"]:
+                fam.add_metric([group], n)
+            yield fam
+        if rows["unlocked"] is not None:
+            yield GaugeMetricFamily("msm_hosts_unlocked", "UNLOCKED hosts", value=rows["unlocked"][0][0])
+        if rows["backup"] is not None and rows["backup"][0][0] is not None:
+            yield GaugeMetricFamily(
+                "msm_last_backup_success_timestamp_seconds",
+                "Finish time of the last successful dump",
+                value=float(rows["backup"][0][0]),
+            )
+        if rows["gaps"] is not None:
+            yield GaugeMetricFamily("msm_gaps_total", "Missing required facts", value=rows["gaps"][0][0])
+
+
+class Metrics:
+    def __init__(self, database: Database) -> None:
+        self.db = database
+        self.registry = CollectorRegistry(auto_describe=False)
+        self.requests = Counter(
+            "msm_http_requests",
+            "HTTP requests by method, route template and status",
+            ["method", "route", "status"],
+            registry=self.registry,
+        )
+        self.db_up = Gauge("msm_db_up", "1 when the database answered the last check", registry=self.registry)
+        self.registry.register(_InventoryCollector(database))
+
+    def render(self) -> bytes:
+        try:
+            self.db.ping()
+            self.db_up.set(1)
+        except DatabaseUnavailable:
+            self.db_up.set(0)
+        return generate_latest(self.registry)
