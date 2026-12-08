@@ -1,0 +1,279 @@
+"""Per-kind validation rules (plan 1.5, e2). Stdlib only: used by the API, builder, generators and CLI.
+
+Every check_* function returns the value unchanged or raises ValidationError. Error messages name the kind and
+the broken rule, never the value (values may be secret-shaped or real host data).
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import json
+import re
+from collections.abc import Callable
+
+__all__ = [
+    "KINDS",
+    "NAME_RE",
+    "SSH_OPTION_KEYWORDS",
+    "TEXT_MAX",
+    "ValidationError",
+    "check",
+    "check_alias",
+    "check_attribute_key",
+    "check_comment",
+    "check_exception_id",
+    "check_group_name",
+    "check_host_name",
+    "check_markdown_cell",
+    "check_record_name",
+    "check_registry_value",
+    "check_secret_name",
+    "check_ssh_keyword",
+    "check_ssh_option",
+    "check_ssh_pattern",
+    "check_text",
+    "escape_markdown_cell",
+]
+
+NAME_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,62}")
+SECRET_NAME_RE = re.compile(r"[A-Z][A-Z0-9_]{2,63}")
+ATTRIBUTE_KEY_RE = re.compile(r"[a-z][a-z0-9_]{0,63}")
+USER_RE = re.compile(r"[a-z_][a-z0-9_-]{0,31}")
+ABS_PATH_RE = re.compile(r"/[A-Za-z0-9._/-]+")
+INT_RE = re.compile(r"[0-9]{1,5}")
+DNS_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+DNS_NAME_RE = re.compile(rf"{DNS_LABEL}(?:\.{DNS_LABEL})*")
+# C0 (incl. tab), DEL, C1, U+2028/2029 line/paragraph separators.
+FORBIDDEN_CHARS_RE = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+TEXT_MAX = 2000
+
+
+class ValidationError(ValueError):
+    """A value broke the rule of its kind. `kind` and `reason` never contain the value."""
+
+    def __init__(self, kind: str, reason: str):
+        super().__init__(f"{kind}: {reason}")
+        self.kind = kind
+        self.reason = reason
+
+
+def _string(kind: str, value: object) -> str:
+    if not isinstance(value, str):
+        raise ValidationError(kind, "must be a string")
+    return value
+
+
+def _name(kind: str, value: object) -> str:
+    s = _string(kind, value)
+    if not NAME_RE.fullmatch(s):
+        raise ValidationError(kind, "must match ^[a-z0-9][a-z0-9._-]{0,62}$")
+    return s
+
+
+def check_host_name(value: object) -> str:
+    return _name("host_name", value)
+
+
+def check_alias(value: object) -> str:
+    return _name("alias", value)
+
+
+def check_group_name(value: object) -> str:
+    return _name("group_name", value)
+
+
+def check_exception_id(value: object) -> str:
+    return _name("exception_id", value)
+
+
+def check_record_name(value: object) -> str:
+    return _name("record_name", value)
+
+
+def _is_ipv4(s: str) -> bool:
+    try:
+        ipaddress.IPv4Address(s)
+    except ValueError:
+        return False
+    return True
+
+
+def check_ssh_pattern(value: object, *, defaults: bool = False) -> str:
+    s = _string("ssh_pattern", value)
+    if defaults and s == "*":
+        return s
+    if NAME_RE.fullmatch(s) or _is_ipv4(s):
+        return s
+    raise ValidationError(
+        "ssh_pattern", "must be a host/alias name or an IPv4 address ('*' only in defaults)"
+    )
+
+
+def _yes_no(kind: str, s: str) -> None:
+    if s not in ("yes", "no"):
+        raise ValidationError(kind, "must be yes or no")
+
+
+def _hostname(kind: str, s: str) -> None:
+    if not (_is_ipv4(s) or (len(s) <= 253 and DNS_NAME_RE.fullmatch(s))):
+        raise ValidationError(kind, "must be a DNS host name or an IPv4 address")
+
+
+def _regex(rx: re.Pattern[str], rule: str) -> Callable[[str, str], None]:
+    def check_value(kind: str, s: str) -> None:
+        if not rx.fullmatch(s):
+            raise ValidationError(kind, f"must match ^{rule}$")
+
+    return check_value
+
+
+def _preferred_auth(kind: str, s: str) -> None:
+    methods = s.split(",")
+    allowed = {"publickey", "password", "keyboard-interactive"}
+    if not s or not set(methods) <= allowed or len(set(methods)) != len(methods):
+        raise ValidationError(kind, "must be a comma list of publickey,password,keyboard-interactive")
+
+
+def _strict_host_key(kind: str, s: str) -> None:
+    if s not in ("yes", "no", "accept-new"):
+        raise ValidationError(kind, "must be yes, no or accept-new")
+
+
+def _host_key_alias(kind: str, s: str) -> None:
+    if not NAME_RE.fullmatch(s):
+        raise ValidationError(kind, "must follow the host name rule")
+
+
+_path = _regex(ABS_PATH_RE, "/[A-Za-z0-9._/-]+")
+_int = _regex(INT_RE, "[0-9]{1,5}")
+
+# Canonical spelling -> value rule. ProxyCommand, LocalCommand, Match, Include, RemoteCommand and
+# PermitLocalCommand are deliberately absent and can never be stored or rendered.
+SSH_OPTION_KEYWORDS: dict[str, Callable[[str, str], None]] = {
+    "HostName": _hostname,
+    "User": _regex(USER_RE, "[a-z_][a-z0-9_-]{0,31}"),
+    "IdentityFile": _path,
+    "UserKnownHostsFile": _path,
+    "IdentitiesOnly": _yes_no,
+    "PubkeyAuthentication": _yes_no,
+    "PasswordAuthentication": _yes_no,
+    "BatchMode": _yes_no,
+    "PreferredAuthentications": _preferred_auth,
+    "StrictHostKeyChecking": _strict_host_key,
+    "ConnectTimeout": _int,
+    "ServerAliveInterval": _int,
+    "HostKeyAlias": _host_key_alias,
+}
+_KEYWORD_BY_LOWER = {k.lower(): k for k in SSH_OPTION_KEYWORDS}
+
+
+def check_ssh_keyword(value: object) -> str:
+    s = _string("ssh_keyword", value)
+    if s.lower() not in _KEYWORD_BY_LOWER:
+        raise ValidationError("ssh_keyword", "keyword is not in the allowlist")
+    return s
+
+
+def check_ssh_option(keyword: object, value: object) -> str:
+    """Validate VALUE for the SSH option KEYWORD (keyword matched case-insensitively, like ssh)."""
+    kw = check_ssh_keyword(keyword)
+    canonical = _KEYWORD_BY_LOWER[kw.lower()]
+    kind = f"ssh_option.{canonical}"
+    s = _string(kind, value)
+    SSH_OPTION_KEYWORDS[canonical](kind, s)
+    return s
+
+
+def check_secret_name(value: object) -> str:
+    s = _string("secret_name", value)
+    if not SECRET_NAME_RE.fullmatch(s):
+        raise ValidationError("secret_name", "must match ^[A-Z][A-Z0-9_]{2,63}$")
+    return s
+
+
+def check_attribute_key(value: object) -> str:
+    s = _string("attribute_key", value)
+    if not ATTRIBUTE_KEY_RE.fullmatch(s):
+        raise ValidationError("attribute_key", "must match ^[a-z][a-z0-9_]{0,63}$")
+    return s
+
+
+def _single_line(kind: str, value: object) -> str:
+    s = _string(kind, value)
+    if len(s) > TEXT_MAX:
+        raise ValidationError(kind, f"longer than {TEXT_MAX} characters")
+    if FORBIDDEN_CHARS_RE.search(s):
+        raise ValidationError(kind, "contains a control character or a line/paragraph separator")
+    return s
+
+
+def check_text(value: object) -> str:
+    """Single-line text (owner texts, notes): no C0/C1/DEL, no U+2028/2029, <= 2000 chars."""
+    return _single_line("text", value)
+
+
+def check_comment(value: object) -> str:
+    """A comment line body; rendered as '# ' + text."""
+    return _single_line("comment", value)
+
+
+def check_markdown_cell(value: object) -> str:
+    s = _single_line("markdown_cell", value)
+    if "<!--" in s or "-->" in s:
+        raise ValidationError("markdown_cell", "must not contain an HTML comment marker")
+    return s
+
+
+def escape_markdown_cell(value: object) -> str:
+    """Validated cell text with '|' escaped for a Markdown table."""
+    return check_markdown_cell(value).replace("|", "\\|")
+
+
+def check_registry_value(value: object) -> object:
+    """A server-lock registry value: JSON-renderable, strings single-line, and the dump never contains ' #'
+    (server-lock's loader strips ' #...' from every line, which would silently truncate the value)."""
+
+    def walk(v: object) -> None:
+        if v is None or isinstance(v, bool | int | float):
+            return
+        if isinstance(v, str):
+            _single_line("registry_value", v)
+        elif isinstance(v, list):
+            for item in v:
+                walk(item)
+        elif isinstance(v, dict):
+            for k, item in v.items():
+                if not isinstance(k, str) or not ATTRIBUTE_KEY_RE.fullmatch(k):
+                    raise ValidationError("registry_value", "mapping keys must match ^[a-z][a-z0-9_]{0,63}$")
+                walk(item)
+        else:
+            raise ValidationError("registry_value", "must be JSON data")
+
+    walk(value)
+    if " #" in json.dumps(value, ensure_ascii=False):
+        raise ValidationError("registry_value", "must not contain ' #'")
+    return value
+
+
+KINDS: dict[str, Callable[[object], object]] = {
+    "host_name": check_host_name,
+    "alias": check_alias,
+    "group_name": check_group_name,
+    "exception_id": check_exception_id,
+    "record_name": check_record_name,
+    "ssh_pattern": check_ssh_pattern,
+    "ssh_keyword": check_ssh_keyword,
+    "secret_name": check_secret_name,
+    "attribute_key": check_attribute_key,
+    "text": check_text,
+    "comment": check_comment,
+    "markdown_cell": check_markdown_cell,
+    "registry_value": check_registry_value,
+}
+
+
+def check(kind: str, value: object) -> object:
+    """Dispatch by kind name; 'ssh_option.<Keyword>' validates an option value. Unknown kind -> KeyError."""
+    if kind.startswith("ssh_option."):
+        return check_ssh_option(kind.split(".", 1)[1], value)
+    return KINDS[kind](value)

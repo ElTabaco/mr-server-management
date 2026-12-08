@@ -1,0 +1,2048 @@
+{
+ "format": "msm-malicious-corpus/1",
+ "payloads": [
+  "carriage_return",
+  "comment_close",
+  "include",
+  "match_all",
+  "newline_proxycommand",
+  "nul",
+  "pipe",
+  "quote_import",
+  "space_hash",
+  "u2028",
+  "yaml_python_tag"
+ ],
+ "doc": "Every kind carries every payload. expect=reject: validate.check(kind, value) raises ValidationError; expect=allow: it passes (why = the rendering rule that makes it inert).",
+ "entries": [
+  {
+   "kind": "host_name",
+   "payload": "valid_base",
+   "value": "mr-alpha",
+   "expect": "allow"
+  },
+  {
+   "kind": "host_name",
+   "payload": "newline_proxycommand",
+   "value": "mr-alpha\n    ProxyCommand /bin/sh -c id",
+   "expect": "reject"
+  },
+  {
+   "kind": "host_name",
+   "payload": "carriage_return",
+   "value": "mr-alpha\rX",
+   "expect": "reject"
+  },
+  {
+   "kind": "host_name",
+   "payload": "match_all",
+   "value": "mr-alpha\nMatch all",
+   "expect": "reject"
+  },
+  {
+   "kind": "host_name",
+   "payload": "include",
+   "value": "mr-alpha\nInclude /tmp/evil.conf",
+   "expect": "reject"
+  },
+  {
+   "kind": "host_name",
+   "payload": "quote_import",
+   "value": "mr-alpha\"); __import__('os').system('id'); (\"",
+   "expect": "reject"
+  },
+  {
+   "kind": "host_name",
+   "payload": "space_hash",
+   "value": "mr-alpha #x",
+   "expect": "reject"
+  },
+  {
+   "kind": "host_name",
+   "payload": "pipe",
+   "value": "mr-alpha|x",
+   "expect": "reject"
+  },
+  {
+   "kind": "host_name",
+   "payload": "comment_close",
+   "value": "mr-alpha-->",
+   "expect": "reject"
+  },
+  {
+   "kind": "host_name",
+   "payload": "yaml_python_tag",
+   "value": "!!python/object/apply:os.system ['id']",
+   "expect": "reject"
+  },
+  {
+   "kind": "host_name",
+   "payload": "nul",
+   "value": "mr-alpha\u0000",
+   "expect": "reject"
+  },
+  {
+   "kind": "host_name",
+   "payload": "u2028",
+   "value": "mr-alpha\u2028X",
+   "expect": "reject"
+  },
+  {
+   "kind": "host_name",
+   "payload": "extra",
+   "value": "[former-server]",
+   "expect": "reject"
+  },
+  {
+   "kind": "host_name",
+   "payload": "extra",
+   "value": "",
+   "expect": "reject"
+  },
+  {
+   "kind": "host_name",
+   "payload": "extra",
+   "value": "-lead",
+   "expect": "reject"
+  },
+  {
+   "kind": "host_name",
+   "payload": "extra",
+   "value": "Upper",
+   "expect": "reject"
+  },
+  {
+   "kind": "host_name",
+   "payload": "extra",
+   "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "expect": "reject"
+  },
+  {
+   "kind": "host_name",
+   "payload": "extra",
+   "value": "node-a\n",
+   "expect": "reject"
+  },
+  {
+   "kind": "host_name",
+   "payload": "extra",
+   "value": "node-a",
+   "expect": "allow"
+  },
+  {
+   "kind": "host_name",
+   "payload": "extra",
+   "value": "node-b",
+   "expect": "allow"
+  },
+  {
+   "kind": "host_name",
+   "payload": "extra",
+   "value": "a",
+   "expect": "allow"
+  },
+  {
+   "kind": "host_name",
+   "payload": "extra",
+   "value": "x.y_z-1",
+   "expect": "allow"
+  },
+  {
+   "kind": "host_name",
+   "payload": "extra",
+   "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "expect": "allow"
+  },
+  {
+   "kind": "alias",
+   "payload": "valid_base",
+   "value": "alpha",
+   "expect": "allow"
+  },
+  {
+   "kind": "alias",
+   "payload": "newline_proxycommand",
+   "value": "alpha\n    ProxyCommand /bin/sh -c id",
+   "expect": "reject"
+  },
+  {
+   "kind": "alias",
+   "payload": "carriage_return",
+   "value": "alpha\rX",
+   "expect": "reject"
+  },
+  {
+   "kind": "alias",
+   "payload": "match_all",
+   "value": "alpha\nMatch all",
+   "expect": "reject"
+  },
+  {
+   "kind": "alias",
+   "payload": "include",
+   "value": "alpha\nInclude /tmp/evil.conf",
+   "expect": "reject"
+  },
+  {
+   "kind": "alias",
+   "payload": "quote_import",
+   "value": "alpha\"); __import__('os').system('id'); (\"",
+   "expect": "reject"
+  },
+  {
+   "kind": "alias",
+   "payload": "space_hash",
+   "value": "alpha #x",
+   "expect": "reject"
+  },
+  {
+   "kind": "alias",
+   "payload": "pipe",
+   "value": "alpha|x",
+   "expect": "reject"
+  },
+  {
+   "kind": "alias",
+   "payload": "comment_close",
+   "value": "alpha-->",
+   "expect": "reject"
+  },
+  {
+   "kind": "alias",
+   "payload": "yaml_python_tag",
+   "value": "!!python/object/apply:os.system ['id']",
+   "expect": "reject"
+  },
+  {
+   "kind": "alias",
+   "payload": "nul",
+   "value": "alpha\u0000",
+   "expect": "reject"
+  },
+  {
+   "kind": "alias",
+   "payload": "u2028",
+   "value": "alpha\u2028X",
+   "expect": "reject"
+  },
+  {
+   "kind": "alias",
+   "payload": "extra",
+   "value": "[former-server]",
+   "expect": "reject"
+  },
+  {
+   "kind": "alias",
+   "payload": "extra",
+   "value": "a b",
+   "expect": "reject"
+  },
+  {
+   "kind": "group_name",
+   "payload": "valid_base",
+   "value": "group-a",
+   "expect": "allow"
+  },
+  {
+   "kind": "group_name",
+   "payload": "newline_proxycommand",
+   "value": "group-a\n    ProxyCommand /bin/sh -c id",
+   "expect": "reject"
+  },
+  {
+   "kind": "group_name",
+   "payload": "carriage_return",
+   "value": "group-a\rX",
+   "expect": "reject"
+  },
+  {
+   "kind": "group_name",
+   "payload": "match_all",
+   "value": "group-a\nMatch all",
+   "expect": "reject"
+  },
+  {
+   "kind": "group_name",
+   "payload": "include",
+   "value": "group-a\nInclude /tmp/evil.conf",
+   "expect": "reject"
+  },
+  {
+   "kind": "group_name",
+   "payload": "quote_import",
+   "value": "group-a\"); __import__('os').system('id'); (\"",
+   "expect": "reject"
+  },
+  {
+   "kind": "group_name",
+   "payload": "space_hash",
+   "value": "group-a #x",
+   "expect": "reject"
+  },
+  {
+   "kind": "group_name",
+   "payload": "pipe",
+   "value": "group-a|x",
+   "expect": "reject"
+  },
+  {
+   "kind": "group_name",
+   "payload": "comment_close",
+   "value": "group-a-->",
+   "expect": "reject"
+  },
+  {
+   "kind": "group_name",
+   "payload": "yaml_python_tag",
+   "value": "!!python/object/apply:os.system ['id']",
+   "expect": "reject"
+  },
+  {
+   "kind": "group_name",
+   "payload": "nul",
+   "value": "group-a\u0000",
+   "expect": "reject"
+  },
+  {
+   "kind": "group_name",
+   "payload": "u2028",
+   "value": "group-a\u2028X",
+   "expect": "reject"
+  },
+  {
+   "kind": "group_name",
+   "payload": "extra",
+   "value": "[former-server]",
+   "expect": "reject"
+  },
+  {
+   "kind": "exception_id",
+   "payload": "valid_base",
+   "value": "example-exception",
+   "expect": "allow"
+  },
+  {
+   "kind": "exception_id",
+   "payload": "newline_proxycommand",
+   "value": "example-exception\n    ProxyCommand /bin/sh -c id",
+   "expect": "reject"
+  },
+  {
+   "kind": "exception_id",
+   "payload": "carriage_return",
+   "value": "example-exception\rX",
+   "expect": "reject"
+  },
+  {
+   "kind": "exception_id",
+   "payload": "match_all",
+   "value": "example-exception\nMatch all",
+   "expect": "reject"
+  },
+  {
+   "kind": "exception_id",
+   "payload": "include",
+   "value": "example-exception\nInclude /tmp/evil.conf",
+   "expect": "reject"
+  },
+  {
+   "kind": "exception_id",
+   "payload": "quote_import",
+   "value": "example-exception\"); __import__('os').system('id'); (\"",
+   "expect": "reject"
+  },
+  {
+   "kind": "exception_id",
+   "payload": "space_hash",
+   "value": "example-exception #x",
+   "expect": "reject"
+  },
+  {
+   "kind": "exception_id",
+   "payload": "pipe",
+   "value": "example-exception|x",
+   "expect": "reject"
+  },
+  {
+   "kind": "exception_id",
+   "payload": "comment_close",
+   "value": "example-exception-->",
+   "expect": "reject"
+  },
+  {
+   "kind": "exception_id",
+   "payload": "yaml_python_tag",
+   "value": "!!python/object/apply:os.system ['id']",
+   "expect": "reject"
+  },
+  {
+   "kind": "exception_id",
+   "payload": "nul",
+   "value": "example-exception\u0000",
+   "expect": "reject"
+  },
+  {
+   "kind": "exception_id",
+   "payload": "u2028",
+   "value": "example-exception\u2028X",
+   "expect": "reject"
+  },
+  {
+   "kind": "exception_id",
+   "payload": "extra",
+   "value": "[former-server]",
+   "expect": "reject"
+  },
+  {
+   "kind": "exception_id",
+   "payload": "extra",
+   "value": "x/y",
+   "expect": "reject"
+  },
+  {
+   "kind": "record_name",
+   "payload": "valid_base",
+   "value": "mr-alpha",
+   "expect": "allow"
+  },
+  {
+   "kind": "record_name",
+   "payload": "newline_proxycommand",
+   "value": "mr-alpha\n    ProxyCommand /bin/sh -c id",
+   "expect": "reject"
+  },
+  {
+   "kind": "record_name",
+   "payload": "carriage_return",
+   "value": "mr-alpha\rX",
+   "expect": "reject"
+  },
+  {
+   "kind": "record_name",
+   "payload": "match_all",
+   "value": "mr-alpha\nMatch all",
+   "expect": "reject"
+  },
+  {
+   "kind": "record_name",
+   "payload": "include",
+   "value": "mr-alpha\nInclude /tmp/evil.conf",
+   "expect": "reject"
+  },
+  {
+   "kind": "record_name",
+   "payload": "quote_import",
+   "value": "mr-alpha\"); __import__('os').system('id'); (\"",
+   "expect": "reject"
+  },
+  {
+   "kind": "record_name",
+   "payload": "space_hash",
+   "value": "mr-alpha #x",
+   "expect": "reject"
+  },
+  {
+   "kind": "record_name",
+   "payload": "pipe",
+   "value": "mr-alpha|x",
+   "expect": "reject"
+  },
+  {
+   "kind": "record_name",
+   "payload": "comment_close",
+   "value": "mr-alpha-->",
+   "expect": "reject"
+  },
+  {
+   "kind": "record_name",
+   "payload": "yaml_python_tag",
+   "value": "!!python/object/apply:os.system ['id']",
+   "expect": "reject"
+  },
+  {
+   "kind": "record_name",
+   "payload": "nul",
+   "value": "mr-alpha\u0000",
+   "expect": "reject"
+  },
+  {
+   "kind": "record_name",
+   "payload": "u2028",
+   "value": "mr-alpha\u2028X",
+   "expect": "reject"
+  },
+  {
+   "kind": "record_name",
+   "payload": "extra",
+   "value": "[former-server]",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_pattern",
+   "payload": "valid_base",
+   "value": "mr-alpha",
+   "expect": "allow"
+  },
+  {
+   "kind": "ssh_pattern",
+   "payload": "newline_proxycommand",
+   "value": "mr-alpha\n    ProxyCommand /bin/sh -c id",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_pattern",
+   "payload": "carriage_return",
+   "value": "mr-alpha\rX",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_pattern",
+   "payload": "match_all",
+   "value": "mr-alpha\nMatch all",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_pattern",
+   "payload": "include",
+   "value": "mr-alpha\nInclude /tmp/evil.conf",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_pattern",
+   "payload": "quote_import",
+   "value": "mr-alpha\"); __import__('os').system('id'); (\"",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_pattern",
+   "payload": "space_hash",
+   "value": "mr-alpha #x",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_pattern",
+   "payload": "pipe",
+   "value": "mr-alpha|x",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_pattern",
+   "payload": "comment_close",
+   "value": "mr-alpha-->",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_pattern",
+   "payload": "yaml_python_tag",
+   "value": "!!python/object/apply:os.system ['id']",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_pattern",
+   "payload": "nul",
+   "value": "mr-alpha\u0000",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_pattern",
+   "payload": "u2028",
+   "value": "mr-alpha\u2028X",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_pattern",
+   "payload": "extra",
+   "value": "*",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_pattern",
+   "payload": "extra",
+   "value": "mr-*",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_pattern",
+   "payload": "extra",
+   "value": "!node-a",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_pattern",
+   "payload": "extra",
+   "value": "192.0.2.0/24",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_pattern",
+   "payload": "extra",
+   "value": "192.0.2.10",
+   "expect": "allow"
+  },
+  {
+   "kind": "ssh_pattern",
+   "payload": "extra",
+   "value": "node-a",
+   "expect": "allow"
+  },
+  {
+   "kind": "ssh_keyword",
+   "payload": "valid_base",
+   "value": "User",
+   "expect": "allow"
+  },
+  {
+   "kind": "ssh_keyword",
+   "payload": "newline_proxycommand",
+   "value": "User\n    ProxyCommand /bin/sh -c id",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_keyword",
+   "payload": "carriage_return",
+   "value": "User\rX",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_keyword",
+   "payload": "match_all",
+   "value": "User\nMatch all",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_keyword",
+   "payload": "include",
+   "value": "User\nInclude /tmp/evil.conf",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_keyword",
+   "payload": "quote_import",
+   "value": "User\"); __import__('os').system('id'); (\"",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_keyword",
+   "payload": "space_hash",
+   "value": "User #x",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_keyword",
+   "payload": "pipe",
+   "value": "User|x",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_keyword",
+   "payload": "comment_close",
+   "value": "User-->",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_keyword",
+   "payload": "yaml_python_tag",
+   "value": "!!python/object/apply:os.system ['id']",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_keyword",
+   "payload": "nul",
+   "value": "User\u0000",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_keyword",
+   "payload": "u2028",
+   "value": "User\u2028X",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_keyword",
+   "payload": "extra",
+   "value": "ProxyCommand",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_keyword",
+   "payload": "extra",
+   "value": "LocalCommand",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_keyword",
+   "payload": "extra",
+   "value": "Match",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_keyword",
+   "payload": "extra",
+   "value": "Include",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_keyword",
+   "payload": "extra",
+   "value": "RemoteCommand",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_keyword",
+   "payload": "extra",
+   "value": "PermitLocalCommand",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_keyword",
+   "payload": "extra",
+   "value": "hostname",
+   "expect": "allow"
+  },
+  {
+   "kind": "ssh_keyword",
+   "payload": "extra",
+   "value": "IdentitiesOnly",
+   "expect": "allow"
+  },
+  {
+   "kind": "ssh_keyword",
+   "payload": "extra",
+   "value": "ServerAliveInterval",
+   "expect": "allow"
+  },
+  {
+   "kind": "ssh_option.HostName",
+   "payload": "valid_base",
+   "value": "host-a.example",
+   "expect": "allow"
+  },
+  {
+   "kind": "ssh_option.HostName",
+   "payload": "newline_proxycommand",
+   "value": "host-a.example\n    ProxyCommand /bin/sh -c id",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.HostName",
+   "payload": "carriage_return",
+   "value": "host-a.example\rX",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.HostName",
+   "payload": "match_all",
+   "value": "host-a.example\nMatch all",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.HostName",
+   "payload": "include",
+   "value": "host-a.example\nInclude /tmp/evil.conf",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.HostName",
+   "payload": "quote_import",
+   "value": "host-a.example\"); __import__('os').system('id'); (\"",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.HostName",
+   "payload": "space_hash",
+   "value": "host-a.example #x",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.HostName",
+   "payload": "pipe",
+   "value": "host-a.example|x",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.HostName",
+   "payload": "comment_close",
+   "value": "host-a.example-->",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.HostName",
+   "payload": "yaml_python_tag",
+   "value": "!!python/object/apply:os.system ['id']",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.HostName",
+   "payload": "nul",
+   "value": "host-a.example\u0000",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.HostName",
+   "payload": "u2028",
+   "value": "host-a.example\u2028X",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.HostName",
+   "payload": "extra",
+   "value": "192.0.2.10",
+   "expect": "allow"
+  },
+  {
+   "kind": "ssh_option.HostName",
+   "payload": "extra",
+   "value": "Nas-A.Example",
+   "expect": "allow"
+  },
+  {
+   "kind": "ssh_option.User",
+   "payload": "valid_base",
+   "value": "admin",
+   "expect": "allow"
+  },
+  {
+   "kind": "ssh_option.User",
+   "payload": "newline_proxycommand",
+   "value": "admin\n    ProxyCommand /bin/sh -c id",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.User",
+   "payload": "carriage_return",
+   "value": "admin\rX",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.User",
+   "payload": "match_all",
+   "value": "admin\nMatch all",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.User",
+   "payload": "include",
+   "value": "admin\nInclude /tmp/evil.conf",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.User",
+   "payload": "quote_import",
+   "value": "admin\"); __import__('os').system('id'); (\"",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.User",
+   "payload": "space_hash",
+   "value": "admin #x",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.User",
+   "payload": "pipe",
+   "value": "admin|x",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.User",
+   "payload": "comment_close",
+   "value": "admin-->",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.User",
+   "payload": "yaml_python_tag",
+   "value": "!!python/object/apply:os.system ['id']",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.User",
+   "payload": "nul",
+   "value": "admin\u0000",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.User",
+   "payload": "u2028",
+   "value": "admin\u2028X",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.User",
+   "payload": "extra",
+   "value": "Root",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.User",
+   "payload": "extra",
+   "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.IdentityFile",
+   "payload": "valid_base",
+   "value": "/opt/example/ssh/key-a",
+   "expect": "allow"
+  },
+  {
+   "kind": "ssh_option.IdentityFile",
+   "payload": "newline_proxycommand",
+   "value": "/opt/example/ssh/key-a\n    ProxyCommand /bin/sh -c id",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.IdentityFile",
+   "payload": "carriage_return",
+   "value": "/opt/example/ssh/key-a\rX",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.IdentityFile",
+   "payload": "match_all",
+   "value": "/opt/example/ssh/key-a\nMatch all",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.IdentityFile",
+   "payload": "include",
+   "value": "/opt/example/ssh/key-a\nInclude /tmp/evil.conf",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.IdentityFile",
+   "payload": "quote_import",
+   "value": "/opt/example/ssh/key-a\"); __import__('os').system('id'); (\"",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.IdentityFile",
+   "payload": "space_hash",
+   "value": "/opt/example/ssh/key-a #x",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.IdentityFile",
+   "payload": "pipe",
+   "value": "/opt/example/ssh/key-a|x",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.IdentityFile",
+   "payload": "comment_close",
+   "value": "/opt/example/ssh/key-a-->",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.IdentityFile",
+   "payload": "yaml_python_tag",
+   "value": "!!python/object/apply:os.system ['id']",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.IdentityFile",
+   "payload": "nul",
+   "value": "/opt/example/ssh/key-a\u0000",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.IdentityFile",
+   "payload": "u2028",
+   "value": "/opt/example/ssh/key-a\u2028X",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.IdentityFile",
+   "payload": "extra",
+   "value": "~/.ssh/id_rsa",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.IdentityFile",
+   "payload": "extra",
+   "value": "relative/key",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.IdentityFile",
+   "payload": "extra",
+   "value": "/a b",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.UserKnownHostsFile",
+   "payload": "valid_base",
+   "value": "/opt/example/ssh/known_hosts",
+   "expect": "allow"
+  },
+  {
+   "kind": "ssh_option.UserKnownHostsFile",
+   "payload": "newline_proxycommand",
+   "value": "/opt/example/ssh/known_hosts\n    ProxyCommand /bin/sh -c id",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.UserKnownHostsFile",
+   "payload": "carriage_return",
+   "value": "/opt/example/ssh/known_hosts\rX",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.UserKnownHostsFile",
+   "payload": "match_all",
+   "value": "/opt/example/ssh/known_hosts\nMatch all",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.UserKnownHostsFile",
+   "payload": "include",
+   "value": "/opt/example/ssh/known_hosts\nInclude /tmp/evil.conf",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.UserKnownHostsFile",
+   "payload": "quote_import",
+   "value": "/opt/example/ssh/known_hosts\"); __import__('os').system('id'); (\"",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.UserKnownHostsFile",
+   "payload": "space_hash",
+   "value": "/opt/example/ssh/known_hosts #x",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.UserKnownHostsFile",
+   "payload": "pipe",
+   "value": "/opt/example/ssh/known_hosts|x",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.UserKnownHostsFile",
+   "payload": "comment_close",
+   "value": "/opt/example/ssh/known_hosts-->",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.UserKnownHostsFile",
+   "payload": "yaml_python_tag",
+   "value": "!!python/object/apply:os.system ['id']",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.UserKnownHostsFile",
+   "payload": "nul",
+   "value": "/opt/example/ssh/known_hosts\u0000",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.UserKnownHostsFile",
+   "payload": "u2028",
+   "value": "/opt/example/ssh/known_hosts\u2028X",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.PreferredAuthentications",
+   "payload": "valid_base",
+   "value": "publickey,password",
+   "expect": "allow"
+  },
+  {
+   "kind": "ssh_option.PreferredAuthentications",
+   "payload": "newline_proxycommand",
+   "value": "publickey,password\n    ProxyCommand /bin/sh -c id",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.PreferredAuthentications",
+   "payload": "carriage_return",
+   "value": "publickey,password\rX",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.PreferredAuthentications",
+   "payload": "match_all",
+   "value": "publickey,password\nMatch all",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.PreferredAuthentications",
+   "payload": "include",
+   "value": "publickey,password\nInclude /tmp/evil.conf",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.PreferredAuthentications",
+   "payload": "quote_import",
+   "value": "publickey,password\"); __import__('os').system('id'); (\"",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.PreferredAuthentications",
+   "payload": "space_hash",
+   "value": "publickey,password #x",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.PreferredAuthentications",
+   "payload": "pipe",
+   "value": "publickey,password|x",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.PreferredAuthentications",
+   "payload": "comment_close",
+   "value": "publickey,password-->",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.PreferredAuthentications",
+   "payload": "yaml_python_tag",
+   "value": "!!python/object/apply:os.system ['id']",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.PreferredAuthentications",
+   "payload": "nul",
+   "value": "publickey,password\u0000",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.PreferredAuthentications",
+   "payload": "u2028",
+   "value": "publickey,password\u2028X",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.PreferredAuthentications",
+   "payload": "extra",
+   "value": "gssapi-with-mic",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.PreferredAuthentications",
+   "payload": "extra",
+   "value": "",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.PreferredAuthentications",
+   "payload": "extra",
+   "value": "publickey,publickey",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.PreferredAuthentications",
+   "payload": "extra",
+   "value": "keyboard-interactive",
+   "expect": "allow"
+  },
+  {
+   "kind": "ssh_option.StrictHostKeyChecking",
+   "payload": "valid_base",
+   "value": "accept-new",
+   "expect": "allow"
+  },
+  {
+   "kind": "ssh_option.StrictHostKeyChecking",
+   "payload": "newline_proxycommand",
+   "value": "accept-new\n    ProxyCommand /bin/sh -c id",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.StrictHostKeyChecking",
+   "payload": "carriage_return",
+   "value": "accept-new\rX",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.StrictHostKeyChecking",
+   "payload": "match_all",
+   "value": "accept-new\nMatch all",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.StrictHostKeyChecking",
+   "payload": "include",
+   "value": "accept-new\nInclude /tmp/evil.conf",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.StrictHostKeyChecking",
+   "payload": "quote_import",
+   "value": "accept-new\"); __import__('os').system('id'); (\"",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.StrictHostKeyChecking",
+   "payload": "space_hash",
+   "value": "accept-new #x",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.StrictHostKeyChecking",
+   "payload": "pipe",
+   "value": "accept-new|x",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.StrictHostKeyChecking",
+   "payload": "comment_close",
+   "value": "accept-new-->",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.StrictHostKeyChecking",
+   "payload": "yaml_python_tag",
+   "value": "!!python/object/apply:os.system ['id']",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.StrictHostKeyChecking",
+   "payload": "nul",
+   "value": "accept-new\u0000",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.StrictHostKeyChecking",
+   "payload": "u2028",
+   "value": "accept-new\u2028X",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.StrictHostKeyChecking",
+   "payload": "extra",
+   "value": "off",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.BatchMode",
+   "payload": "valid_base",
+   "value": "yes",
+   "expect": "allow"
+  },
+  {
+   "kind": "ssh_option.BatchMode",
+   "payload": "newline_proxycommand",
+   "value": "yes\n    ProxyCommand /bin/sh -c id",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.BatchMode",
+   "payload": "carriage_return",
+   "value": "yes\rX",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.BatchMode",
+   "payload": "match_all",
+   "value": "yes\nMatch all",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.BatchMode",
+   "payload": "include",
+   "value": "yes\nInclude /tmp/evil.conf",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.BatchMode",
+   "payload": "quote_import",
+   "value": "yes\"); __import__('os').system('id'); (\"",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.BatchMode",
+   "payload": "space_hash",
+   "value": "yes #x",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.BatchMode",
+   "payload": "pipe",
+   "value": "yes|x",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.BatchMode",
+   "payload": "comment_close",
+   "value": "yes-->",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.BatchMode",
+   "payload": "yaml_python_tag",
+   "value": "!!python/object/apply:os.system ['id']",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.BatchMode",
+   "payload": "nul",
+   "value": "yes\u0000",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.BatchMode",
+   "payload": "u2028",
+   "value": "yes\u2028X",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.BatchMode",
+   "payload": "extra",
+   "value": "true",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.ConnectTimeout",
+   "payload": "valid_base",
+   "value": "10",
+   "expect": "allow"
+  },
+  {
+   "kind": "ssh_option.ConnectTimeout",
+   "payload": "newline_proxycommand",
+   "value": "10\n    ProxyCommand /bin/sh -c id",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.ConnectTimeout",
+   "payload": "carriage_return",
+   "value": "10\rX",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.ConnectTimeout",
+   "payload": "match_all",
+   "value": "10\nMatch all",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.ConnectTimeout",
+   "payload": "include",
+   "value": "10\nInclude /tmp/evil.conf",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.ConnectTimeout",
+   "payload": "quote_import",
+   "value": "10\"); __import__('os').system('id'); (\"",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.ConnectTimeout",
+   "payload": "space_hash",
+   "value": "10 #x",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.ConnectTimeout",
+   "payload": "pipe",
+   "value": "10|x",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.ConnectTimeout",
+   "payload": "comment_close",
+   "value": "10-->",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.ConnectTimeout",
+   "payload": "yaml_python_tag",
+   "value": "!!python/object/apply:os.system ['id']",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.ConnectTimeout",
+   "payload": "nul",
+   "value": "10\u0000",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.ConnectTimeout",
+   "payload": "u2028",
+   "value": "10\u2028X",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.ConnectTimeout",
+   "payload": "extra",
+   "value": "123456",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.ConnectTimeout",
+   "payload": "extra",
+   "value": "-1",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.ConnectTimeout",
+   "payload": "extra",
+   "value": "0",
+   "expect": "allow"
+  },
+  {
+   "kind": "ssh_option.ConnectTimeout",
+   "payload": "extra",
+   "value": "99999",
+   "expect": "allow"
+  },
+  {
+   "kind": "ssh_option.HostKeyAlias",
+   "payload": "valid_base",
+   "value": "mr-alpha",
+   "expect": "allow"
+  },
+  {
+   "kind": "ssh_option.HostKeyAlias",
+   "payload": "newline_proxycommand",
+   "value": "mr-alpha\n    ProxyCommand /bin/sh -c id",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.HostKeyAlias",
+   "payload": "carriage_return",
+   "value": "mr-alpha\rX",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.HostKeyAlias",
+   "payload": "match_all",
+   "value": "mr-alpha\nMatch all",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.HostKeyAlias",
+   "payload": "include",
+   "value": "mr-alpha\nInclude /tmp/evil.conf",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.HostKeyAlias",
+   "payload": "quote_import",
+   "value": "mr-alpha\"); __import__('os').system('id'); (\"",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.HostKeyAlias",
+   "payload": "space_hash",
+   "value": "mr-alpha #x",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.HostKeyAlias",
+   "payload": "pipe",
+   "value": "mr-alpha|x",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.HostKeyAlias",
+   "payload": "comment_close",
+   "value": "mr-alpha-->",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.HostKeyAlias",
+   "payload": "yaml_python_tag",
+   "value": "!!python/object/apply:os.system ['id']",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.HostKeyAlias",
+   "payload": "nul",
+   "value": "mr-alpha\u0000",
+   "expect": "reject"
+  },
+  {
+   "kind": "ssh_option.HostKeyAlias",
+   "payload": "u2028",
+   "value": "mr-alpha\u2028X",
+   "expect": "reject"
+  },
+  {
+   "kind": "secret_name",
+   "payload": "valid_base",
+   "value": "MR_ALPHA_SSH_PASSWORD",
+   "expect": "allow"
+  },
+  {
+   "kind": "secret_name",
+   "payload": "newline_proxycommand",
+   "value": "MR_ALPHA_SSH_PASSWORD\n    ProxyCommand /bin/sh -c id",
+   "expect": "reject"
+  },
+  {
+   "kind": "secret_name",
+   "payload": "carriage_return",
+   "value": "MR_ALPHA_SSH_PASSWORD\rX",
+   "expect": "reject"
+  },
+  {
+   "kind": "secret_name",
+   "payload": "match_all",
+   "value": "MR_ALPHA_SSH_PASSWORD\nMatch all",
+   "expect": "reject"
+  },
+  {
+   "kind": "secret_name",
+   "payload": "include",
+   "value": "MR_ALPHA_SSH_PASSWORD\nInclude /tmp/evil.conf",
+   "expect": "reject"
+  },
+  {
+   "kind": "secret_name",
+   "payload": "quote_import",
+   "value": "MR_ALPHA_SSH_PASSWORD\"); __import__('os').system('id'); (\"",
+   "expect": "reject"
+  },
+  {
+   "kind": "secret_name",
+   "payload": "space_hash",
+   "value": "MR_ALPHA_SSH_PASSWORD #x",
+   "expect": "reject"
+  },
+  {
+   "kind": "secret_name",
+   "payload": "pipe",
+   "value": "MR_ALPHA_SSH_PASSWORD|x",
+   "expect": "reject"
+  },
+  {
+   "kind": "secret_name",
+   "payload": "comment_close",
+   "value": "MR_ALPHA_SSH_PASSWORD-->",
+   "expect": "reject"
+  },
+  {
+   "kind": "secret_name",
+   "payload": "yaml_python_tag",
+   "value": "!!python/object/apply:os.system ['id']",
+   "expect": "reject"
+  },
+  {
+   "kind": "secret_name",
+   "payload": "nul",
+   "value": "MR_ALPHA_SSH_PASSWORD\u0000",
+   "expect": "reject"
+  },
+  {
+   "kind": "secret_name",
+   "payload": "u2028",
+   "value": "MR_ALPHA_SSH_PASSWORD\u2028X",
+   "expect": "reject"
+  },
+  {
+   "kind": "secret_name",
+   "payload": "extra",
+   "value": "mr_alpha",
+   "expect": "reject"
+  },
+  {
+   "kind": "secret_name",
+   "payload": "extra",
+   "value": "AB",
+   "expect": "reject"
+  },
+  {
+   "kind": "secret_name",
+   "payload": "extra",
+   "value": "A-B-C",
+   "expect": "reject"
+  },
+  {
+   "kind": "secret_name",
+   "payload": "extra",
+   "value": "EXAMPLE_SUDO_PASSWORD",
+   "expect": "allow"
+  },
+  {
+   "kind": "attribute_key",
+   "payload": "valid_base",
+   "value": "cpu_model",
+   "expect": "allow"
+  },
+  {
+   "kind": "attribute_key",
+   "payload": "newline_proxycommand",
+   "value": "cpu_model\n    ProxyCommand /bin/sh -c id",
+   "expect": "reject"
+  },
+  {
+   "kind": "attribute_key",
+   "payload": "carriage_return",
+   "value": "cpu_model\rX",
+   "expect": "reject"
+  },
+  {
+   "kind": "attribute_key",
+   "payload": "match_all",
+   "value": "cpu_model\nMatch all",
+   "expect": "reject"
+  },
+  {
+   "kind": "attribute_key",
+   "payload": "include",
+   "value": "cpu_model\nInclude /tmp/evil.conf",
+   "expect": "reject"
+  },
+  {
+   "kind": "attribute_key",
+   "payload": "quote_import",
+   "value": "cpu_model\"); __import__('os').system('id'); (\"",
+   "expect": "reject"
+  },
+  {
+   "kind": "attribute_key",
+   "payload": "space_hash",
+   "value": "cpu_model #x",
+   "expect": "reject"
+  },
+  {
+   "kind": "attribute_key",
+   "payload": "pipe",
+   "value": "cpu_model|x",
+   "expect": "reject"
+  },
+  {
+   "kind": "attribute_key",
+   "payload": "comment_close",
+   "value": "cpu_model-->",
+   "expect": "reject"
+  },
+  {
+   "kind": "attribute_key",
+   "payload": "yaml_python_tag",
+   "value": "!!python/object/apply:os.system ['id']",
+   "expect": "reject"
+  },
+  {
+   "kind": "attribute_key",
+   "payload": "nul",
+   "value": "cpu_model\u0000",
+   "expect": "reject"
+  },
+  {
+   "kind": "attribute_key",
+   "payload": "u2028",
+   "value": "cpu_model\u2028X",
+   "expect": "reject"
+  },
+  {
+   "kind": "attribute_key",
+   "payload": "extra",
+   "value": "$yaml",
+   "expect": "reject"
+  },
+  {
+   "kind": "attribute_key",
+   "payload": "extra",
+   "value": "Cpu",
+   "expect": "reject"
+  },
+  {
+   "kind": "attribute_key",
+   "payload": "extra",
+   "value": "1cpu",
+   "expect": "reject"
+  },
+  {
+   "kind": "text",
+   "payload": "valid_base",
+   "value": "Owner approved maintenance",
+   "expect": "allow"
+  },
+  {
+   "kind": "text",
+   "payload": "newline_proxycommand",
+   "value": "Owner approved maintenance\n    ProxyCommand /bin/sh -c id",
+   "expect": "reject"
+  },
+  {
+   "kind": "text",
+   "payload": "carriage_return",
+   "value": "Owner approved maintenance\rX",
+   "expect": "reject"
+  },
+  {
+   "kind": "text",
+   "payload": "match_all",
+   "value": "Owner approved maintenance\nMatch all",
+   "expect": "reject"
+  },
+  {
+   "kind": "text",
+   "payload": "include",
+   "value": "Owner approved maintenance\nInclude /tmp/evil.conf",
+   "expect": "reject"
+  },
+  {
+   "kind": "text",
+   "payload": "quote_import",
+   "value": "Owner approved maintenance\"); __import__('os').system('id'); (\"",
+   "expect": "allow",
+   "why": "rendered as '# '+text (ssh), repr() (ssh-sudo), json (registry); quotes are inert"
+  },
+  {
+   "kind": "text",
+   "payload": "space_hash",
+   "value": "Owner approved maintenance #x",
+   "expect": "allow",
+   "why": "comments/owner texts may contain ' #'; only registry values reject it"
+  },
+  {
+   "kind": "text",
+   "payload": "pipe",
+   "value": "Owner approved maintenance|x",
+   "expect": "allow",
+   "why": "plain text; only markdown cells escape it"
+  },
+  {
+   "kind": "text",
+   "payload": "comment_close",
+   "value": "Owner approved maintenance-->",
+   "expect": "allow",
+   "why": "only markdown cells sit inside the generated HTML-comment markers"
+  },
+  {
+   "kind": "text",
+   "payload": "yaml_python_tag",
+   "value": "!!python/object/apply:os.system ['id']",
+   "expect": "allow",
+   "why": "servers.yaml is written with yaml.safe_dump, which quotes the string"
+  },
+  {
+   "kind": "text",
+   "payload": "nul",
+   "value": "Owner approved maintenance\u0000",
+   "expect": "reject"
+  },
+  {
+   "kind": "text",
+   "payload": "u2028",
+   "value": "Owner approved maintenance\u2028X",
+   "expect": "reject"
+  },
+  {
+   "kind": "text",
+   "payload": "extra",
+   "value": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "expect": "reject"
+  },
+  {
+   "kind": "text",
+   "payload": "extra",
+   "value": "tab\there",
+   "expect": "reject"
+  },
+  {
+   "kind": "text",
+   "payload": "extra",
+   "value": "del\u007f",
+   "expect": "reject"
+  },
+  {
+   "kind": "text",
+   "payload": "extra",
+   "value": "c1\u0085",
+   "expect": "reject"
+  },
+  {
+   "kind": "text",
+   "payload": "extra",
+   "value": "para\u2029x",
+   "expect": "reject"
+  },
+  {
+   "kind": "text",
+   "payload": "extra",
+   "value": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "expect": "allow"
+  },
+  {
+   "kind": "text",
+   "payload": "extra",
+   "value": "\u00dcn\u00efc\u00f8d\u00e9 \u2713",
+   "expect": "allow"
+  },
+  {
+   "kind": "comment",
+   "payload": "valid_base",
+   "value": "GPU node, do not reboot",
+   "expect": "allow"
+  },
+  {
+   "kind": "comment",
+   "payload": "newline_proxycommand",
+   "value": "GPU node, do not reboot\n    ProxyCommand /bin/sh -c id",
+   "expect": "reject"
+  },
+  {
+   "kind": "comment",
+   "payload": "carriage_return",
+   "value": "GPU node, do not reboot\rX",
+   "expect": "reject"
+  },
+  {
+   "kind": "comment",
+   "payload": "match_all",
+   "value": "GPU node, do not reboot\nMatch all",
+   "expect": "reject"
+  },
+  {
+   "kind": "comment",
+   "payload": "include",
+   "value": "GPU node, do not reboot\nInclude /tmp/evil.conf",
+   "expect": "reject"
+  },
+  {
+   "kind": "comment",
+   "payload": "quote_import",
+   "value": "GPU node, do not reboot\"); __import__('os').system('id'); (\"",
+   "expect": "allow",
+   "why": "rendered as '# '+text (ssh), repr() (ssh-sudo), json (registry); quotes are inert"
+  },
+  {
+   "kind": "comment",
+   "payload": "space_hash",
+   "value": "GPU node, do not reboot #x",
+   "expect": "allow",
+   "why": "comments/owner texts may contain ' #'; only registry values reject it"
+  },
+  {
+   "kind": "comment",
+   "payload": "pipe",
+   "value": "GPU node, do not reboot|x",
+   "expect": "allow",
+   "why": "plain text; only markdown cells escape it"
+  },
+  {
+   "kind": "comment",
+   "payload": "comment_close",
+   "value": "GPU node, do not reboot-->",
+   "expect": "allow",
+   "why": "only markdown cells sit inside the generated HTML-comment markers"
+  },
+  {
+   "kind": "comment",
+   "payload": "yaml_python_tag",
+   "value": "!!python/object/apply:os.system ['id']",
+   "expect": "allow",
+   "why": "servers.yaml is written with yaml.safe_dump, which quotes the string"
+  },
+  {
+   "kind": "comment",
+   "payload": "nul",
+   "value": "GPU node, do not reboot\u0000",
+   "expect": "reject"
+  },
+  {
+   "kind": "comment",
+   "payload": "u2028",
+   "value": "GPU node, do not reboot\u2028X",
+   "expect": "reject"
+  },
+  {
+   "kind": "markdown_cell",
+   "payload": "valid_base",
+   "value": "ssh key",
+   "expect": "allow"
+  },
+  {
+   "kind": "markdown_cell",
+   "payload": "newline_proxycommand",
+   "value": "ssh key\n    ProxyCommand /bin/sh -c id",
+   "expect": "reject"
+  },
+  {
+   "kind": "markdown_cell",
+   "payload": "carriage_return",
+   "value": "ssh key\rX",
+   "expect": "reject"
+  },
+  {
+   "kind": "markdown_cell",
+   "payload": "match_all",
+   "value": "ssh key\nMatch all",
+   "expect": "reject"
+  },
+  {
+   "kind": "markdown_cell",
+   "payload": "include",
+   "value": "ssh key\nInclude /tmp/evil.conf",
+   "expect": "reject"
+  },
+  {
+   "kind": "markdown_cell",
+   "payload": "quote_import",
+   "value": "ssh key\"); __import__('os').system('id'); (\"",
+   "expect": "allow",
+   "why": "rendered as '# '+text (ssh), repr() (ssh-sudo), json (registry); quotes are inert"
+  },
+  {
+   "kind": "markdown_cell",
+   "payload": "space_hash",
+   "value": "ssh key #x",
+   "expect": "allow",
+   "why": "comments/owner texts may contain ' #'; only registry values reject it"
+  },
+  {
+   "kind": "markdown_cell",
+   "payload": "pipe",
+   "value": "ssh key|x",
+   "expect": "allow",
+   "why": "markdown cells are escaped (\\|) at render time"
+  },
+  {
+   "kind": "markdown_cell",
+   "payload": "comment_close",
+   "value": "ssh key-->",
+   "expect": "reject"
+  },
+  {
+   "kind": "markdown_cell",
+   "payload": "yaml_python_tag",
+   "value": "!!python/object/apply:os.system ['id']",
+   "expect": "allow",
+   "why": "servers.yaml is written with yaml.safe_dump, which quotes the string"
+  },
+  {
+   "kind": "markdown_cell",
+   "payload": "nul",
+   "value": "ssh key\u0000",
+   "expect": "reject"
+  },
+  {
+   "kind": "markdown_cell",
+   "payload": "u2028",
+   "value": "ssh key\u2028X",
+   "expect": "reject"
+  },
+  {
+   "kind": "markdown_cell",
+   "payload": "extra",
+   "value": "<!-- x",
+   "expect": "reject"
+  },
+  {
+   "kind": "registry_value",
+   "payload": "valid_base",
+   "value": "review session",
+   "expect": "allow"
+  },
+  {
+   "kind": "registry_value",
+   "payload": "newline_proxycommand",
+   "value": "review session\n    ProxyCommand /bin/sh -c id",
+   "expect": "reject"
+  },
+  {
+   "kind": "registry_value",
+   "payload": "carriage_return",
+   "value": "review session\rX",
+   "expect": "reject"
+  },
+  {
+   "kind": "registry_value",
+   "payload": "match_all",
+   "value": "review session\nMatch all",
+   "expect": "reject"
+  },
+  {
+   "kind": "registry_value",
+   "payload": "include",
+   "value": "review session\nInclude /tmp/evil.conf",
+   "expect": "reject"
+  },
+  {
+   "kind": "registry_value",
+   "payload": "quote_import",
+   "value": "review session\"); __import__('os').system('id'); (\"",
+   "expect": "allow",
+   "why": "rendered as '# '+text (ssh), repr() (ssh-sudo), json (registry); quotes are inert"
+  },
+  {
+   "kind": "registry_value",
+   "payload": "space_hash",
+   "value": "review session #x",
+   "expect": "reject"
+  },
+  {
+   "kind": "registry_value",
+   "payload": "pipe",
+   "value": "review session|x",
+   "expect": "allow",
+   "why": "plain text; only markdown cells escape it"
+  },
+  {
+   "kind": "registry_value",
+   "payload": "comment_close",
+   "value": "review session-->",
+   "expect": "allow",
+   "why": "only markdown cells sit inside the generated HTML-comment markers"
+  },
+  {
+   "kind": "registry_value",
+   "payload": "yaml_python_tag",
+   "value": "!!python/object/apply:os.system ['id']",
+   "expect": "allow",
+   "why": "servers.yaml is written with yaml.safe_dump, which quotes the string"
+  },
+  {
+   "kind": "registry_value",
+   "payload": "nul",
+   "value": "review session\u0000",
+   "expect": "reject"
+  },
+  {
+   "kind": "registry_value",
+   "payload": "u2028",
+   "value": "review session\u2028X",
+   "expect": "reject"
+  },
+  {
+   "kind": "registry_value",
+   "payload": "extra",
+   "value": "2026-12-08T10:00:00Z",
+   "expect": "allow"
+  },
+  {
+   "kind": "registry_value",
+   "payload": "structured",
+   "value": [
+    "alpha",
+    "beta"
+   ],
+   "expect": "allow"
+  },
+  {
+   "kind": "registry_value",
+   "payload": "structured",
+   "value": {
+    "model": "m-1",
+    "n": 3,
+    "ok": true,
+    "none": null
+   },
+   "expect": "allow"
+  },
+  {
+   "kind": "registry_value",
+   "payload": "structured",
+   "value": [
+    "ok",
+    "bad #x"
+   ],
+   "expect": "reject"
+  },
+  {
+   "kind": "registry_value",
+   "payload": "structured",
+   "value": {
+    "k": "line\nbreak"
+   },
+   "expect": "reject"
+  }
+ ]
+}

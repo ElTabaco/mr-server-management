@@ -1,0 +1,137 @@
+"""T03: per-kind validation rules (plan 1.5) against tests/data/malicious_corpus.json."""
+
+import ast
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+from msm_inventory import validate
+
+REPO = Path(__file__).resolve().parent.parent
+CORPUS = json.loads((REPO / "tests" / "data" / "malicious_corpus.json").read_text(encoding="utf-8"))
+ENTRIES = CORPUS["entries"]
+
+
+def _id(e):
+    return f"{e['kind']}-{e['payload']}-{e['expect']}-{ENTRIES.index(e)}"
+
+
+@pytest.mark.parametrize("entry", [e for e in ENTRIES if e["expect"] == "reject"], ids=_id)
+def test_malicious_entry_is_rejected(entry):
+    with pytest.raises(validate.ValidationError):
+        validate.check(entry["kind"], entry["value"])
+
+
+@pytest.mark.parametrize("entry", [e for e in ENTRIES if e["expect"] == "allow"], ids=_id)
+def test_allow_entry_passes(entry):
+    assert validate.check(entry["kind"], entry["value"]) == entry["value"]
+
+
+def test_corpus_covers_every_payload_for_every_kind():
+    kinds = {e["kind"] for e in ENTRIES}
+    assert kinds == set(validate.KINDS) | {f"ssh_option.{k}" for k in _corpus_option_keywords()}
+    for kind in kinds:
+        got = {e["payload"] for e in ENTRIES if e["kind"] == kind}
+        assert set(CORPUS["payloads"]) <= got, kind
+    # an allowed payload must say why it is inert
+    assert all(e.get("why") for e in ENTRIES if e["expect"] == "allow" and e["payload"] in CORPUS["payloads"])
+
+
+def _corpus_option_keywords():
+    return {e["kind"].split(".", 1)[1] for e in ENTRIES if e["kind"].startswith("ssh_option.")}
+
+
+def test_every_corpus_option_keyword_is_allowlisted():
+    assert _corpus_option_keywords() <= set(validate.SSH_OPTION_KEYWORDS)
+
+
+@pytest.mark.parametrize(
+    "fn",
+    [validate.check_host_name, validate.check_alias, validate.check_exception_id, validate.check_record_name],
+)
+def test_former_server_placeholder_is_rejected_as_a_name(fn):
+    # c2-e7: the free-text replacement token can never become a host/alias/exception id/record name
+    with pytest.raises(validate.ValidationError):
+        fn("[former-server]")
+
+
+@pytest.mark.parametrize("kw", ["ProxyCommand", "LocalCommand", "Match", "Include", "RemoteCommand"])
+def test_dangerous_ssh_keywords_are_never_allowlisted(kw):
+    assert kw.lower() not in {k.lower() for k in validate.SSH_OPTION_KEYWORDS}
+    with pytest.raises(validate.ValidationError):
+        validate.check_ssh_option(kw, "/bin/true")
+
+
+def test_ssh_keyword_match_is_case_insensitive_and_value_is_returned_unchanged():
+    assert validate.check_ssh_option("hostname", "192.0.2.10") == "192.0.2.10"
+    assert validate.check_ssh_option("IDENTITYFILE", "/k/id") == "/k/id"
+
+
+def test_star_pattern_only_in_defaults():
+    with pytest.raises(validate.ValidationError):
+        validate.check_ssh_pattern("*")
+    assert validate.check_ssh_pattern("*", defaults=True) == "*"
+
+
+def test_unknown_kind_is_an_error_not_a_pass():
+    with pytest.raises(KeyError):
+        validate.check("no_such_kind", "x")
+    with pytest.raises(validate.ValidationError):
+        validate.check("ssh_option.ProxyCommand", "x")
+
+
+def test_non_string_values_are_rejected_for_string_kinds():
+    for kind in ("host_name", "text", "markdown_cell", "secret_name"):
+        with pytest.raises(validate.ValidationError):
+            validate.check(kind, 5)
+
+
+def test_error_message_does_not_echo_the_value():
+    value = "secret-looking\nProxyCommand evil"
+    with pytest.raises(validate.ValidationError) as exc:
+        validate.check_text(value)
+    assert "ProxyCommand" not in str(exc.value)
+    assert exc.value.kind == "text"
+
+
+def test_markdown_cell_escape():
+    assert validate.escape_markdown_cell("a|b|c") == r"a\|b\|c"
+    with pytest.raises(validate.ValidationError):
+        validate.escape_markdown_cell("x -->")
+
+
+def test_registry_value_dump_rule():
+    assert validate.check_registry_value(["a", "#b"]) == ["a", "#b"]
+    with pytest.raises(validate.ValidationError):
+        validate.check_registry_value({"k": ["x #y"]})
+    with pytest.raises(validate.ValidationError):
+        validate.check_registry_value({"Bad Key": "x"})
+
+
+def _stdlib_only(path: Path) -> set[str]:
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    mods = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            mods |= {a.name.split(".")[0] for a in node.names}
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            mods.add(node.module.split(".")[0])
+    return {m for m in mods if m not in sys.stdlib_module_names and m != "msm_inventory"}
+
+
+@pytest.mark.parametrize("name", ["validate.py", "secret_guard.py"])
+def test_cli_modules_are_stdlib_only(name):
+    assert _stdlib_only(REPO / "src" / "msm_inventory" / name) == set()
+
+
+def test_msm_api_re_exports_both_modules():
+    from msm_api import secret_guard as api_sg
+    from msm_api import validate as api_v
+    from msm_inventory import secret_guard
+
+    for name in validate.__all__:
+        assert getattr(api_v, name) is getattr(validate, name)
+    for name in secret_guard.__all__:
+        assert getattr(api_sg, name) is getattr(secret_guard, name)
