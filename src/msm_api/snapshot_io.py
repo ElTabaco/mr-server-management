@@ -10,14 +10,26 @@ Export rules (the inverse of the import, T12):
   lock_seq has source `import`), else the journal position of that row.
 - `lock_audit[].line` is rebuilt in `key_order` from the columns (parsers.lock_audit.COLUMN_KEYS) and details.
 The result is normalized (snapshot.normalize).
+
+import_initial(conn, doc, replace=) writes a validated snapshot into an EMPTY inventory (or, with replace,
+after msm_import_reset(), refused once migration.switched = true), in the caller's transaction, with the
+msm_app grants. Lock states are taken verbatim through msm_import_lock(): LOCKED -> lock_seq 0; UNLOCKED ->
+linked to the host's last journal line when that line is its `unlock`, else a new journal line
+{action: "import", host, by: "msm-import", state, task} with source `import` is appended (the only case in
+which an export differs from the imported snapshot). The entity-type catalogue is only extended.
+diff(old, new) -> [{path, change: added|removed|changed}]; named top-level lists are keyed by identity.
 """
 
 from __future__ import annotations
 
-from msm_inventory import snapshot
-from msm_inventory.parsers.lock_audit import COLUMN_KEYS
+import datetime as dt
 
-__all__ = ["export"]
+from psycopg.types.json import Jsonb
+
+from msm_inventory import snapshot
+from msm_inventory.parsers.lock_audit import COLUMN_KEYS, natural_key
+
+__all__ = ["ImportRefused", "diff", "export", "import_initial"]
 
 HW_COLS = ("vendor", "model", "cpu", "cpu_cores", "memory_mb", "gpu", "arch")
 OS_COLS = ("os_name", "os_version", "kernel", "arch")
@@ -271,3 +283,382 @@ def export(conn) -> dict:
         "lock_audit": audit,
     }
     return snapshot.normalize(doc)
+
+
+# ------------------------------------------------------------------------------------------- import (T12)
+
+SERVICE_COLS = ("namespace", "argo_app", "endpoint_url", "lb_ip", "port", "protocol", "repo_url", "status")
+NIC_COLS = ("ifname", "ip", "mac", "kind", "dhcp", "reservation", "is_primary", "ord")
+EMPTY_BEFORE_INITIAL = ("host", "host_lock", "lock_audit")
+
+
+class ImportRefused(Exception):
+    """The import is refused; `status` is the HTTP status, `body` the JSON answer (never a value)."""
+
+    def __init__(self, status: int, error: str, **extra) -> None:
+        super().__init__(error)
+        self.status = status
+        self.body = {"error": error, **extra}
+
+
+def _insert(conn, table: str, cols: dict, returning: str | None = None):
+    """INSERT one row; dict values are jsonb, lists text[] (layout of llm_server: jsonb)."""
+    values = [
+        Jsonb(v) if isinstance(v, dict) or (isinstance(v, list) and k == "layout") else v
+        for k, v in cols.items()
+    ]
+    names = ", ".join(cols)
+    marks = ", ".join(["%s"] * len(cols))
+    sql = f"INSERT INTO {table} ({names}) VALUES ({marks})"  # noqa: S608 - fixed table/column names
+    if returning:
+        return conn.execute(sql + f" RETURNING {returning}", values).fetchone()[0]
+    conn.execute(sql, values)
+    return None
+
+
+def _host_rows(conn, h: dict, hid: int) -> None:
+    for i, alias in enumerate(h["aliases"]):
+        _insert(conn, "host_alias", {"host_id": hid, "alias": alias, "ord": i})
+    for nic in h["interfaces"]:
+        cols = {k: nic[k] for k in NIC_COLS if k in nic}
+        _insert(
+            conn,
+            "network_interface",
+            {"host_id": hid, **cols, "attributes": nic["attributes"], "sources": nic["sources"]},
+        )
+    for i, acc in enumerate(h["access"]):
+        _insert(conn, "access_method", {"host_id": hid, "ord": i, **acc})
+    for i, (kw, val) in enumerate(h["ssh_options"]):
+        _insert(conn, "ssh_host_option", {"host_id": hid, "ord": i, "keyword": kw, "value": val})
+    for art, entry in h["artifacts"].items():
+        _insert(
+            conn,
+            "artifact_entry",
+            {
+                "artifact": art,
+                "host_id": hid,
+                "sort_order": entry["sort_order"] or 0,
+                "names": entry["names"],
+                "comment_before": entry["comment_before"],
+            },
+        )
+    if h["vault_row"] is not None:
+        row = h["vault_row"]
+        _insert(
+            conn, "vault_row", {"host_id": hid, "cells": row["cells"], "sort_order": row["sort_order"] or 0}
+        )
+    for link in h["doc_links"]:
+        _insert(conn, "doc_link", {"host_id": hid, **link})
+    for table, key, cols in (("hardware", "hardware", HW_COLS), ("os_info", "os", OS_COLS)):
+        fact = h[key]
+        if fact is not None:
+            vals = {k: fact[k] for k in cols if k in fact}
+            _insert(
+                conn,
+                table,
+                {"host_id": hid, **vals, "attributes": fact["attributes"], "sources": fact["sources"]},
+            )
+    for i, vol in enumerate(h["storage"]):
+        vals = {k: vol[k] for k in STORAGE_COLS if k in vol}
+        _insert(
+            conn,
+            "storage_volume",
+            {
+                "host_id": hid,
+                "ord": vol.get("ord", i),
+                **vals,
+                "attributes": vol["attributes"],
+                "sources": vol["sources"],
+            },
+        )
+    llm = h["llm"]
+    if llm is not None:
+        _insert(
+            conn,
+            "llm_server",
+            {
+                "host_id": hid,
+                "record_name": llm["record_name"],
+                "sort_order": llm.get("sort_order") or 0,
+                "revision": llm["revision"] or 1,
+                **{k: llm[k] for k in LLM_COLS if k in llm},
+                "checklist": llm["checklist"],
+                "layout": llm["layout"],
+                "attributes": llm.get("attributes", {}),
+            },
+        )
+    for e in h["events"]:
+        cols = {k: e.get(k) for k in ("at_text", "kind", "action", "task", "source", "ord")}
+        _insert(
+            conn,
+            "event",
+            {
+                "host_id": hid,
+                **{k: v for k, v in cols.items() if v is not None},
+                "detail": e.get("detail", {}),
+            },
+        )
+
+
+def _journal_line(conn, line: dict, key_order: list, source: str, nkey: str, host_id: int | None) -> int:
+    cols = {col: line.get(key) for key, col in COLUMN_KEYS.items()}
+    details = {k: v for k, v in line.items() if k not in COLUMN_KEYS}
+    return _insert(
+        conn,
+        "lock_audit",
+        {
+            **cols,
+            "host_id": host_id,
+            "details": details,
+            "key_order": key_order,
+            "source": source,
+            "natural_key": nkey,
+        },
+        "seq",
+    )
+
+
+def import_initial(conn, doc: dict, *, replace: bool = False, now: dt.datetime | None = None) -> dict:
+    """Write the normalized, validated DOC (see module docstring); returns counts per kind."""
+    conn.execute("SELECT pg_advisory_xact_lock(hashtext('msm.import'))")
+    switched = conn.execute("SELECT value FROM setting WHERE key = 'migration.switched'").fetchone()
+    if replace:
+        if switched is None or switched[0] is not False:
+            raise ImportRefused(409, "switched", detail="replace is refused once migration.switched is true")
+        conn.execute("SELECT msm_import_reset()")
+    else:
+        for table in EMPTY_BEFORE_INITIAL:
+            if conn.execute(f"SELECT EXISTS (SELECT 1 FROM {table})").fetchone()[0]:  # noqa: S608
+                raise ImportRefused(409, "not-empty", detail=f"{table} is not empty")
+    db_settings = _settings(conn)
+    for key, value in doc["settings"].items():
+        if key in db_settings and db_settings[key] != value:
+            raise ImportRefused(
+                422, "settings", detail=f"{key} differs from the database (set by migrations)"
+            )
+    for t in doc["artifact_texts"]:
+        _insert(
+            conn,
+            "artifact_text",
+            {
+                "artifact": t["artifact"],
+                "slot": t["slot"],
+                "body": t["body"].split("\n") if t["body"] else [],
+            },
+        )
+    for et in doc["entity_types"]:
+        conn.execute(
+            "INSERT INTO entity_type (name, applies_to, description, required_facts, attributes)"
+            " VALUES (%s, %s, %s, %s, %s) ON CONFLICT (name) DO NOTHING",
+            (
+                et["name"],
+                et.get("applies_to"),
+                et.get("description"),
+                et.get("required_facts") or [],
+                Jsonb(et.get("attributes") or {}),
+            ),
+        )
+    group_ids = {}
+    for g in doc["groups"]:
+        vault = g["vault"] or {}
+        group_ids[g["name"]] = _insert(
+            conn,
+            "host_group",
+            {
+                "name": g["name"],
+                "description": g["description"],
+                "usage_rule": g["usage_rule"],
+                "hard_restriction": g["hard_restriction"],
+                "sort_order": g["sort_order"] or 0,
+                "ssh_comment": g["ssh_comment"],
+                "ssh_blank_after_comment": g["ssh_blank_after_comment"],
+                "vault_heading": vault.get("heading"),
+                "vault_intro": vault.get("intro", []),
+                "vault_columns": vault.get("columns", []),
+                "attributes": g["attributes"],
+            },
+            "id",
+        )
+    host_ids: dict[str, int] = {}
+    tokens: dict[str, int] = {}
+    for h in doc["hosts"]:
+        if h["group"] not in group_ids:
+            raise ImportRefused(
+                422,
+                "invalid-snapshot",
+                issues=[
+                    {"path": f"$.hosts[{h['name']}].group", "kind": "reference", "reason": "unknown group"}
+                ],
+            )
+        hid = _insert(
+            conn,
+            "host",
+            {
+                "name": h["name"],
+                "entity_type": h["entity_type"],
+                "group_id": group_ids[h["group"]],
+                **{k: h[k] for k in HOST_TEXT},
+                "is_container_host": h["is_container_host"],
+                "attributes": h["attributes"],
+                "sources": h["sources"],
+            },
+            "id",
+        )
+        host_ids[h["name"]] = tokens[h["name"]] = hid
+        tokens.update(dict.fromkeys(h["aliases"], hid))
+        _host_rows(conn, h, hid)
+    for svc in doc["services"]:
+        _insert(
+            conn,
+            "service",
+            {
+                "name": svc["name"],
+                "kind": svc["kind"],
+                "host_id": host_ids.get(svc["host"]) if svc.get("host") else None,
+                **{k: svc.get(k) for k in SERVICE_COLS},
+                "attributes": svc["attributes"],
+                "sources": svc["sources"],
+            },
+        )
+    for exc in doc["lock_exceptions"]:
+        _insert(
+            conn,
+            "lock_exception",
+            {
+                "id": exc["id"],
+                "fields": exc["fields"],
+                "field_order": exc["field_order"],
+                "sort_order": exc["sort_order"] or 0,
+            },
+        )
+        for lane in exc["lanes"]:
+            _insert(
+                conn,
+                "lock_exception_lane",
+                {
+                    "exception_id": exc["id"],
+                    "lane": lane["lane"],
+                    "host_id": host_ids[lane["host"]],
+                    "keys": lane["keys"],
+                },
+            )
+    last: dict[int, tuple[int, str]] = {}
+    for a in doc["lock_audit"]:
+        line = a["line"]
+        hid = tokens.get(line["host"]) if isinstance(line.get("host"), str) else None
+        seq = _journal_line(conn, line, a["key_order"], a["source"], a["natural_key"], hid)
+        if hid is not None:
+            last[hid] = (seq, line.get("action"), a["source"])
+    added = 0
+    stamp = (now or dt.datetime.now(dt.UTC)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    for h in doc["hosts"]:
+        lock = h["lock"]
+        if lock is None:
+            continue
+        hid = host_ids[h["name"]]
+        seq = 0
+        if lock["state"] != "LOCKED":
+            prev = last.get(hid)
+            if prev is not None and prev[1] == "unlock" and prev[2] == "import":
+                seq = prev[0]
+            else:
+                line = {
+                    "ts": stamp,
+                    "action": "import",
+                    "host": h["name"],
+                    "by": "msm-import",
+                    "state": lock["state"],
+                }
+                if lock["unlocked_for"] is not None:
+                    line["task"] = lock["unlocked_for"]
+                seq = _journal_line(conn, line, list(line), "import", natural_key(line, 1), hid)
+                added += 1
+        conn.execute(
+            "SELECT msm_import_lock(%s, %s, %s, %s, %s, %s, %s, %s)",
+            (
+                hid,
+                lock["state"],
+                lock["unlocked_for"],
+                lock["unlocked_by_text"],
+                lock["unlocked_at"],
+                Jsonb(lock["extra"]),
+                lock["extra_order"],
+                seq,
+            ),
+        )
+    return {
+        "groups": len(doc["groups"]),
+        "hosts": len(doc["hosts"]),
+        "services": len(doc["services"]),
+        "lock_exceptions": len(doc["lock_exceptions"]),
+        "lock_audit": len(doc["lock_audit"]),
+        "import_audit_rows_added": added,
+    }
+
+
+# ------------------------------------------------------------------------------------------- diff (T12)
+
+IDENTITY = {
+    "hosts": ("name",),
+    "groups": ("name",),
+    "services": ("name",),
+    "entity_types": ("name",),
+    "lock_exceptions": ("id",),
+    "artifact_texts": ("artifact", "slot"),
+    "lock_audit": ("natural_key",),
+}
+
+
+def _keyed(items: list, keys: tuple) -> dict | None:
+    if not all(isinstance(i, dict) and all(k in i for k in keys) for i in items):
+        return None
+    out = {".".join(str(i[k]) for k in keys): i for i in items}
+    return out if len(out) == len(items) else None
+
+
+def _walk(old, new, path: str, out: list, identity: tuple | None = None) -> None:
+    if isinstance(old, dict) and isinstance(new, dict):
+        for k in sorted(set(old) | set(new), key=str):
+            p = f"{path}.{k}"
+            if k not in new:
+                out.append({"path": p, "change": "removed"})
+            elif k not in old:
+                out.append({"path": p, "change": "added"})
+            else:
+                _walk(old[k], new[k], p, out, IDENTITY.get(k) if path == "$" else None)
+        return
+    if isinstance(old, list) and isinstance(new, list):
+        ko = _keyed(old, identity) if identity else None
+        kn = _keyed(new, identity) if identity else None
+        if ko is not None and kn is not None:
+            for k in sorted(set(ko) | set(kn)):
+                p = f"{path}[{k}]"
+                if k not in kn:
+                    out.append({"path": p, "change": "removed"})
+                elif k not in ko:
+                    out.append({"path": p, "change": "added"})
+                else:
+                    _walk(ko[k], kn[k], p, out)
+            return
+        for i in range(max(len(old), len(new))):
+            p = f"{path}[{i}]"
+            if i >= len(new):
+                out.append({"path": p, "change": "removed"})
+            elif i >= len(old):
+                out.append({"path": p, "change": "added"})
+            else:
+                _walk(old[i], new[i], p, out)
+        return
+    if old != new or type(old) is not type(new):
+        out.append({"path": path, "change": "changed"})
+
+
+def diff(old: dict, new: dict) -> list[dict]:
+    """Structured drift from OLD (e.g. the database export) to NEW (e.g. a snapshot built from the files).
+    An empty `entity_types` in NEW is not compared (no source file carries the catalogue, T24B-FFIX-1)."""
+    if not new.get("entity_types"):
+        old = {k: v for k, v in old.items() if k != "entity_types"}
+        new = {k: v for k, v in new.items() if k != "entity_types"}
+    out: list[dict] = []
+    _walk(old, new, "$", out)
+    return out

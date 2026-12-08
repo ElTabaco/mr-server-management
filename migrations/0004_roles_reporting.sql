@@ -192,6 +192,53 @@ BEGIN
     RETURN n;
 END $$;
 
+-- T12: the one-time initial import (plan 1.6 Import, A1, c2-e4), usable by msm_app ONLY while
+-- migration.switched = false (SQLSTATE 55000 'migration-switched' afterwards).
+-- msm_import_reset(): `?replace=true` - delete every inventory row (lock journal included) in the caller's
+-- transaction; the entity_type catalogue, settings, schema_migrations and backup_run stay (T24B-FFIX-1).
+CREATE FUNCTION msm_import_reset() RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+BEGIN
+    IF coalesce((SELECT value FROM setting WHERE key = 'migration.switched' FOR UPDATE), 'true'::jsonb)
+       <> 'false'::jsonb THEN
+        RAISE EXCEPTION 'migration-switched' USING ERRCODE = 'object_not_in_prerequisite_state';
+    END IF;
+    DELETE FROM lock_audit;
+    DELETE FROM lock_exception;
+    DELETE FROM service;
+    DELETE FROM event;
+    DELETE FROM doc_link;
+    DELETE FROM host;
+    DELETE FROM host_group;
+    DELETE FROM artifact_text;
+END $$;
+
+-- msm_import_lock(): the INITIAL lock state of a host, verbatim from the registry: LOCKED with p_seq 0, or any
+-- state linked to an existing `import` journal row of this host (the host_lock guard trigger still applies).
+-- Only for a host without a host_lock row. msm_lock_change stays the only path after the import.
+CREATE FUNCTION msm_import_lock(p_host_id bigint, p_state text, p_unlocked_for text, p_unlocked_by_text text,
+                                p_unlocked_at_text text, p_extra jsonb, p_extra_order text[], p_seq bigint)
+    RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+BEGIN
+    IF coalesce((SELECT value FROM setting WHERE key = 'migration.switched' FOR SHARE), 'true'::jsonb)
+       <> 'false'::jsonb THEN
+        RAISE EXCEPTION 'migration-switched' USING ERRCODE = 'object_not_in_prerequisite_state';
+    END IF;
+    IF EXISTS (SELECT 1 FROM host_lock WHERE host_id = p_host_id) THEN
+        RAISE EXCEPTION 'host already has a lock state' USING ERRCODE = 'unique_violation';
+    END IF;
+    IF p_seq <> 0 AND NOT EXISTS (SELECT 1 FROM lock_audit a
+                                  WHERE a.seq = p_seq AND a.host_id = p_host_id AND a.source = 'import') THEN
+        RAISE EXCEPTION 'initial lock state needs an import journal row of this host'
+            USING ERRCODE = 'check_violation';
+    END IF;
+    INSERT INTO host_lock (host_id, state, unlocked_for, unlocked_by_text, unlocked_at_text, extra, extra_order,
+                           lock_seq)
+        VALUES (p_host_id, p_state, p_unlocked_for, p_unlocked_by_text, p_unlocked_at_text,
+                coalesce(p_extra, '{}'), coalesce(p_extra_order, '{}'), p_seq);
+END $$;
+
 -- ------------------------------------------------------------------------------------------- reporting
 -- Views use built-in functions only (a view's caller needs EXECUTE on every function it calls).
 
