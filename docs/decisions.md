@@ -21,3 +21,14 @@ paths of the owner's NAS exports and secret names are deliberately not recorded 
 | A1 | `servers.yaml` and the vault group tables are generated from the DB too (vault: one marked block per group, hand-written prose stays). Import is a one-time migration plus a drift diff, never a recurring merge. |
 | A2 | Population of every host is mandatory in Phase 2: first from existing notes, each value with its source; then read-only surveys per host (one unlock each); a gap report lists what is still unknown. |
 | A3 | `inventory delete <host>` lists every record that still names the host and refuses without `--force`; with `--force` the host is removed from them (a shared exception loses only that host's lane). Rename is a real rename that keeps history. |
+
+## Engineering decisions (B1 rework)
+
+- **dev-postgres pins.** `scripts/dev-postgres.sh` installs six exact `.deb` versions whose sha256 values are
+  pinned in the script; the pins, reviewed in git, are the trust root (no unsigned Release/Packages index is
+  trusted, every download is HTTPS-only including redirects). Accepted mix: server/client 18.7 with PGDG's
+  `libpq5` 19.0 (backward compatible; PGDG ships it so; psycopg-binary bundles its own libpq). Updating =
+  edit the pins deliberately; a pin that left the pool fails the install closed.
+- **Hashed locks.** `requirements/*.lock` pin every transitive dependency with hashes (`--require-hashes`).
+- **Leak guard scope.** Owner-specific names are never put in the public CI script (that would publish them);
+  the local denylist + hooks cover them, CI covers generic private-address and naming patterns only.

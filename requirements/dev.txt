@@ -1,4 +1,4 @@
-# Test + lint tooling (local venv /opt/data/cache/tools/msm-venv and CI).
+# Test + lint tooling (local venv and CI). Hashed lock: dev.lock.
 -r api.txt
 -r cli-yaml.txt
 pytest==9.2.0

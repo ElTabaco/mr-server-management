@@ -15,11 +15,39 @@ live in an external values file and are applied with `kubernetes/apply.sh`. Exam
 ## Development
 
 ```bash
-python3 -m venv /opt/data/cache/tools/msm-venv
-/opt/data/cache/tools/msm-venv/bin/pip install -r requirements/dev.txt
-/opt/data/cache/tools/msm-venv/bin/python -m pytest -q      # src/ via pyproject, no PYTHONPATH
-/opt/data/cache/tools/msm-venv/bin/ruff check . && /opt/data/cache/tools/msm-venv/bin/ruff format --check .
+python3 -m venv .venv                                  # or any venv outside the repo
+.venv/bin/pip install --require-hashes -r requirements/dev.lock
+scripts/dev-postgres.sh install                        # pinned PostgreSQL 18 .debs, no root/docker/apt
+eval "$(scripts/dev-postgres.sh env)"                  # exports PG_BIN only
+.venv/bin/python -m pytest -q                          # src/ via pyproject, no PYTHONPATH
+.venv/bin/ruff check . && .venv/bin/ruff format --check .
 ```
 
 Requirements: `requirements/api.txt` (service), `requirements/cli-yaml.txt` (optional PyYAML for the LLM
-registry), `requirements/dev.txt` (tests + lint). Design decisions: [docs/decisions.md](docs/decisions.md).
+registry), `requirements/dev.txt` (tests + lint). Each has a hashed lock (`*.lock`, all transitive
+dependencies, `pip install --require-hashes`), generated with
+`pip-compile --generate-hashes --allow-unsafe --strip-extras --no-header --annotation-style=line -o X.lock X.txt`
+under Python 3.14; regenerate the lock whenever a `.txt` pin changes (a test compares both).
+Design decisions: [docs/decisions.md](docs/decisions.md).
+
+### Environment variables (development and tests)
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MSM_PG_ROOT` | `${XDG_CACHE_HOME:-$HOME/.cache}/msm/pg18` | extraction root of `scripts/dev-postgres.sh` (outside the repo) |
+| `PG_BIN` | unset | PostgreSQL bin dir; the tests start a throwaway cluster from it (`dev-postgres.sh env` prints it) |
+| `MSM_TEST_DSN` | unset | use this server instead (CI); a password in it is moved into a 0600 passfile, never printed |
+| `MSM_ALLOW_NO_PG` | unset | `1` skips the PostgreSQL tests explicitly; without PG and without it the session fails |
+
+Never export `MSM_FORBID_LIVE`, `PYTHONPATH`, `LD_LIBRARY_PATH`, `PYTHONHOME` or `PYTHONSTARTUP` in a shell:
+the test runner sets the guard env per child process only.
+
+### Local leak guard (owner machines only)
+
+`scripts/leak-guard.py` keeps real names out of this public repo. `build` creates a local denylist (0600, in a
+0700 directory outside any work tree) plus a `.seal` (term count + sha256); `scan` fails closed on a missing,
+empty or changed-since-seal denylist. `install-hooks --repo . --denylist FILE` installs pre-commit, commit-msg
+and pre-push hooks that run a pinned copy of the guard stored next to the denylist; it refuses when
+`core.hooksPath` is set and refuses to replace a foreign hook without `--force` (a `<hook>.pre-leak-guard`
+backup is kept). Re-run `install-hooks` after changing the guard. Not covered: `--no-verify`, git notes, web
+edits; CI runs `scripts/check-no-real-values.sh` (generic patterns only).

@@ -7,8 +7,12 @@ neither this file nor the repository contains a literal the CI real-value guard 
 import importlib.util
 import json
 import os
+import random
+import re
 import shutil
 import stat
+import string
+import time
 from pathlib import Path
 
 import pytest
@@ -366,6 +370,14 @@ def _check_repo(tmp_path: Path, name: str, content: str):
         "host " + "mr-" + "pluto-server\n",
         "host " + "mr-" + "kitchen-device\n",
         "host " + "mr-" + "vault-nas\n",
+        # B1:r8 anchored allow patterns and multi-label .local names
+        "secret " + "XMR_ALPHA" + "_SUDO_PASSWORD\n",
+        "secret " + "FOOEXAMPLE" + "_SSH_PASSWORD\n",
+        "nfs " + "tower.home" + ".local\n",
+        "nfs " + "foo.nasname" + ".local\n",
+        # B1:a5 CGNAT and link-local
+        "addr " + "100.64" + ".1.2\n",
+        "addr " + "169.254" + ".10.1\n",
     ],
 )
 def test_check_no_real_values_detects_planted_value(tmp_path, content):
@@ -381,7 +393,8 @@ def test_check_no_real_values_allows_synthetic_and_placeholders(tmp_path):
         "nas nasName.local and threading.local()\n"
         "MR_ALPHA_SUDO_PASSWORD MR_DELTA_SSH_PASSWORD EXAMPLE_SUDO_PASSWORD\n"
         "mr-alpha-server mr-gamma-nas mr-epsilon-device mr-omega-device mr-server-management node-a node-b\n"
-        "uvicorn==0.56.0 version 110.0.0.1x\n"
+        "uvicorn==0.56.0 version 110.0.0.1x 100.63.1.1 100.128.0.1\n"
+        "MR_ALPHA_SUDO_PASSWORD,MR_BETA_SSH_PASSWORD (EXAMPLE_SSH_PASSWORD)\n"
     )
     res = _check_repo(tmp_path, "ok.md", content)
     assert res.returncode == 0, res.stdout
@@ -398,3 +411,243 @@ def test_leak_guard_cli_runs_under_stdlib_python(tmp_path):
     res = subproc.run_tool("python", [subproc.SYSTEM_PYTHON, "-s", str(LEAK_GUARD), "--help"], {}, tmp_path)
     assert res.returncode == 0
     assert "install-hooks" in res.stdout
+
+
+# ---------------------------------------------------------------- B1 rework: diff parsing (r1)
+
+
+def _diff(*added: str) -> str:
+    body = "".join(f"+{line}\n" for line in added)
+    return (
+        "diff --git a/f.md b/f.md\nindex 0000000..1111111 100644\n--- a/f.md\n+++ b/f.md\n"
+        f"@@ -0,0 +1,{len(added)} @@\n{body}"
+        "diff --git a/g.md b/g.md\nnew file mode 100644\n--- /dev/null\n+++ b/g.md\n@@ -0,0 +1 @@\n+clean\n"
+    )
+
+
+def test_diff_parser_scans_added_lines_that_start_with_plus(lg):
+    matcher = lg.Matcher([PLANTED, PLANTED_ALIAS + "-x"])
+    hits = lg.scan_diff(matcher, _diff("++ " + PLANTED, "+++" + PLANTED_ALIAS + "-x", "-- removed?", "ok"))
+    assert hits == ["f.md:1 term#1", "f.md:2 term#2"]
+    assert [p for p, _, _ in lg.added_lines(_diff("++ a"))] == ["f.md", "g.md"]
+
+
+def test_pre_commit_refuses_term_on_a_line_that_starts_with_plus(hooked_repo):
+    repo, env, _ = hooked_repo
+    (repo / "notes.md").write_text(f"++ {PLANTED}\n", encoding="utf-8")
+    _run(["git", "add", "notes.md"], repo, env)
+    res = _run(["git", "commit", "-q", "-m", "plus line"], repo, env)
+    assert res.returncode != 0
+    assert "notes.md:1 term#1" in res.stdout + res.stderr
+
+
+# ---------------------------------------------------------------- B1 rework: fail closed (a1)
+
+
+@pytest.mark.parametrize("content", ["", "\n  \n\t\n"])
+def test_scan_fails_closed_on_empty_or_blank_denylist(lg, tmp_path, capsys, content):
+    deny = tmp_path / "denylist.txt"
+    deny.write_text(content, encoding="utf-8")
+    assert lg.main(["scan", "--denylist", str(deny), "--tree", "--repo", str(tmp_path)]) == 2
+    assert "empty" in capsys.readouterr().err
+
+
+def test_build_refuses_to_write_zero_terms(lg, tmp_path):
+    src = tmp_path / "notes.txt"
+    src.write_text("nothing specific here\n", encoding="utf-8")
+    out = tmp_path / "d" / "denylist.txt"
+    assert lg.main(["build", "--from", str(src), "--out", str(out)]) == 2
+    assert not out.exists()
+
+
+def test_build_refuses_a_large_shrink_without_force(lg, tmp_path):
+    out = tmp_path / "d" / "denylist.txt"
+    assert lg.main(["build", "--from", *_write_sources(tmp_path / "src"), "--out", str(out)]) == 0
+    before = out.read_bytes()
+    small = tmp_path / "small" / "registry.yaml"
+    small.parent.mkdir()
+    small.write_text(f'hosts:\n  - name: "{PLANTED}"\n', encoding="utf-8")
+    assert lg.main(["build", "--from", str(small), "--out", str(out)]) == 2
+    assert out.read_bytes() == before
+    assert lg.main(["build", "--from", str(small), "--out", str(out), "--force"]) == 0
+    assert out.read_text(encoding="utf-8").splitlines() == [PLANTED]
+
+
+def test_build_tightens_the_out_dir_and_seals_the_count(lg, tmp_path):
+    d = tmp_path / "d"
+    d.mkdir()
+    os.chmod(d, 0o755)
+    out = d / "denylist.txt"
+    assert lg.main(["build", "--from", *_write_sources(tmp_path / "src"), "--out", str(out)]) == 0
+    assert stat.S_IMODE(d.stat().st_mode) == 0o700
+    seal = json.loads((d / "denylist.txt.seal").read_text(encoding="utf-8"))
+    assert seal["terms"] == len(out.read_text(encoding="utf-8").splitlines())
+    assert stat.S_IMODE((d / "denylist.txt.seal").stat().st_mode) == 0o600
+
+
+def test_scan_fails_closed_when_a_sealed_denylist_changed(lg, tmp_path, capsys):
+    out = tmp_path / "d" / "denylist.txt"
+    assert lg.main(["build", "--from", *_write_sources(tmp_path / "src"), "--out", str(out)]) == 0
+    out.write_text(out.read_text(encoding="utf-8").splitlines()[0] + "\n", encoding="utf-8")
+    capsys.readouterr()
+    assert lg.main(["scan", "--denylist", str(out), "--tree", "--repo", str(tmp_path)]) == 2
+    assert "seal" in capsys.readouterr().err
+
+
+def test_seal_records_an_existing_denylist(lg, tmp_path):
+    deny = tmp_path / "denylist.txt"
+    deny.write_text(f"{PLANTED}\n{PLANTED_ALIAS}\n", encoding="utf-8")
+    assert lg.main(["seal", "--denylist", str(deny)]) == 0
+    assert json.loads((tmp_path / "denylist.txt.seal").read_text(encoding="utf-8"))["terms"] == 2
+
+
+# ---------------------------------------------------------------- B1 rework: identities and tags (a2)
+
+
+def test_pre_commit_refuses_planted_term_in_author_identity(hooked_repo):
+    repo, env, _ = hooked_repo
+    env = dict(env, GIT_AUTHOR_NAME=PLANTED)
+    (repo / "ok.md").write_text("clean\n", encoding="utf-8")
+    _run(["git", "add", "ok.md"], repo, env)
+    res = _run(["git", "commit", "-q", "-m", "clean"], repo, env)
+    assert res.returncode != 0
+    out = res.stdout + res.stderr
+    assert "identity" in out and PLANTED not in out
+
+
+def test_rev_range_scan_covers_committer_identity(lg, hooked_repo, capsys):
+    repo, env, denylist = hooked_repo
+    env = dict(env, GIT_COMMITTER_EMAIL=f"{PLANTED_ALIAS}@example.invalid")
+    (repo / "ok.md").write_text("clean\n", encoding="utf-8")
+    _run(["git", "add", "ok.md"], repo, env)
+    assert _run(["git", "commit", "-q", "--no-verify", "-m", "clean"], repo, env).returncode == 0
+    capsys.readouterr()
+    rc = lg.main(["scan", "--denylist", str(denylist), "--rev-range", "HEAD~1..HEAD", "--repo", str(repo)])
+    assert rc == 1
+    assert ":identity:" in capsys.readouterr().out
+
+
+def test_pre_push_refuses_planted_term_in_annotated_tag(hooked_repo, tmp_path):
+    repo, env, _ = hooked_repo
+    remote = tmp_path / "remote.git"
+    _run(["git", "init", "-q", "--bare", str(remote)], tmp_path, env)
+    _run(["git", "remote", "add", "origin", str(remote)], repo, env)
+    assert _run(["git", "push", "-q", "origin", "main"], repo, env).returncode == 0
+    assert _run(["git", "tag", "-a", "v1", "-m", f"release for {PLANTED}"], repo, env).returncode == 0
+    res = _run(["git", "push", "-q", "origin", "v1"], repo, env)
+    assert res.returncode != 0
+    assert "tag:" in res.stdout + res.stderr
+
+
+# ---------------------------------------------------------------- B1 rework: hooks (r7)
+
+
+def _plain_repo(tmp_path: Path):
+    home = tmp_path / "home"
+    home.mkdir(exist_ok=True)
+    env = _git_env(home)
+    repo = tmp_path / "plain"
+    _run(["git", "init", "-q", str(repo)], tmp_path, env)
+    deny = tmp_path / "checks" / "denylist.txt"
+    deny.parent.mkdir(exist_ok=True)
+    deny.write_text(f"{PLANTED}\n", encoding="utf-8")
+    return repo, env, deny
+
+
+def test_install_hooks_refuses_when_core_hooks_path_is_set(lg, tmp_path, capsys):
+    repo, env, deny = _plain_repo(tmp_path)
+    _run(["git", "config", "core.hooksPath", "githooks"], repo, env)
+    assert lg.main(["install-hooks", "--repo", str(repo), "--denylist", str(deny)]) == 2
+    assert "core.hooksPath" in capsys.readouterr().err
+    assert not (repo / "githooks").exists()
+    assert not (repo / ".git" / "hooks" / "pre-commit").exists()
+
+
+def test_install_hooks_keeps_a_foreign_hook_unless_forced(lg, tmp_path):
+    repo, env, deny = _plain_repo(tmp_path)
+    hook = repo / ".git" / "hooks" / "pre-commit"
+    hook.write_text("#!/bin/sh\necho mine\n", encoding="utf-8")
+    assert lg.main(["install-hooks", "--repo", str(repo), "--denylist", str(deny)]) == 2
+    assert hook.read_text(encoding="utf-8") == "#!/bin/sh\necho mine\n"
+    assert lg.main(["install-hooks", "--repo", str(repo), "--denylist", str(deny), "--force"]) == 0
+    assert (hook.parent / "pre-commit.pre-leak-guard").read_text(encoding="utf-8") == "#!/bin/sh\necho mine\n"
+    assert "leak-guard" in hook.read_text(encoding="utf-8")
+    # our own hooks are replaced without --force
+    assert lg.main(["install-hooks", "--repo", str(repo), "--denylist", str(deny)]) == 0
+
+
+def test_hooks_run_a_pinned_copy_outside_the_repo(hooked_repo):
+    repo, _, denylist = hooked_repo
+    body = (repo / ".git" / "hooks" / "pre-commit").read_text(encoding="utf-8")
+    pinned = denylist.parent / "leak-guard.py"
+    assert str(LEAK_GUARD) not in body
+    assert str(pinned) in body
+    assert pinned.read_bytes() == LEAK_GUARD.read_bytes()
+
+
+def test_a_path_that_contains_a_term_is_reported_hashed(hooked_repo):
+    repo, env, _ = hooked_repo
+    (repo / f"{PLANTED}.md").write_text("clean\n", encoding="utf-8")
+    _run(["git", "add", "-A"], repo, env)
+    res = _run(["git", "commit", "-q", "-m", "clean"], repo, env)
+    out = res.stdout + res.stderr
+    assert res.returncode != 0
+    assert "path#" in out and PLANTED not in out
+
+
+# ---------------------------------------------------------------- B1 rework: matcher speed (a6)
+
+
+def _reference_hits(terms: list[str], line: str) -> set[int]:
+    """The original single-alternation regex matcher (slow, but the semantic reference)."""
+    index: dict[str, int] = {}
+    for i, t in enumerate(terms, start=1):
+        norm = re.sub(r"\s+", " ", t.strip().lower())
+        if norm:
+            index.setdefault(norm, i)
+    longs = sorted((t for t in index if len(t) >= 5), key=len, reverse=True)
+    shorts = sorted((t for t in index if len(t) < 5), key=len, reverse=True)
+    parts = []
+    if longs:
+        parts.append("|".join(re.escape(t) for t in longs))
+    if shorts:
+        parts.append(r"(?<![a-z0-9_])(?:" + "|".join(re.escape(t) for t in shorts) + r")(?![a-z0-9_])")
+    rx = re.compile("|".join(f"(?:{p})" for p in parts))
+    norm = re.sub(r"\s+", " ", line.lower())
+    return {index[m.group(0)] for m in rx.finditer(norm)}
+
+
+def _word(rnd: random.Random, lo: int = 5, hi: int = 12) -> str:
+    return "".join(rnd.choice(string.ascii_lowercase) for _ in range(rnd.randint(lo, hi)))
+
+
+def test_matcher_agrees_with_the_reference_regex(lg):
+    rnd = random.Random(11)
+    terms = [_word(rnd) + "-" + _word(rnd, 2, 4) for _ in range(60)]
+    terms += ["nas7", "ab1", " ".join(_word(rnd, 3, 6) for _ in range(4)), PLANTED_IP]
+    matcher = lg.Matcher(terms)
+    for _ in range(300):
+        planted = rnd.sample(terms, 3)
+        filler = [_word(rnd, 1, 8) for _ in range(rnd.randint(3, 20))]
+        pieces = filler + [p.upper() if rnd.random() < 0.3 else p for p in planted]
+        rnd.shuffle(pieces)
+        line = rnd.choice(["", "x", "_", " ", "\t"]).join(pieces) + rnd.choice(
+            ["", "nas77", "xnas7", " nas7."]
+        )
+        assert set(matcher.hits_in(line)) >= _reference_hits(terms, line), line
+
+
+def test_matcher_scans_one_megabyte_under_two_seconds(lg):
+    rnd = random.Random(7)
+    terms = [_word(rnd) + "-" + _word(rnd) for _ in range(3000)]
+    terms += [" ".join(_word(rnd, 3, 8) for _ in range(4)) for _ in range(1500)]
+    terms += [_word(rnd, 3, 4) + str(n) for n in range(50)]
+    matcher = lg.Matcher(terms)
+    lines = [" ".join(_word(rnd, 2, 10) for _ in range(150))[:1000] for _ in range(50)] * 20
+    assert sum(len(line) for line in lines) >= 1_000_000 - 1000
+    lines[500] = lines[500][:400] + " " + terms[42] + " " + lines[500][400:]
+    start = time.perf_counter()
+    found = [matcher.hits_in(line) for line in lines]
+    elapsed = time.perf_counter() - start
+    assert 43 in found[500]
+    assert elapsed < 2.0, f"{elapsed:.2f}s per MB"

@@ -14,15 +14,18 @@ ROOT="$(cd "${1:-$(dirname "${BASH_SOURCE[0]}")/..}" && pwd)"
 SELF="scripts/check-no-real-values.sh"
 GREEK='(alpha|beta|gamma|delta|epsilon|zeta|eta|omega)'
 
-# Parallel arrays: rule name, pattern (ERE, case-insensitive), allow pattern removed from the line
-# before re-checking ('' = none).
-NAMES=(rfc1918-10 rfc1918-172 rfc1918-192 mac mdns-name secret-name host-name)
+# Parallel arrays: rule name, pattern (ERE, case-insensitive), allow pattern ('' = none). An allow pattern
+# is ANCHORED like its rule (B1:r8): group 1 is the leading boundary, the LAST group the trailing one; each
+# allowed value is replaced by `\1__ok__\N` (N = ALLOW_LAST) until none is left, then the line is re-checked.
+NAMES=(rfc1918-10 rfc1918-172 rfc1918-192 cgnat link-local mac mdns-name secret-name host-name)
 PATTERNS=(
     '(^|[^0-9.])10\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}([^0-9]|$)'
     '(^|[^0-9.])172\.(1[6-9]|2[0-9]|3[01])\.[0-9]{1,3}\.[0-9]{1,3}([^0-9]|$)'
     '(^|[^0-9.])192\.168\.[0-9]'
+    '(^|[^0-9.])100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]{1,3}\.[0-9]{1,3}([^0-9]|$)'
+    '(^|[^0-9.])169\.254\.[0-9]{1,3}\.[0-9]{1,3}([^0-9]|$)'
     '(^|[^0-9a-f:])([0-9a-f]{2}:){5}[0-9a-f]{2}([^0-9a-f:]|$)'
-    '(^|[^a-z0-9_.-])[a-z0-9-]+\.local([^a-z0-9_-]|$)'
+    '(^|[^a-z0-9_.-])[a-z0-9-]+(\.[a-z0-9-]+)*\.local([^a-z0-9_-]|$)'
     '(^|[^a-z0-9_])[a-z0-9][a-z0-9_]*_(ssh|sudo)_password([^a-z0-9_]|$)'
     '(^|[^a-z0-9-])mr-[a-z0-9]+-(server|device|nas)([^a-z0-9-]|$)'
 )
@@ -30,11 +33,14 @@ ALLOWS=(
     ''
     ''
     ''
-    '00:00:5e:00:53:[0-9a-f]{2}'
-    '(nasname|threading)\.local'
-    '(mr_'"$GREEK"'|example)_[a-z0-9_]*(ssh|sudo)_password'
-    'mr-'"$GREEK"'-(server|device|nas)'
+    ''
+    ''
+    '(^|[^0-9a-f:])00:00:5e:00:53:[0-9a-f]{2}([^0-9a-f:]|$)'
+    '(^|[^a-z0-9_.-])(nasname|threading)\.local([^a-z0-9_-]|$)'
+    '(^|[^a-z0-9_])(mr_'"$GREEK"'|example)_([a-z0-9_]*_)?(ssh|sudo)_password([^a-z0-9_]|$)'
+    '(^|[^a-z0-9-])mr-'"$GREEK"'-(server|device|nas)([^a-z0-9-]|$)'
 )
+ALLOW_LAST=(0 0 0 0 0 2 3 6 4)
 
 cd "$ROOT"
 if git rev-parse --is-inside-work-tree > /dev/null 2>&1; then
@@ -64,7 +70,7 @@ for i in "${!NAMES[@]}"; do
         loc="$loc:${tmp%%:*}"
         text="${tmp#*:}"
         if [ -n "$allow" ]; then
-            stripped="$(printf '%s\n' "$text" | sed -E "s/$allow//Ig")"
+            stripped="$(printf '%s\n' "$text" | sed -E ":a; s/$allow/\\1__ok__\\${ALLOW_LAST[$i]}/I; ta")"
             printf '%s\n' "$stripped" | grep -qiE -e "$pattern" || continue
         fi
         echo "$loc: $name"

@@ -1,21 +1,38 @@
 #!/usr/bin/env python3
 """Public-repo leak guard (plan 1.11). Stdlib only.
 
-  build          --from PATH... --out FILE      extract real terms from local source files -> denylist (0600)
+  build          --from PATH... --out FILE [--force]   extract real terms from local source files -> denylist
+                 (0600, dir 0700) + seal. Refuses 0 terms always, and a shrink below 90 % of the existing
+                 denylist without --force.
+  seal           --denylist FILE                      record term count + sha256 of an existing denylist
   scan           --denylist FILE [--repo DIR]
                  (--staged | --message-file M | --rev-range R | --pre-push | --tree)
-  install-hooks  --repo DIR --denylist FILE     local pre-commit, commit-msg, pre-push hooks (untracked)
+  install-hooks  --repo DIR --denylist FILE [--force]  local pre-commit, commit-msg, pre-push hooks
 
 The denylist lives OUTSIDE any git work tree. Nothing here ever prints a term: build prints counts, scan
-prints `location term#<line number in the denylist>`. Exit codes: 0 clean, 1 hit(s), 2 usage/setup error.
+prints `location term#<line number in the denylist>`; a path that itself contains a term is printed
+as `path#<sha256 prefix>`. Exit codes: 0 clean, 1 hit(s), 2 usage/setup error (fail closed: a missing, empty
+or changed-since-seal denylist, a git error).
+
+Covered channels: staged diff + paths + author/committer identity (pre-commit), commit message + branch
+name (commit-msg), every pushed commit's message, identity, paths and diff, ref names and annotated tag
+objects (pre-push). NOT covered: git notes, `--no-verify`, GitHub web edits (CI runs
+scripts/check-no-real-values.sh for generic patterns only).
+
+install-hooks refuses when core.hooksPath is set (the hooks would never run) and refuses to replace a hook
+it did not write unless --force (then it keeps a `<hook>.pre-leak-guard` backup). The hooks run a PINNED
+copy of this script, stored next to the denylist (outside the repo), so a later edit of the working tree
+copy cannot weaken the guard in force; re-run install-hooks after updating the guard.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -374,17 +391,22 @@ def cmd_build(args: argparse.Namespace) -> int:
             EXTRACTORS[kind](fh.read(), c)
         print(f"leak-guard: read 1 {kind} source")
     terms = sorted(c.terms)
+    if not terms:
+        print("leak-guard: 0 terms extracted; refusing to write an empty denylist", file=sys.stderr)
+        return 2
+    old = _term_count(out) if out.is_file() else 0
+    if len(terms) < old * SHRINK_LIMIT and not args.force:
+        print(
+            f"leak-guard: new denylist has {len(terms)} terms, the existing one {old}; refusing a shrink "
+            "below 90 % without --force (wrong or moved source files?)",
+            file=sys.stderr,
+        )
+        return 2
     out.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    fd, tmp = tempfile.mkstemp(dir=out.parent, prefix=".denylist.")
-    try:
-        os.fchmod(fd, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write("".join(t + "\n" for t in terms))
-        os.replace(tmp, out)
-    except BaseException:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
-        raise
+    os.chmod(out.parent, 0o700)
+    data = "".join(t + "\n" for t in terms).encode("utf-8")
+    _write_private(out, data)
+    _write_seal(out, data)
     counts: dict[str, int] = {}
     for cat in c.terms.values():
         counts[cat] = counts.get(cat, 0) + 1
@@ -393,41 +415,101 @@ def cmd_build(args: argparse.Namespace) -> int:
     return 0
 
 
+SHRINK_LIMIT = 0.9
+
+
+def _term_count(path: Path) -> int:
+    return sum(1 for line in path.read_text(encoding="utf-8").splitlines() if line.strip())
+
+
+def _write_private(path: Path, data: bytes) -> None:
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+
+
+def _seal_path(denylist: Path) -> Path:
+    return denylist.with_name(denylist.name + ".seal")
+
+
+def _write_seal(denylist: Path, data: bytes) -> None:
+    count = sum(1 for line in data.decode("utf-8").splitlines() if line.strip())
+    seal = {"terms": count, "sha256": hashlib.sha256(data).hexdigest()}
+    _write_private(_seal_path(denylist), (json.dumps(seal) + "\n").encode("utf-8"))
+
+
+def cmd_seal(args: argparse.Namespace) -> int:
+    deny = Path(os.path.abspath(args.denylist))
+    if not deny.is_file() or _term_count(deny) == 0:
+        print("leak-guard: denylist missing or empty; nothing to seal", file=sys.stderr)
+        return 2
+    _write_seal(deny, deny.read_bytes())
+    print(f"leak-guard: sealed {_term_count(deny)} terms")
+    return 0
+
+
 # ----------------------------------------------------------------------------------------------- scanning
 
 
 class Matcher:
-    """Case-insensitive matcher; terms shorter than 5 chars match whole words only."""
+    """Case-insensitive literal matcher; terms shorter than 5 chars match whole words only.
+
+    Speed (B1:a6): one dict lookup per character instead of a 4500-way regex alternation. Long terms are
+    indexed by their first 5 characters, short terms by their full text; every candidate is confirmed with
+    startswith. Semantics equal the old regex (substring for long terms, word-bounded for short ones), but
+    overlapping terms are all reported.
+    """
+
+    GRAM = 5
 
     def __init__(self, terms: list[str]):
-        self.index = {}
+        self.index: dict[str, int] = {}
         for i, t in enumerate(terms, start=1):
             norm = re.sub(r"\s+", " ", t.strip().lower())
             if norm:
                 self.index.setdefault(norm, i)
-        longs = sorted((t for t in self.index if len(t) >= 5), key=len, reverse=True)
-        shorts = sorted((t for t in self.index if len(t) < 5), key=len, reverse=True)
-        parts = []
-        if longs:
-            parts.append("|".join(re.escape(t) for t in longs))
-        if shorts:
-            parts.append(r"(?<![a-z0-9_])(?:" + "|".join(re.escape(t) for t in shorts) + r")(?![a-z0-9_])")
-        self.regex = re.compile("|".join(f"(?:{p})" for p in parts)) if parts else None
+        self.longs: dict[str, list[str]] = {}
+        self.shorts: dict[int, set[str]] = {}
+        for t in self.index:
+            if len(t) >= self.GRAM:
+                self.longs.setdefault(t[: self.GRAM], []).append(t)
+            else:
+                self.shorts.setdefault(len(t), set()).add(t)
+        for bucket in self.longs.values():
+            bucket.sort(key=len, reverse=True)
+        self.short_lengths = sorted(self.shorts)
+
+    def __len__(self) -> int:
+        return len(self.index)
 
     def hits_in(self, line: str) -> list[int]:
-        if self.regex is None:
+        if not self.index:
             return []
         norm = re.sub(r"\s+", " ", line.lower())
         found: list[int] = []
-        pos = 0
-        while pos <= len(norm):
-            m = self.regex.search(norm, pos)
-            if not m:
-                break
-            idx = self.index[m.group(0)]
-            if idx not in found:
-                found.append(idx)
-            pos = m.start() + 1
+        longs, shorts, gram, size = self.longs, self.shorts, self.GRAM, len(norm)
+        for pos in range(size):
+            bucket = longs.get(norm[pos : pos + gram])
+            if bucket:
+                for t in bucket:
+                    if norm.startswith(t, pos):
+                        idx = self.index[t]
+                        if idx not in found:
+                            found.append(idx)
+            if self.short_lengths and (pos == 0 or not _word_char(norm[pos - 1])):
+                for n in self.short_lengths:
+                    cand = norm[pos : pos + n]
+                    if cand in shorts[n] and (pos + n >= size or not _word_char(norm[pos + n])):
+                        idx = self.index[cand]
+                        if idx not in found:
+                            found.append(idx)
         return found
 
     def scan_lines(self, label: str, lines: Iterable[tuple[int, str] | str]) -> Iterator[str]:
@@ -435,6 +517,16 @@ class Matcher:
             line_no, line = item if isinstance(item, tuple) else (n, item)
             for idx in self.hits_in(line):
                 yield f"{label}:{line_no} term#{idx}"
+
+    def label(self, path: str) -> str:
+        """A printable location for PATH: hashed when the path itself contains a term (B1:r7)."""
+        if self.hits_in(path):
+            return "path#" + hashlib.sha256(path.encode("utf-8")).hexdigest()[:12]
+        return path
+
+
+def _word_char(ch: str) -> bool:
+    return ch.isascii() and (ch.isalnum() or ch == "_")
 
 
 def git(repo: str, *args: str) -> str:
@@ -445,33 +537,50 @@ def git(repo: str, *args: str) -> str:
 
 
 def added_lines(diff: str) -> Iterator[tuple[str, int, str]]:
-    """(file, new line number, text) for every added line of a -U0 diff."""
-    path, line_no = "?", 0
+    """(file, new line number, text) for every added line of a -U0 diff (B1:r1).
+
+    State machine: `--- `/`+++ ` are file headers only between a `diff --git` line and the first `@@` of
+    that file; inside a hunk EVERY line that starts with `+` is content, also `+++ x` (content `++ x`).
+    """
+    path, line_no, in_hunk = "?", 0, False
     for raw in diff.splitlines():
-        if raw.startswith("+++ "):
-            target = raw[4:]
-            path = target[2:] if target.startswith("b/") else target
-        elif raw.startswith("@@"):
+        if (
+            raw.startswith("diff --git ")
+            or raw.startswith("diff --cc ")
+            or raw.startswith("diff --combined ")
+        ):
+            in_hunk, path = False, "?"
+            continue
+        if raw.startswith("@@"):
             m = re.search(r"\+(\d+)", raw)
-            line_no = int(m.group(1)) if m else 0
-        elif raw.startswith("+") and not raw.startswith("+++"):
+            line_no, in_hunk = (int(m.group(1)) if m else 0), True
+            continue
+        if not in_hunk:
+            if raw.startswith("+++ "):
+                target = raw[4:]
+                path = target[2:] if target.startswith("b/") else target
+            continue
+        if raw.startswith("+"):
             yield path, line_no, raw[1:]
             line_no += 1
 
 
 def scan_diff(m: Matcher, diff: str, prefix: str = "") -> list[str]:
     hits = []
+    labels: dict[str, str] = {}
     for path, line_no, text in added_lines(diff):
-        hits.extend(f"{prefix}{path}:{line_no} term#{i}" for i in m.hits_in(text))
+        label = labels.setdefault(path, m.label(path))
+        hits.extend(f"{prefix}{label}:{line_no} term#{i}" for i in m.hits_in(text))
     return hits
 
 
 def scan_paths(m: Matcher, paths: list[str], prefix: str = "") -> list[str]:
     hits = []
     for p in paths:
-        hits.extend(f"{prefix}{p}:path term#{i}" for i in m.hits_in(p))
+        label = m.label(p)
+        hits.extend(f"{prefix}{label}:path term#{i}" for i in m.hits_in(p))
         if os.path.basename(p) == "denylist.txt":
-            hits.append(f"{prefix}{p}:path denylist-file")
+            hits.append(f"{prefix}{label}:path denylist-file")
     return hits
 
 
@@ -480,7 +589,9 @@ def scan_staged(m: Matcher, repo: str) -> list[str]:
         p for p in git(repo, "diff", "--cached", "--name-only", "-z", "--diff-filter=ACMRT").split("\0") if p
     ]
     diff = git(repo, "diff", "--cached", "-U0", "--no-color", "--no-ext-diff", "--text")
-    return scan_paths(m, names) + scan_diff(m, diff)
+    ident = "\n".join(git(repo, "var", v).strip() for v in ("GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"))
+    hits = [f"identity:{n} term#{i}" for n, i in _iter_line_hits(m, ident)]
+    return hits + scan_paths(m, names) + scan_diff(m, diff)
 
 
 def current_branch(repo: str) -> str:
@@ -504,8 +615,15 @@ def scan_range(m: Matcher, repo: str, rev_args: list[str]) -> list[str]:
         short = sha[:7]
         msg = git(repo, "log", "-1", "--format=%B", sha)
         hits.extend(f"{short}:commit-message:{n} term#{i}" for n, i in _iter_line_hits(m, msg))
-        diff = git(repo, "show", "-U0", "--no-color", "--no-ext-diff", "--text", "--format=", sha)
-        names = [p for p in git(repo, "show", "--name-only", "-z", "--format=", sha).split("\0") if p.strip()]
+        ident = git(repo, "log", "-1", "--format=%an%n%ae%n%cn%n%ce", sha)
+        hits.extend(f"{short}:identity:{n} term#{i}" for n, i in _iter_line_hits(m, ident))
+        merges = "--diff-merges=first-parent"  # merges: what they bring in, as a plain (non-combined) diff
+        diff = git(repo, "show", merges, "-U0", "--no-color", "--no-ext-diff", "--text", "--format=", sha)
+        names = [
+            p
+            for p in git(repo, "show", merges, "--name-only", "-z", "--format=", sha).split("\0")
+            if p.strip()
+        ]
         hits.extend(scan_paths(m, [p.strip() for p in names], prefix=f"{short}:"))
         hits.extend(scan_diff(m, diff, prefix=f"{short}:"))
     return hits
@@ -528,6 +646,9 @@ def scan_pre_push(m: Matcher, repo: str, stdin: str) -> list[str]:
         hits.extend(f"ref:{n} term#{i}" for n, i in _iter_line_hits(m, f"{local_ref}\n{remote_ref}"))
         if set(local_sha) == {"0"}:
             continue
+        if git(repo, "cat-file", "-t", local_sha).strip() == "tag":
+            tag = git(repo, "cat-file", "-p", local_sha)
+            hits.extend(f"tag:{n} term#{i}" for n, i in _iter_line_hits(m, tag))
         if remote_sha == zero or set(remote_sha) == {"0"}:
             rev_args = [local_sha, "--not", "--remotes"]
         else:
@@ -544,21 +665,40 @@ def scan_tree(m: Matcher, repo: str) -> list[str]:
         if not full.is_file():
             continue
         text = full.read_bytes().decode("utf-8", errors="replace")
-        hits.extend(m.scan_lines(p, text.splitlines()))
+        hits.extend(m.scan_lines(m.label(p), text.splitlines()))
     return hits
 
 
-def load_denylist(path: str) -> Matcher | None:
+class DenylistError(Exception):
+    """The denylist cannot be trusted; scanning refuses (fail closed)."""
+
+
+def load_denylist(path: str) -> Matcher:
     p = Path(path)
     if not p.is_file():
-        return None
-    return Matcher(p.read_text(encoding="utf-8").splitlines())
+        raise DenylistError("denylist missing")
+    data = p.read_bytes()
+    terms = data.decode("utf-8").splitlines()
+    m = Matcher(terms)
+    if len(m) == 0:
+        raise DenylistError("denylist is empty or blank")
+    seal = _seal_path(p)
+    if seal.is_file():
+        try:
+            recorded = json.loads(seal.read_text(encoding="utf-8"))
+        except ValueError:
+            raise DenylistError("denylist seal unreadable; re-run build or seal") from None
+        if recorded.get("sha256") != hashlib.sha256(data).hexdigest():
+            raise DenylistError("denylist changed since its seal; re-run build or seal")
+    return m
 
 
 def cmd_scan(args: argparse.Namespace) -> int:
-    m = load_denylist(args.denylist)
-    if m is None:
-        print("leak-guard: denylist missing; refusing (fail closed)", file=sys.stderr)
+    try:
+        m = load_denylist(args.denylist)
+    except (DenylistError, OSError, UnicodeDecodeError) as exc:
+        reason = exc if isinstance(exc, DenylistError) else exc.__class__.__name__
+        print(f"leak-guard: {reason}; refusing (fail closed)", file=sys.stderr)
         return 2
     repo = os.path.abspath(args.repo)
     try:
@@ -586,10 +726,13 @@ def cmd_scan(args: argparse.Namespace) -> int:
 
 # ----------------------------------------------------------------------------------------------- hooks
 
-HOOK = """#!/bin/sh
-# Installed by scripts/leak-guard.py install-hooks (local only, never tracked). Fails closed.
+HOOK_MARKER = "# Installed by scripts/leak-guard.py install-hooks"
+HOOK = (
+    HOOK_MARKER
+    + """ (local only, never tracked). Fails closed.
 exec {py} {guard} scan --denylist {denylist} --repo "$(git rev-parse --show-toplevel)" {mode}
 """
+)
 HOOK_MODES = {"pre-commit": "--staged", "commit-msg": '--message-file "$1"', "pre-push": "--pre-push"}
 
 
@@ -599,24 +742,56 @@ def _sh_quote(value: str) -> str:
 
 def cmd_install_hooks(args: argparse.Namespace) -> int:
     repo = Path(os.path.abspath(args.repo))
-    hooks = Path(git(str(repo), "rev-parse", "--absolute-git-dir").strip()) / "hooks"
     denylist = Path(os.path.abspath(args.denylist))
     if inside_git_work_tree(denylist.parent) and denylist.is_relative_to(repo):
         print("leak-guard: denylist must live outside the repository", file=sys.stderr)
         return 2
+    res = subprocess.run(
+        ["git", "-C", str(repo), "config", "--get", "core.hooksPath"], capture_output=True, check=False
+    )
+    if res.returncode == 0 and res.stdout.strip():
+        print(
+            "leak-guard: core.hooksPath is set; hooks in .git/hooks would never run. Unset it "
+            "(git config --unset core.hooksPath) or install the hooks there yourself.",
+            file=sys.stderr,
+        )
+        return 2
+    hooks = Path(git(str(repo), "rev-parse", "--absolute-git-dir").strip()) / "hooks"
+    foreign = [
+        n
+        for n in HOOK_MODES
+        if (hooks / n).exists()
+        and HOOK_MARKER not in (hooks / n).read_text(encoding="utf-8", errors="replace")
+    ]
+    if foreign and not args.force:
+        print(
+            f"leak-guard: refusing to replace existing hook(s) {', '.join(foreign)} not written by "
+            "leak-guard; "
+            "--force keeps a <hook>.pre-leak-guard backup",
+            file=sys.stderr,
+        )
+        return 2
     hooks.mkdir(parents=True, exist_ok=True)
-    guard = Path(os.path.abspath(__file__))
+    for name in foreign:
+        backup = hooks / f"{name}.pre-leak-guard"
+        if not backup.exists():
+            shutil.copy2(hooks / name, backup)
+        print(f"leak-guard: kept a backup of the existing {name} hook as {backup.name}")
+    pinned = denylist.parent / "leak-guard.py"
+    if Path(os.path.abspath(__file__)) != pinned:
+        os.chmod(denylist.parent, 0o700)
+        _write_private(pinned, Path(os.path.abspath(__file__)).read_bytes())
     for name, mode in HOOK_MODES.items():
         body = HOOK.format(
             py=_sh_quote(args.python or sys.executable),
-            guard=_sh_quote(str(guard)),
+            guard=_sh_quote(str(pinned)),
             denylist=_sh_quote(str(denylist)),
             mode=mode,
         )
         target = hooks / name
-        target.write_text(body, encoding="utf-8")
+        target.write_text("#!/bin/sh\n" + body, encoding="utf-8")
         os.chmod(target, 0o700)
-    print(f"leak-guard: installed {len(HOOK_MODES)} hooks")
+    print(f"leak-guard: installed {len(HOOK_MODES)} hooks (guard pinned next to the denylist)")
     return 0
 
 
@@ -630,6 +805,9 @@ def parser() -> argparse.ArgumentParser:
     b.add_argument("--from", dest="sources", nargs="+", required=True)
     b.add_argument("--out", required=True)
     b.add_argument("--dict", help="extra allowlist words, one per line")
+    b.add_argument("--force", action="store_true", help="allow a shrink below 90 %% of the existing denylist")
+    se = sub.add_parser("seal", help="record term count + sha256 of an existing denylist")
+    se.add_argument("--denylist", required=True)
     s = sub.add_parser("scan", help="scan staged diff / message / range / tree; exit 1 on any hit")
     s.add_argument("--denylist", required=True)
     s.add_argument("--repo", default=".")
@@ -643,12 +821,14 @@ def parser() -> argparse.ArgumentParser:
     h.add_argument("--repo", required=True)
     h.add_argument("--denylist", required=True)
     h.add_argument("--python", help="interpreter for the hooks (default: this one)")
+    h.add_argument("--force", action="store_true", help="replace foreign hooks (a backup is kept)")
     return p
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
-    return {"build": cmd_build, "scan": cmd_scan, "install-hooks": cmd_install_hooks}[args.cmd](args)
+    commands = {"build": cmd_build, "seal": cmd_seal, "scan": cmd_scan, "install-hooks": cmd_install_hooks}
+    return commands[args.cmd](args)
 
 
 if __name__ == "__main__":

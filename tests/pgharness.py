@@ -22,15 +22,6 @@ REPO = Path(__file__).resolve().parent.parent
 DEV_POSTGRES = REPO / "scripts" / "dev-postgres.sh"
 # The ONLY variables a PG child inherits (no secrets, no test-guard env); LD_LIBRARY_PATH is set per child.
 _CHILD_KEEP = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "TMPDIR")
-_DROP_FROM_CHILD = (
-    "LD_LIBRARY_PATH",
-    "PYTHONPATH",
-    "PYTHONHOME",
-    "PYTHONSTARTUP",
-    "MSM_FORBID_LIVE",
-    "MSM_RUN_TOOL_CHILD",
-    "MSM_EXTRA_LIVE_PATHS",
-)
 
 
 class NoPostgres(RuntimeError):
@@ -53,11 +44,16 @@ def resolve_mode(env: Mapping[str, str]) -> tuple[str, str | None]:
 def child_env(pg_bin: str, base: Mapping[str, str] | None = None) -> dict[str, str]:
     """Env for ONE PG child: allowlisted base vars plus the extracted library dirs of pg_bin."""
     env = _minimal_env(base)
-    root = Path(pg_bin).parents[4]  # <root>/usr/lib/postgresql/<major>/bin
+    root = install_root(pg_bin)
     major = Path(pg_bin).parent.name
     env["LD_LIBRARY_PATH"] = f"{root}/usr/lib/x86_64-linux-gnu:{root}/usr/lib/postgresql/{major}/lib"
     env.setdefault("LC_ALL", "C")
     return env
+
+
+def install_root(pg_bin: str | os.PathLike) -> Path:
+    """The dev-postgres extraction root of PG_BIN (<root>/usr/lib/postgresql/<major>/bin)."""
+    return Path(pg_bin).parents[4]
 
 
 class _Env(dict):
@@ -69,19 +65,28 @@ class _Env(dict):
 
 def _minimal_env(base: Mapping[str, str] | None = None) -> _Env:
     src = os.environ if base is None else base
-    return _Env({k: src[k] for k in _CHILD_KEEP if k in src and k not in _DROP_FROM_CHILD})
+    return _Env({k: src[k] for k in _CHILD_KEEP if k in src})
 
 
-def _run(argv: list[str], env: Mapping[str, str]) -> str:
-    res = subprocess.run(argv, env=dict(env), capture_output=True, text=True, check=False)
+def _run(argv: list[str], env: _Env) -> str:
+    # env stays an _Env all the way into subprocess.run (any Mapping works), so a failing frame shows
+    # `<child env: N vars>`, never values (B1:r6).
+    res = subprocess.run(argv, env=env, capture_output=True, text=True, check=False)
     if res.returncode != 0:
         raise RuntimeError(f"{Path(argv[0]).name} failed ({res.returncode}): {res.stderr.strip()[-2000:]}")
     return res.stdout
 
 
-def dev_postgres(command: str) -> str:
-    """Run scripts/dev-postgres.sh COMMAND (env/status) and return its stdout."""
-    return _run(["bash", str(DEV_POSTGRES), command], _minimal_env())
+def dev_postgres(command: str, root: str | os.PathLike | None = None) -> str:
+    """Run scripts/dev-postgres.sh COMMAND (env/status) and return its stdout.
+
+    root (else MSM_PG_ROOT of this process, else the script default) reaches the script as MSM_PG_ROOT.
+    """
+    env = _minimal_env()
+    root = root if root is not None else os.environ.get("MSM_PG_ROOT")
+    if root:
+        env["MSM_PG_ROOT"] = os.fspath(root)
+    return _run(["bash", str(DEV_POSTGRES), command], env)
 
 
 class TempCluster:
@@ -143,12 +148,34 @@ class TempCluster:
             shutil.rmtree(self.base, ignore_errors=True)
 
 
+def _passfile_field(value: str) -> str:
+    return value.replace("\\", "\\\\").replace(":", "\\:")
+
+
 class Server:
-    """A reachable PG server; create_db() hands out empty databases."""
+    """A reachable PG server; create_db() hands out empty databases.
+
+    B1:a4: a password in the admin DSN (MSM_TEST_DSN in CI) moves into a 0600 passfile in a private temp
+    dir; every DSN this harness hands out carries only `passfile=...`, so no password can reach pytest's
+    failure output (funcargs, psycopg frames).
+    """
 
     def __init__(self, admin_dsn: str, cluster: TempCluster | None = None):
-        self.admin_dsn = admin_dsn
         self.cluster = cluster
+        self._passdir: str | None = None
+        params = conninfo.conninfo_to_dict(admin_dsn)
+        password = params.pop("password", None)
+        if password is None:
+            self.admin_dsn = admin_dsn
+            return
+        self._passdir = tempfile.mkdtemp(prefix="msmpass-")
+        passfile = Path(self._passdir) / "pgpass"
+        fields = [str(params.get(k) or "*") for k in ("host", "port")] + ["*", str(params.get("user") or "*")]
+        fd = os.open(passfile, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(":".join(_passfile_field(f) for f in [*fields, str(password)]) + "\n")
+        params["passfile"] = str(passfile)
+        self.admin_dsn = conninfo.make_conninfo(**params)
 
     def create_db(self) -> str:
         name = f"msm_test_{uuid.uuid4().hex[:12]}"
@@ -164,8 +191,12 @@ class Server:
             conn.execute(sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(str(name))))
 
     def close(self) -> None:
-        if self.cluster is not None:
-            self.cluster.stop()
+        try:
+            if self.cluster is not None:
+                self.cluster.stop()
+        finally:
+            if self._passdir is not None:
+                shutil.rmtree(self._passdir, ignore_errors=True)
 
 
 def start_server(mode: str, value: str | None) -> Server:
