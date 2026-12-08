@@ -69,7 +69,7 @@ NON_FACT = {
     "os_info": {"host_id"},
     "network_interface": {"id", "host_id", "is_primary", "ord"},
     "storage_volume": {"id", "host_id", "ord"},
-    "service": {"id", "name", "kind"},
+    "service": {"id", "name", "kind", "host_id"},
 }
 _ALWAYS_META = {"created_at", "updated_at", "sources", "attributes"}
 

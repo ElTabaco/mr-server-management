@@ -498,5 +498,6 @@ CREATE TRIGGER msm_require_sources BEFORE INSERT OR UPDATE ON storage_volume
     FOR EACH ROW EXECUTE FUNCTION msm_require_sources('id', 'host_id', 'ord');
 -- service.kind is a classification (FK to entity_type ON UPDATE CASCADE), not a fact: a renamed entity type
 -- must cascade without a new source (B3 rework).
+-- T11: host_id is the row's link (like host_id of every other fact table), not a sourced fact.
 CREATE TRIGGER msm_require_sources BEFORE INSERT OR UPDATE ON service
-    FOR EACH ROW EXECUTE FUNCTION msm_require_sources('id', 'name', 'kind');
+    FOR EACH ROW EXECUTE FUNCTION msm_require_sources('id', 'name', 'kind', 'host_id');
