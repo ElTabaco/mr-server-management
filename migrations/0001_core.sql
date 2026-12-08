@@ -38,9 +38,17 @@ CREATE FUNCTION msm_markdown_cell_ok(v text) RETURNS boolean
     LANGUAGE sql IMMUTABLE PARALLEL SAFE
     RETURN msm_single_line(v) AND strpos(coalesce(v, ''), '<!--') = 0 AND strpos(coalesce(v, ''), '-->') = 0;
 
+-- B6:c1a - every grammar-checked text[] is one-dimensional and 1-based (or empty), so positional rules and the
+-- renderers see exactly the elements the rule saw. PostgreSQL accepts '[0:1]={...}' and '{{...}}' literals.
+CREATE FUNCTION msm_array_shape_ok(v text[]) RETURNS boolean
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE
+    RETURN v IS NULL OR cardinality(v) = 0
+        OR coalesce(array_ndims(v) = 1 AND array_lower(v, 1) = 1, false);
+
 CREATE FUNCTION msm_lines_ok(v text[]) RETURNS boolean
     LANGUAGE sql IMMUTABLE PARALLEL SAFE
-    RETURN v IS NULL OR NOT EXISTS (SELECT 1 FROM unnest(v) AS x(line) WHERE x.line IS NULL OR NOT msm_single_line(x.line));
+    RETURN v IS NULL OR (msm_array_shape_ok(v)
+        AND NOT EXISTS (SELECT 1 FROM unnest(v) AS x(line) WHERE x.line IS NULL OR NOT msm_single_line(x.line)));
 
 -- B4B5:c1 - a stored comment line keeps its '#' and is emitted verbatim, so it must start with '#'
 -- (validate.check_comment).
@@ -50,11 +58,12 @@ CREATE FUNCTION msm_comment_ok(v text) RETURNS boolean
 
 CREATE FUNCTION msm_comment_lines_ok(v text[]) RETURNS boolean
     LANGUAGE sql IMMUTABLE PARALLEL SAFE
-    RETURN v IS NULL OR NOT EXISTS (SELECT 1 FROM unnest(v) AS x(line) WHERE x.line IS NULL OR NOT msm_comment_ok(x.line));
+    RETURN v IS NULL OR (msm_array_shape_ok(v)
+        AND NOT EXISTS (SELECT 1 FROM unnest(v) AS x(line) WHERE x.line IS NULL OR NOT msm_comment_ok(x.line)));
 
 CREATE FUNCTION msm_patterns_ok(v text[]) RETURNS boolean
     LANGUAGE sql IMMUTABLE PARALLEL SAFE
-    RETURN v IS NOT NULL AND NOT EXISTS (
+    RETURN v IS NOT NULL AND msm_array_shape_ok(v) AND NOT EXISTS (
         SELECT 1 FROM unnest(v) AS x(p) WHERE x.p IS NULL OR NOT msm_is_ssh_pattern(x.p));
 
 -- attributes: a JSON object whose keys follow the attribute-key rule.
@@ -66,7 +75,7 @@ CREATE FUNCTION msm_attributes_ok(v jsonb) RETURNS boolean
 -- entity_type.required_facts: gap profile entries like hardware.cpu, os.kernel, interface.mac, storage>=1.
 CREATE FUNCTION msm_required_facts_ok(v text[]) RETURNS boolean
     LANGUAGE sql IMMUTABLE PARALLEL SAFE
-    RETURN NOT EXISTS (
+    RETURN msm_array_shape_ok(v) AND NOT EXISTS (
         SELECT 1 FROM unnest(v) AS r(fact)
         WHERE r.fact IS NULL
            OR r.fact !~ '^((hardware|os|interface|service)\.[a-z][a-z0-9_]{0,63}|storage>=[0-9]{1,3})$');
@@ -126,17 +135,21 @@ CREATE FUNCTION msm_ssh_option_ok(kw text, val text) RETURNS boolean
 
 -- B4B5:c1 - the renderer grammar of an artifact-text slot (validate.check_artifact_text): ssh_config.defaults is
 -- 'Host *' followed by '    Keyword value' lines with an allowlisted option; every other slot holds comment lines.
+-- B6:c1a - the shape check (via msm_lines_ok) comes first, every element is visited through unnest WITH
+-- ORDINALITY (never subscripts), and the result is never NULL.
 CREATE FUNCTION msm_artifact_text_ok(art text, slot text, body text[]) RETURNS boolean
     LANGUAGE sql IMMUTABLE PARALLEL SAFE
-    RETURN msm_lines_ok(body) AND CASE
+    RETURN coalesce(body IS NOT NULL AND msm_lines_ok(body) AND CASE
         WHEN art = 'ssh_config' AND slot = 'defaults' THEN
-            cardinality(body) >= 1 AND body[1] = 'Host *'
-            AND NOT EXISTS (SELECT 1 FROM unnest(body[2:]) AS x(line)
-                            WHERE x.line !~ '^    [A-Za-z]+ [^ ]+$'
-                               OR NOT msm_ssh_option_ok(split_part(substr(x.line, 5), ' ', 1),
-                                                        split_part(substr(x.line, 5), ' ', 2)))
+            cardinality(body) >= 1
+            AND NOT EXISTS (SELECT 1 FROM unnest(body) WITH ORDINALITY AS x(line, n)
+                            WHERE x.line IS NULL
+                               OR (x.n = 1 AND x.line <> 'Host *')
+                               OR (x.n > 1 AND (x.line !~ '^    [A-Za-z]+ [^ ]+$'
+                                   OR NOT coalesce(msm_ssh_option_ok(split_part(substr(x.line, 5), ' ', 1),
+                                                                     split_part(substr(x.line, 5), ' ', 2)), false))))
         ELSE msm_comment_lines_ok(body)
-    END;
+    END, false);
 
 -- ------------------------------------------------------------------------------------------- triggers
 
@@ -234,7 +247,9 @@ INSERT INTO entity_type (name, applies_to, description, required_facts) VALUES
     ('device', 'host', 'Small Linux device (SBC, appliance)', '{os.os_name,os.kernel,interface.mac}'),
     ('adb-device', 'host', 'Android device reachable over ADB only', '{os.os_version,interface.mac}'),
     ('k8s-app', 'service', 'Kubernetes application (Argo CD)', '{}'),
-    ('http-endpoint', 'service', 'HTTP endpoint on a host', '{}');
+    ('http-endpoint', 'service', 'HTTP endpoint on a host', '{}'),
+    -- T24B-FFIX-2: the import builder emits <record>-llm-endpoint services of this kind (servers.yaml)
+    ('llm-endpoint', 'service', 'LLM inference endpoint (servers.yaml runtime.endpoint)', '{}');
 
 CREATE TABLE host_group (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -335,7 +350,10 @@ CREATE TABLE artifact_entry (
     comment_before text[] NOT NULL DEFAULT '{}' CHECK (msm_comment_lines_ok(comment_before)),
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (artifact, host_id)
+    PRIMARY KEY (artifact, host_id),
+    -- B6:c1b - a '#' line rendered into Markdown is a heading, so the vault table stores no comment lines
+    CONSTRAINT artifact_entry_server_groups_no_comments
+        CHECK (artifact <> 'server_groups' OR cardinality(comment_before) = 0)
 );
 CREATE INDEX artifact_entry_host_idx ON artifact_entry (host_id);
 

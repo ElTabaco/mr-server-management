@@ -27,7 +27,7 @@ import json
 import re
 from dataclasses import dataclass, field
 
-from msm_inventory.parsers.errors import ParseError, refuse_constant
+from msm_inventory.parsers.errors import ParseError, finite_float, refuse_constant
 
 __all__ = [
     "HOST_FIELDS",
@@ -64,7 +64,7 @@ def strip_comment(line: str) -> str:
 
 def _value(raw: str, line_no: int):
     try:
-        return json.loads(raw, parse_constant=refuse_constant)
+        return json.loads(raw, parse_constant=refuse_constant, parse_float=finite_float)
     except (ValueError, RecursionError):
         raise ParseError(line_no, "value is not valid JSON (a ' #' inside a value truncates it)") from None
 

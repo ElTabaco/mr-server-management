@@ -58,7 +58,7 @@ CREATE TABLE host_lock (
     unlocked_by_text text CHECK (msm_single_line(unlocked_by_text)),
     unlocked_at_text text CHECK (msm_single_line(unlocked_at_text)),
     extra jsonb NOT NULL DEFAULT '{}' CHECK (msm_attributes_ok(extra)),
-    extra_order text[] NOT NULL DEFAULT '{}',
+    extra_order text[] NOT NULL DEFAULT '{}' CHECK (msm_array_shape_ok(extra_order)),
     lock_seq bigint NOT NULL DEFAULT 0 CHECK (lock_seq >= 0),
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
@@ -70,7 +70,7 @@ CREATE TABLE host_lock (
 CREATE TABLE lock_exception (
     id text PRIMARY KEY CHECK (msm_is_name(id)),
     fields jsonb NOT NULL DEFAULT '{}' CHECK (msm_attributes_ok(fields)),
-    field_order text[] NOT NULL DEFAULT '{}',
+    field_order text[] NOT NULL DEFAULT '{}' CHECK (msm_array_shape_ok(field_order)),
     sort_order integer NOT NULL DEFAULT 0,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now()
@@ -81,7 +81,7 @@ CREATE TABLE lock_exception_lane (
     exception_id text NOT NULL REFERENCES lock_exception (id) ON DELETE CASCADE ON UPDATE CASCADE,
     lane text NOT NULL CHECK (lane ~ '^[a-z][a-z0-9]{0,63}$'),
     host_id bigint NOT NULL REFERENCES host (id) ON DELETE CASCADE,
-    keys text[] NOT NULL DEFAULT '{}',
+    keys text[] NOT NULL DEFAULT '{}' CHECK (msm_array_shape_ok(keys)),
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (exception_id, lane, host_id)
@@ -104,7 +104,7 @@ CREATE TABLE lock_audit (
     previous_task text CHECK (msm_single_line(previous_task)),
     exception_id text CHECK (msm_single_line(exception_id)),
     details jsonb NOT NULL DEFAULT '{}' CHECK (jsonb_typeof(details) = 'object'),
-    key_order text[] NOT NULL DEFAULT '{}',
+    key_order text[] NOT NULL DEFAULT '{}' CHECK (msm_array_shape_ok(key_order)),
     source text NOT NULL CHECK (source IN ('local', 'api', 'import', 'lock-sync')),
     natural_key text PRIMARY KEY CHECK (natural_key ~ '^[0-9a-f]{64}:[1-9][0-9]*$'),
     created_at timestamptz NOT NULL DEFAULT now()

@@ -84,6 +84,37 @@ def test_host_anchors_become_doc_links():
     assert [a.line_no for a in doc.anchors] == [LEGACY.split("\n").index(a.heading) + 1 for a in doc.anchors]
 
 
+# T23-FFIX-3: real host headings read `### <host> (<free text>)`; other level-3 headings are not anchors.
+ALPHA_REAL = "### mr-alpha-server (control node, see notes)\n"
+REAL_FORM = LEGACY.replace("### mr-alpha-server\n", ALPHA_REAL).replace(
+    "### mr-gamma-nas\n",
+    "### mr-gamma-nas\n\n### Maintenance window\n\n### mr-gamma-nas-old (retired)\n\n"
+    "### mr-gamma-nas(no space)\n\n### mr-gamma-nas extra words\n\n### mr-alpha (an alias, not a row host)\n",
+)
+
+
+def test_host_headings_with_free_text_in_parentheses_are_anchors():
+    doc = server_groups.parse(REAL_FORM)
+    alpha = [a for a in doc.anchors if a.host == "mr-alpha-server"]
+    assert [a.heading for a in alpha] == ["### mr-alpha-server (control node, see notes)"]
+    assert server_groups.doc_links(doc, DOC_PATH)["mr-alpha-server"] == [
+        {
+            "kind": "vault",
+            "target": f"{DOC_PATH}#mr-alpha-server (control node, see notes)",
+            "title": "mr-alpha-server (control node, see notes)",
+        }
+    ]
+
+
+def test_level_three_headings_that_do_not_name_a_row_host_are_ignored():
+    doc = server_groups.parse(REAL_FORM)
+    assert [a.host for a in doc.anchors] == [a.host for a in server_groups.parse(LEGACY).anchors]
+    assert [a.heading for a in doc.anchors if a.host == "mr-gamma-nas"] == ["### mr-gamma-nas"]
+    assert server_groups.doc_links(doc, DOC_PATH)["mr-gamma-nas"] == [
+        {"kind": "vault", "target": f"{DOC_PATH}#mr-gamma-nas", "title": "mr-gamma-nas"}
+    ]
+
+
 def test_escaped_pipes_and_backslashes_round_trip_in_cells():
     text = LEGACY.replace("| control node, active |", "| a \\| b \\\\ c |", 1)
     row = server_groups.parse(text).groups[0].rows[0]

@@ -10,8 +10,9 @@ the body of ONE generated block (the T58B fixture's markers are the contract):
     | ... |
     <!-- msm:end group=<g> -->
 
-Any other `##` section is kept as an "other section" (skipped). `### <host>` headings in a group section are
-host anchors (-> doc_links). Rows -> cells (column name -> unescaped text: `\\|` -> `|`, `\\\\` -> `\\`).
+Any other `##` section is kept as an "other section" (skipped). `### <host>` and `### <host> (<free text>)`
+headings in a group section are host anchors (-> doc_links); other `###` headings are prose.
+Rows -> cells (column name -> unescaped text: `\\|` -> `|`, `\\\\` -> `\\`).
 Each block reports its marker hash, the actual hash of its body and ok/mismatch; a mismatch is REPORTED, not
 raised (the generator decides, c2-p2). Fail closed with ParseError(line_no, rule), never a value: a marker
 line that is not exactly one of the two forms, begin without end, end without begin, nested begin, an end
@@ -296,16 +297,30 @@ def parse(text: str) -> ServerGroups:
         doc.groups.append(section)
         hosts = {r.host for r in section.rows}
         for offset, line in enumerate(body, h + 2):
-            if line.startswith("### ") and line[4:].strip() in hosts:
-                doc.anchors.append(Anchor(line[4:].strip(), line, offset))
+            host = _anchor_host(line, hosts)
+            if host is not None:
+                doc.anchors.append(Anchor(host, line, offset))
     return doc
 
 
+def _anchor_host(line: str, hosts: set[str]) -> str | None:
+    """The row host of a host heading: `### <host>` or `### <host> (<free text>)` (T23-FFIX-3, the real
+    form). Any other level-3 heading (prose, a prefix of a host name, an alias) is not an anchor."""
+    if not line.startswith("### "):
+        return None
+    text = line[4:].strip()
+    host, _, rest = text.partition(" ")
+    if host not in hosts:
+        return None
+    return host if rest == "" or (rest.startswith("(") and rest.endswith(")")) else None
+
+
 def doc_links(doc: ServerGroups, doc_path: str) -> dict[str, list[dict]]:
-    """host -> [{kind: 'vault', target: '<doc_path>#<host>', title: <host>}] for every host anchor."""
+    """host -> [{kind: 'vault', target: '<doc_path>#<heading text>', title: <heading text>}] per host anchor;
+    the heading text is the full heading after '### ' (the host name alone for a bare host heading)."""
     out: dict[str, list[dict]] = {}
     for anchor in doc.anchors:
-        out.setdefault(anchor.host, []).append(
-            {"kind": "vault", "target": f"{doc_path}#{anchor.host}", "title": anchor.host}
-        )
+        text = anchor.heading[4:].strip()
+        link = {"kind": "vault", "target": f"{doc_path}#{text}", "title": text}
+        out.setdefault(anchor.host, []).append(link)
     return out

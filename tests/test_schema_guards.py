@@ -1,6 +1,7 @@
 """T07: migrations/0003_guards.sql - msm_reject_secrets() mirrors msm_inventory.secret_guard (e13)."""
 
 import itertools
+import time
 from pathlib import Path
 
 import factories as f
@@ -204,14 +205,17 @@ def test_no_column_name_of_a_guarded_table_trips_the_key_rule(db):
 
 @pytest.mark.parametrize("name", sorted(__import__("test_secret_guard").REDOS_INPUTS))
 def test_db_guard_is_linear_on_10k_worst_case_inputs(db, name):
-    """B4B5:s3 - the trigger functions finish each worst-case input in < 50 ms (server-side clock)."""
+    """B4B5:s3 - the trigger functions finish each worst-case input in < 100 ms. B6:t1 - measured on the
+    client around the statement: a server-side clock_timestamp() - statement_timestamp() in the same SELECT
+    reads 0 for the first executions on a connection (the IMMUTABLE calls are folded before it starts)."""
     from test_secret_guard import REDOS_INPUTS
 
     value = REDOS_INPUTS[name]
+    started = time.perf_counter()
     row = db.execute(
-        "SELECT msm_is_secret_value(%(v)s) = %(py)s, msm_is_secret_key(%(v)s) = %(pyk)s,"
-        " extract(epoch FROM clock_timestamp() - statement_timestamp())",
+        "SELECT msm_is_secret_value(%(v)s) = %(py)s, msm_is_secret_key(%(v)s) = %(pyk)s",
         {"v": value, "py": secret_guard.is_secret_value(value), "pyk": secret_guard.is_secret_key(value)},
     ).fetchone()
+    elapsed = time.perf_counter() - started
     assert row[0] and row[1], "Python and the DB disagree"
-    assert float(row[2]) < 0.05, f"{name}: {float(row[2]) * 1000:.1f} ms"
+    assert 0 < elapsed < 0.1, f"{name}: {elapsed * 1000:.1f} ms"

@@ -210,8 +210,10 @@ def test_audit_parse_error_never_echoes_the_line():
         '{"ts":"t","action":"x","n":NaN}',
         '{"ts":"t","action":"x","n":Infinity}',
         '{"ts":"t","action":"x","n":' + "[" * 100000 + "]" * 100000 + "}",
+        '{"ts":"t","action":"x","n":1e999}',
+        '{"ts":"t","action":"x","n":[-1e999]}',
     ],
-    ids=["lone_surrogate", "nan", "infinity", "deep_nesting"],
+    ids=["lone_surrogate", "nan", "infinity", "deep_nesting", "overflow", "neg_overflow"],
 )
 def test_malformed_audit_lines_raise_parse_error(raw):
     with pytest.raises(ParseError) as exc:
@@ -219,7 +221,7 @@ def test_malformed_audit_lines_raise_parse_error(raw):
     assert exc.value.line_no == AUDIT.count("\n") + 1
 
 
-@pytest.mark.parametrize("value", ["NaN", "-Infinity", "[" * 100000 + "]" * 100000])
+@pytest.mark.parametrize("value", ["NaN", "-Infinity", "[" * 100000 + "]" * 100000, "1e999", "[-1e999]"])
 def test_malformed_registry_values_raise_parse_error(value):
     text = REGISTRY.replace("version: 1", f"version: {value}", 1)
     assert text != REGISTRY

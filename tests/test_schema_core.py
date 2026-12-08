@@ -55,6 +55,19 @@ def test_entity_types_are_seeded_with_required_facts(db):
         )
 
 
+def test_every_service_kind_of_the_import_snapshot_is_a_seeded_entity_type(db):
+    """T24B-FFIX-2: service.kind is an FK to entity_type; the builder emits kind llm-endpoint."""
+    expected = json.loads(
+        (Path(__file__).resolve().parent / "fixtures" / "synthetic" / "expected_snapshot.json").read_text(
+            "utf-8"
+        )
+    )
+    kinds = {s["kind"] for s in expected["services"]}
+    assert "llm-endpoint" in kinds
+    seeded = dict(db.execute("SELECT name, applies_to FROM entity_type"))
+    assert all(seeded.get(k) == "service" for k in kinds), kinds - set(seeded)
+
+
 def test_updated_at_is_touched_on_update(db):
     hid = f.host(db, "mr-alpha-server")
     before = db.execute("SELECT updated_at FROM host WHERE id = %s", (hid,)).fetchone()[0]
@@ -401,6 +414,61 @@ def test_ssh_defaults_slot_follows_the_renderer_grammar(db, body):
         )
 
 
+# B6:c1a - array literals with a lower bound other than 1 or two dimensions must not hide lines from the rule.
+ODD_SHAPED_DEFAULTS = [
+    '[0:1]={"    ProxyCommand evil","Host *"}',
+    '[-1:1]={"Match all","    ProxyCommand evil","Host *"}',
+    '{{"Host *","    ProxyCommand evil"}}',
+    '{{"Match all","    ProxyCommand evil"}}',
+    '[2:3]={"Host *","    User svcuser"}',
+    '{{"Host *","    User svcuser"}}',
+]
+
+
+@pytest.mark.parametrize("literal", ODD_SHAPED_DEFAULTS)
+def test_ssh_defaults_slot_refuses_arrays_that_are_not_one_based_and_one_dimensional(db, literal):
+    with pytest.raises(errors.CheckViolation):
+        db.execute(
+            "INSERT INTO artifact_text (artifact, slot, body) VALUES ('ssh_config', 'defaults', %s::text[])",
+            (literal,),
+        )
+
+
+@pytest.mark.parametrize(
+    "literal",
+    ['[0:0]={"# a"}', '{{"# a","# b"}}', '[3:4]={"# a","# b"}'],
+)
+def test_every_grammar_checked_text_array_must_be_one_based_and_one_dimensional(db, literal):
+    hid = f.host(db, "mr-alpha-server")
+    gid = db.execute("SELECT group_id FROM host WHERE id = %s", (hid,)).fetchone()[0]
+    name_literal = literal.replace('"# a"', '"mr-alpha-server"').replace('"# b"', '"mr-alpha"')
+    statements = [
+        (
+            "INSERT INTO artifact_text (artifact, slot, body) VALUES ('ssh_config', 'header', %s::text[])",
+            literal,
+        ),
+        ("UPDATE host_group SET ssh_comment = %s::text[] WHERE id = " + str(gid), literal),
+        ("UPDATE host_group SET vault_intro = %s::text[] WHERE id = " + str(gid), literal),
+        ("UPDATE host_group SET vault_columns = %s::text[] WHERE id = " + str(gid), literal),
+        (
+            "INSERT INTO artifact_entry (artifact, host_id, names, comment_before) "
+            f"VALUES ('ssh_config', {hid}, '{{mr-alpha-server}}', %s::text[])",
+            literal,
+        ),
+        (
+            f"INSERT INTO artifact_entry (artifact, host_id, names) VALUES ('ssh_sudo', {hid}, %s::text[])",
+            name_literal,
+        ),
+        (
+            "INSERT INTO entity_type (name, applies_to, required_facts) VALUES ('x', 'host', %s::text[])",
+            literal.replace('"# a"', '"hardware.cpu"').replace('"# b"', '"os.kernel"'),
+        ),
+    ]
+    for sql, value in statements:
+        with pytest.raises(errors.CheckViolation), db.transaction():
+            db.execute(sql, (value,))
+
+
 def test_ssh_defaults_slot_accepts_host_star_with_allowed_options(db):
     db.execute(
         "INSERT INTO artifact_text (artifact, slot, body) VALUES ('ssh_config', 'defaults', %s)",
@@ -415,3 +483,11 @@ def test_host_group_stores_the_ssh_blank_line_layout(db):
         is True
     )
     db.execute("UPDATE host_group SET ssh_blank_after_comment = false WHERE id = %s", (gid,))
+
+
+def test_server_groups_artifact_entries_store_no_comment_lines(db):
+    """B6:c1b - a '#' line rendered into Markdown would open a heading."""
+    hid = f.host(db, "mr-alpha-server")
+    with pytest.raises(errors.CheckViolation):
+        f.artifact_entry(db, hid, "server_groups", [], comment_before=["## x"])
+    f.artifact_entry(db, hid, "server_groups", [])

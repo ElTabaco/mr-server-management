@@ -16,7 +16,7 @@ import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from msm_inventory.parsers.errors import ParseError, refuse_constant
+from msm_inventory.parsers.errors import ParseError, finite_float, refuse_constant
 
 __all__ = ["COLUMN_KEYS", "AuditLine", "canonical", "natural_key", "parse"]
 
@@ -77,7 +77,9 @@ def parse(text: str, known_hosts: Mapping[str, str] | None = None) -> list[Audit
         if raw.strip() == "":
             raise ParseError(line_no, "blank audit line")
         try:
-            line = json.loads(raw, object_pairs_hook=_object_pairs, parse_constant=refuse_constant)
+            line = json.loads(
+                raw, object_pairs_hook=_object_pairs, parse_constant=refuse_constant, parse_float=finite_float
+            )
         except (ValueError, RecursionError):
             raise ParseError(line_no, "audit line is not valid JSON") from None
         if not isinstance(line, dict):

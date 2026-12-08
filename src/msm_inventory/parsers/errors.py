@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 __all__ = ["ParseError"]
 
 
@@ -17,3 +19,11 @@ class ParseError(ValueError):
 def refuse_constant(name: str) -> None:
     """json.loads(parse_constant=...): NaN/Infinity are not JSON (and not portable to jsonb) - B4B5:r9."""
     raise ValueError(f"non-finite JSON constant {name}")
+
+
+def finite_float(text: str) -> float:
+    """json.loads(parse_float=...): a literal overflowing to inf (1e999) is refused like Infinity, B6:n2."""
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError("non-finite JSON number")
+    return value

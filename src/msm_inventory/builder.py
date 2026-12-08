@@ -8,15 +8,23 @@ Precedence (plan 1.3; the first source that has a value wins, every differing va
     host.name            registry `name` -> SSH Host pattern -> vault Host cell
     primary interface ip registry `ip` -> SSH `HostName` (only if an IPv4) -> vault IP cell
     host.group           registry `group` -> SSH group block -> vault section
-A host is identified across sources by any of its names: a source entry whose patterns contain a known host
-name, alias or IP belongs to that host; an entry whose first pattern is not the chosen name is a `name`
-conflict. Hosts found only in a later source are added in that source's order.
+A host is identified across sources by its names first: a source entry whose names (first pattern,
+aliases, other patterns) contain a known host name or alias belongs to that host; only an entry none of
+whose names is known is matched by an IPv4 that exactly one host owns. An entry whose first pattern is not
+the chosen name is a `name` conflict. Hosts found only in a later source are added in that source's order.
+One source never merges two of its own entries (B6:b1): an entry whose names point to two hosts, or whose
+own first name belongs to a host that already has an entry from the same source, raises BuildError; an
+entry that only SHARES an alias or IP with another entry of its source stays a host of its own (its lock
+state included) and is listed in Report.ambiguous, as is every token of an entry owned by another host.
 Derived: aliases (registry), SSH options and `is_container_host` (HostName host.containers.internal) from
 the SSH config, access (ssh :22 when the host has an SSH Host block; else an `adb` Access cell -> adb :5555),
-sudo secret NAME and password_login from ssh-sudo, artifact entries (sort_order = position * 10: per group for
+sudo secret NAME and password_login from ssh-sudo (each entry attached to exactly one host; an entry that
+matches no host is listed in Report.orphan_sudo_entries, one that matches several hosts or a host that already
+has an entry in Report.ambiguous; a host with an entry but no SSH Host block gets its ssh access row from the
+entry), artifact entries (sort_order = position * 10: per group for
 the SSH config and the vault table, file-wide for ssh-sudo and the registry), vault rows (cells except
 Host/IP/User, which are derived), role (the host's `Role/Status` or `Role` table cell, sourced
-import:server_groups), doc links (one vault link `Projects/Server-Groups#<heading>` per `### <host>` heading),
+import:server_groups), doc links (one vault link `Projects/Server-Groups#<heading text>` per host heading),
 groups (description = first SSH group comment line; `hard_restriction` = a 'HARD: ' line; `usage_rule` = the
 first other line after the description, taken as written - the real comments carry no marker that tells a
 rule from a remark; vault heading/intro/columns; SSH blank-line layout).
@@ -100,6 +108,10 @@ class Conflict:
 class Report:
     conflicts: list[Conflict] = field(default_factory=list)
     orphan_audit_hosts: list[str] = field(default_factory=list)
+    # {artifact, entry, shares, with}: an entry of ARTIFACT (named ENTRY) shares the name/alias/IP SHARES with
+    # the host WITH; it is kept apart (B6:b1) or, for ssh-sudo, not attached (B6:b3)
+    ambiguous: list[dict] = field(default_factory=list)
+    orphan_sudo_entries: list[str] = field(default_factory=list)  # first pattern of an entry matching no host
 
 
 @dataclass
@@ -118,6 +130,7 @@ class _Host:
     reg: dict | None = None
     llm: LlmRecord | None = None
     llm_order: int = 0
+    sudo: tuple | None = None  # (SudoEntry, index)
 
 
 def _is_ipv4(value: object) -> bool:
@@ -134,6 +147,7 @@ class _Builder:
         self.report = Report()
         self.hosts: list[_Host] = []
         self.by_token: dict[str, _Host] = {}
+        self.shared: set[str] = set()  # tokens that more than one entry names (never used to resolve an IP)
         sg = sources.server_groups
         self.links = doc_links(sg, VAULT_NOTE) if sg is not None else {}
 
@@ -142,22 +156,54 @@ class _Builder:
 
     # ------------------------------------------------------------------ identity
 
-    def _find(self, tokens: list[str]) -> _Host | None:
-        return next((self.by_token[t] for t in tokens if t in self.by_token), None)
+    def _ambiguous(self, artifact: str, entry: str, token: str, other: _Host) -> None:
+        item = {"artifact": artifact, "entry": entry, "shares": token, "with": other.name}
+        if item not in self.report.ambiguous:
+            self.report.ambiguous.append(item)
 
-    def _add(self, name: str, order: tuple[int, int], tokens: list[str]) -> _Host:
-        host = _Host(name=name, order=order)
-        self.hosts.append(host)
-        for t in [name, *tokens]:
-            self.by_token.setdefault(t, host)
-        return host
+    def _resolve(self, artifact: str, first: str, tokens: list[str]) -> tuple[_Host | None, list[str]]:
+        """(host the entry belongs to or None, tokens it shares with an existing host it is kept apart from).
+        Names first; an IPv4 only when no name is known, exactly one host owns it and it is not shared."""
+        names = [t for t in [first, *tokens] if not _is_ipv4(t)]
+        ips = [t for t in [first, *tokens] if _is_ipv4(t)]
+        hits: list[_Host] = []
+        for t in names:
+            h = self.by_token.get(t)
+            if h is not None and h not in hits:
+                hits.append(h)
+        if len(hits) > 1:
+            raise BuildError(f"one {artifact} entry names two hosts")
+        if hits:
+            host = hits[0]
+            if artifact not in host.names:
+                return host, []
+            if self.by_token.get(first) is host:
+                raise BuildError(f"two {artifact} entries name one host")
+            return None, [t for t in names if self.by_token.get(t) is host]
+        owners = {id(self.by_token[t]): self.by_token[t] for t in ips if t in self.by_token}
+        if len(owners) == 1 and not any(t in self.shared for t in ips):
+            host = next(iter(owners.values()))
+            if artifact not in host.names:
+                return host, []
+        return None, [t for t in ips if t in self.by_token]
+
+    def _register(self, host: _Host, artifact: str, entry: str, tokens: list[str]) -> None:
+        for t in tokens:
+            owner = self.by_token.setdefault(t, host)
+            if owner is not host:
+                self.shared.add(t)
+                self._ambiguous(artifact, entry, t, owner)
 
     def _attach(self, artifact: str, first: str, tokens: list[str], order: tuple[int, int]) -> _Host:
-        host = self._find([first, *tokens])
+        host, shared = self._resolve(artifact, first, tokens)
         if host is None:
-            host = self._add(first, order, tokens)
-        for t in tokens:
-            self.by_token.setdefault(t, host)
+            for t in shared:
+                self.shared.add(t)
+                self._ambiguous(artifact, first, t, self.by_token[t])
+            host = _Host(name=first, order=order)
+            self.hosts.append(host)
+            self._register(host, artifact, first, [first])
+        self._register(host, artifact, first, tokens)
         host.names[artifact] = first
         return host
 
@@ -199,27 +245,60 @@ class _Builder:
         if self.src.llm_registry is not None:
             for i, rec in enumerate(self.src.llm_registry.records):
                 self._attach_llm(rec, i)
+        if self.src.ssh_sudo is not None:
+            self._attach_sudo()
+
+    def _attach_sudo(self) -> None:
+        """Each ssh-sudo entry belongs to exactly one host (B6:b3): the host whose name is one of the entry's
+        names, or whose name/alias is the entry's first name."""
+        for i, entry in enumerate(self.src.ssh_sudo.entries):
+            first = entry.names[0]
+            cands = [h for h in self.hosts if h.name in entry.names or first in (h.name, *h.aliases)]
+            if not cands:
+                if first not in self.report.orphan_sudo_entries:
+                    self.report.orphan_sudo_entries.append(first)
+            elif len(cands) > 1:
+                for h in cands:
+                    self._ambiguous("ssh_sudo", first, first, h)
+            elif cands[0].sudo is not None:
+                host = cands[0]
+                self._ambiguous(
+                    "ssh_sudo", first, first if first in (host.name, *host.aliases) else host.name, host
+                )
+            else:
+                cands[0].sudo = (entry, i)
 
     def _attach_llm(self, rec: LlmRecord, i: int) -> None:
         server = rec.record.get("server")
         server = server if isinstance(server, dict) else {}
         ip = server.get("host") if _is_ipv4(server.get("host")) else None
         ssh = server.get("ssh") if isinstance(server.get("ssh"), str) else None
-        tokens = [t for t in (rec.record_name, ip, ssh) if t]
-        host = self._find(tokens)
+        tokens = [t for t in (ssh, ip) if t]
+        host, shared = self._resolve("llm_registry", rec.record_name, tokens)
         if host is None:
-            host = self._add(rec.record_name, (3, i), tokens)
+            for t in shared:
+                self.shared.add(t)
+                self._ambiguous("llm_registry", rec.record_name, t, self.by_token[t])
+            host = _Host(name=rec.record_name, order=(3, i))
+            self.hosts.append(host)
+            self._register(host, "llm_registry", rec.record_name, [rec.record_name, *tokens])
         if host.llm is not None:
             raise BuildError("two LLM records belong to one host")
         host.llm, host.llm_order = rec, i
         if ip is not None:
             host.ips["llm_registry"] = ip
 
-    def choose(self, host: _Host, what: str, values: dict) -> tuple[object, str | None]:
+    def choose(
+        self, host: _Host, what: str, values: dict, carried: object = None
+    ) -> tuple[object, str | None]:
+        """First present value in precedence order; a differing value is a Conflict whose `chosen` is the
+        value the snapshot carries (CARRIED when the caller fixes it, e.g. the host name)."""
         present = {k: v for k, v in values.items() if v is not None}
         if not present:
             return None, None
         artifact, chosen = next(iter(present.items()))
+        if carried is not None:
+            chosen = carried
         if len(set(map(str, present.values()))) > 1:
             self.report.conflicts.append(Conflict(f"hosts.{host.name}.{what}", present, chosen))
         return chosen, artifact
@@ -227,7 +306,7 @@ class _Builder:
     # ------------------------------------------------------------------ parts
 
     def host(self, h: _Host) -> dict:
-        self.choose(h, "name", h.names)
+        self.choose(h, "name", h.names, carried=h.name)
         ip, ip_from = self.choose(h, "ip", h.ips)
         group, _ = self.choose(h, "group", h.groups)
         out: dict = {
@@ -359,21 +438,26 @@ class _Builder:
 
     def _sudo(self, h: _Host, out: dict) -> None:
         sudo = self.src.ssh_sudo
-        if sudo is None:
+        if sudo is None or h.sudo is None:
             return
-        tokens = {h.name, *h.aliases}
-        for i, entry in enumerate(sudo.entries):
-            if h.name in entry.names or (entry.names[0] in tokens):
-                out["artifacts"]["ssh_sudo"] = {
-                    "sort_order": (i + 1) * 10,
-                    "names": list(entry.names),
-                    "comment_before": list(entry.comment_before),
-                }
-                ssh = next((a for a in out["access"] if a["protocol"] == "ssh"), None)
-                if ssh is not None:
-                    ssh["sudo_secret_ref"] = entry.secret_name
-                    ssh["password_login"] = entry.secret_name in sudo.password_login
-                return
+        entry, i = h.sudo
+        out["artifacts"]["ssh_sudo"] = {
+            "sort_order": (i + 1) * 10,
+            "names": list(entry.names),
+            "comment_before": list(entry.comment_before),
+        }
+        ssh = next((a for a in out["access"] if a["protocol"] == "ssh"), None)
+        if ssh is None:  # no SSH Host block: the entry itself says the host is reached over ssh
+            ssh = {
+                "protocol": "ssh",
+                "port": SSH_PORT,
+                "credential_ref": None,
+                "sudo_secret_ref": None,
+                "password_login": False,
+            }
+            out["access"].append(ssh)
+        ssh["sudo_secret_ref"] = entry.secret_name
+        ssh["password_login"] = entry.secret_name in sudo.password_login
 
     def _vault(self, h: _Host, out: dict) -> None:
         if h.row is None:
@@ -406,14 +490,13 @@ class _Builder:
         sections: dict[str, GroupSection] = {}
         for section in sg.groups if sg is not None else []:
             sections.setdefault(section.heading[3:].strip(), section)
-        names = [g.name for g in ssh.groups] if ssh is not None else []
-        names += [n for n in sections if n not in names]
-        names += [
-            h.groups.get("lock_registry") for h in self.hosts if h.groups.get("lock_registry") not in names
-        ]
+        ordered = [g.name for g in ssh.groups] if ssh is not None else []
+        ordered += list(sections)
+        ordered += [h.groups.get("lock_registry") for h in self.hosts]
+        names = [n for n in dict.fromkeys(ordered) if n is not None]  # B6:b2: each group once, first position
         ssh_groups = {g.name: g for g in ssh.groups} if ssh is not None else {}
         out = []
-        for i, name in enumerate(n for n in names if n is not None):
+        for i, name in enumerate(names):
             g = ssh_groups.get(name)
             texts = [line[1:].strip() for line in (g.comment if g else [])]
             group: dict = {

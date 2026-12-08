@@ -161,6 +161,24 @@ def test_exception_ids_and_field_keys_are_checked(db):
         db.execute("INSERT INTO lock_exception (id, fields) VALUES ('ok', '[]')")
 
 
+@pytest.mark.parametrize("literal", ['[0:0]={"a"}', '{{"a","b"}}', '[2:2]={"a"}'])
+def test_order_arrays_must_be_one_based_and_one_dimensional(db, literal):
+    """B6:c1a - the key-order arrays are rendered positionally, so their shape is checked like 0001's."""
+    hid = f.host(db, "mr-alpha-server")
+    db.execute("INSERT INTO lock_exception (id) VALUES ('ex')")
+    statements = [
+        "INSERT INTO lock_exception (id, field_order) VALUES ('ex2', %s::text[])",
+        "INSERT INTO lock_exception_lane (exception_id, lane, host_id, keys) "
+        f"VALUES ('ex', 'main', {hid}, %s::text[])",
+        f"INSERT INTO host_lock (host_id, extra_order) VALUES ({hid}, %s::text[])",
+        "INSERT INTO lock_audit (ts_text, action, source, natural_key, key_order) "
+        f"VALUES ('t', 'unlock', 'import', '{NK}', %s::text[])",
+    ]
+    for sql in statements:
+        with pytest.raises(errors.CheckViolation), db.transaction():
+            db.execute(sql, (literal,))
+
+
 def test_backup_run_shape(db):
     db.execute(
         "INSERT INTO backup_run (started_at, file_name, status, sha256) VALUES (now(), 'msm.dump', 'ok', %s)",

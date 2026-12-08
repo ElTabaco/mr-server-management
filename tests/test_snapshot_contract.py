@@ -371,3 +371,17 @@ def test_groups_carry_the_ssh_blank_line_layout():
     assert snapshot.validate(doc) == []
     doc["groups"][0]["ssh_blank_after_comment"] = "no"
     assert [i.path for i in snapshot.validate(doc)] == ["$.groups[0].ssh_blank_after_comment"]
+
+
+def test_server_groups_artifact_comments_must_be_empty():
+    """B6:c1b - a '#' line in Markdown is a heading, not an inert comment: never stored for the vault."""
+    doc = snapshot.normalize(minimal())
+    doc["hosts"][0]["artifacts"]["server_groups"] = {
+        "sort_order": 10,
+        "names": [],
+        "comment_before": ["## x"],
+    }
+    paths = {i.path for i in snapshot.validate(doc)}
+    assert "$.hosts[0].artifacts.server_groups.comment_before" in paths
+    doc["hosts"][0]["artifacts"]["server_groups"]["comment_before"] = []
+    assert snapshot.validate(doc) == []
