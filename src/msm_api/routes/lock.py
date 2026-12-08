@@ -11,7 +11,9 @@
 - POST /v1/hosts/{name}/lock/relock {by, reason?}: UNLOCKED -> LOCKED (unlocked_* cleared) with the line
   {ts, action: relock, host, by, previous_state, previous_task[, reason]}; an already LOCKED host -> 200
   {changed: false}, nothing written (a replayed queued relock is idempotent).
-- POST /v1/lock/relock-all {by, reason?}: every UNLOCKED host as above, each line with "all": true.
+- POST /v1/lock/relock-all {by, reason?}: every UNLOCKED host as above, each line with "all": true; best
+  effort per host (B9:r8): each step runs in a savepoint, a vanished host or a database error of one step is
+  listed as {host, changed: false, error} and the others are relocked; never 404.
 - Answers of a change: {host, state, lock_seq, changed, line, natural_key} - `line` is the journal line in
   key order, so lockops can append exactly that line to the local audit.log (its natural key then matches).
 - POST /v1/lock/audit {lines: [{line, natural_key}]}: local audit.log lines (source local), idempotent by
@@ -19,7 +21,10 @@
   line's host (name or alias) links host_id, an unknown host is stored with host_id NULL. A pushed line never
   changes a lock state. Any bad line -> 422 and nothing is stored. -> {stored, known}.
 - POST /v1/lock/audit/known {natural_keys: [...]} -> {"known": [the stored subset, request order]}.
-Changes serialise on an advisory transaction lock; the n of a new natural key counts identical lines.
+- task / authorization need a letter or digit (B9:r9); pushed line keys are text-checked and a bad or
+  secret-shaped key is reported at its parent path; unknown body keys are never echoed (B9:r6).
+Changes serialise on an advisory transaction lock; the n of a new natural key is the highest stored n of the
+same digest + 1 (B9:r7). `journal()` appends the host-less exception lines of the exception routes (B9-D1).
 """
 
 from __future__ import annotations
@@ -86,20 +91,28 @@ def _issue(path: str, kind: str, reason: str) -> dict:
     return {"path": path, "kind": kind, "reason": reason}
 
 
+def has_text(text: str) -> bool:
+    """B9:r9: a required text (task, authorization) holds at least one letter or digit - whitespace,
+    zero-width characters and punctuation alone are blank. The text itself is kept verbatim."""
+    return any(ch.isalnum() for ch in text)
+
+
+def loc_path(error: dict) -> str:
+    """The issue path of a pydantic error; the key of an unknown body key is replaced by a fixed token (B9:r6:
+    an unknown key may be secret-shaped and is never echoed)."""
+    loc = list(error["loc"])
+    if error.get("type") == "extra_forbidden" and loc:
+        loc[-1] = "<unknown key>"
+    return "$" + "".join(f"[{p}]" if isinstance(p, int) else f".{p}" for p in loc)
+
+
 def _parse(model, body: object) -> dict:
     if not isinstance(body, dict):
         raise _Refused(422, "invalid-request", issues=[_issue("$", "structure", "an object")])
     try:
         return model.model_validate(body).model_dump()
     except ValidationError as exc:
-        issues = [
-            _issue(
-                "$" + "".join(f"[{p}]" if isinstance(p, int) else f".{p}" for p in e["loc"]),
-                "structure",
-                e["msg"],
-            )
-            for e in exc.errors()
-        ]
+        issues = [_issue(loc_path(e), "structure", e["msg"]) for e in exc.errors()]
         raise _Refused(422, "invalid-request", issues=issues) from None
 
 
@@ -109,7 +122,7 @@ def _texts(values: dict, required: tuple = ()) -> None:
     for k, value in values.items():
         if value is None:
             continue
-        if k in required and not value.strip():
+        if k in required and not has_text(value):
             issues.append(_issue(f"$.{k}", "required", "must not be blank"))
             continue
         try:
@@ -141,20 +154,53 @@ def _state(conn, hid: int) -> tuple[str, str | None, int]:
     return row if row is not None else ("LOCKED", None, 0)
 
 
-def _change(conn, hid: int, name: str, new: tuple, line: dict) -> dict:
-    """msm_lock_change: NEW = (state, unlocked_for, unlocked_by_text, unlocked_at_text) + the journal LINE."""
+def next_natural_key(conn, line: dict) -> str:
+    """sha256(canonical LINE) + ":" + (the highest stored n of that digest + 1) - B9:r7: a pushed key may
+    leave a gap (digest:2 without digest:1), so count(*) + 1 could collide. Callers hold LOCK_TX."""
     digest = hashlib.sha256(canonical(line).encode("utf-8")).hexdigest()
     n = conn.execute(
-        "SELECT count(*) FROM lock_audit WHERE natural_key LIKE %s", (digest + ":%",)
+        "SELECT coalesce(max(split_part(natural_key, ':', 2)::bigint), 0) FROM lock_audit"
+        " WHERE natural_key LIKE %s",
+        (digest + ":%",),
     ).fetchone()[0]
-    nkey = f"{digest}:{n + 1}"
+    return f"{digest}:{n + 1}"
+
+
+def _audit_columns(line: dict, nkey: str) -> dict:
     audit = {col: line.get(key) for key, col in COLUMN_KEYS.items()}
-    audit |= {
+    return audit | {
         "details": {k: x for k, x in line.items() if k not in COLUMN_KEYS},
         "key_order": list(line),
         "source": "api",
         "natural_key": nkey,
     }
+
+
+def journal(conn, line: dict) -> str:
+    """Append a host-less journal LINE (source api, host_id NULL) - the exception-add / -update / -remove
+    rows of the exception routes (B9-D1). Takes LOCK_TX itself; returns the natural key."""
+    conn.execute(LOCK_TX)
+    nkey = next_natural_key(conn, line)
+    a = _audit_columns(line, nkey)
+    conn.execute(
+        "INSERT INTO lock_audit (ts_text, action, host_text, by_user, task, authorization_text,"
+        " previous_state, previous_task, exception_id, host_id, details, key_order, source, natural_key)"
+        " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, NULL, %s, %s, %s, %s)",
+        (
+            *(a[c] for c in COLUMN_KEYS.values()),
+            Jsonb(a["details"]),
+            a["key_order"],
+            a["source"],
+            a["natural_key"],
+        ),
+    )
+    return nkey
+
+
+def _change(conn, hid: int, name: str, new: tuple, line: dict) -> dict:
+    """msm_lock_change: NEW = (state, unlocked_for, unlocked_by_text, unlocked_at_text) + the journal LINE."""
+    nkey = next_natural_key(conn, line)
+    audit = _audit_columns(line, nkey)
     state, seq = conn.execute(
         "SELECT * FROM msm_lock_change(%s, %s, %s, %s, %s, %s)", (hid, *new, Jsonb(audit))
     ).fetchone()
@@ -245,6 +291,22 @@ def relock(request: Request, name: str, body: dict = Body(...)):  # noqa: B008
     return _run(write)
 
 
+STEP_ERRORS = (psycopg.errors.IntegrityError, psycopg.errors.DataError, psycopg.errors.RaiseException)
+
+
+def _relock_one(conn, hid: int, name: str, by: str, reason: str | None) -> dict:
+    """One relock-all step in its own savepoint (B9:r8: best effort per host). A host that vanished
+    meanwhile or a database error of this step is reported in the result list ({host, changed: false,
+    error}); the other hosts are relocked anyway, and the route never answers host-not-found."""
+    try:
+        with conn.transaction():
+            return _relock(conn, hid, name, by, reason, every=True)
+    except psycopg.errors.NoDataFound:
+        return {"host": name, "changed": False, "error": "host-not-found"}
+    except STEP_ERRORS as exc:
+        return {"host": name, "changed": False, "error": "db-error", "sqlstate": exc.sqlstate}
+
+
 @router.post("/lock/relock-all", summary="Relock every UNLOCKED host")
 def relock_all(request: Request, body: dict = Body(...)):  # noqa: B008
     def write():
@@ -256,10 +318,18 @@ def relock_all(request: Request, body: dict = Body(...)):  # noqa: B008
                 "SELECT h.id, h.name FROM host h JOIN host_lock l ON l.host_id = h.id"
                 " WHERE l.state = 'UNLOCKED' ORDER BY h.name"
             ).fetchall()
-            done = [_relock(conn, hid, real, data["by"], data["reason"], every=True) for hid, real in hosts]
+            done = [_relock_one(conn, hid, real, data["by"], data["reason"]) for hid, real in hosts]
         return {"relocked": done}
 
     return _run(write)
+
+
+def _key_ok(key: str) -> bool:
+    try:
+        v.check_text(key)
+    except v.ValidationError:
+        return False
+    return not secret_guard.is_secret_value(key)
 
 
 def _check_line(i: int, entry: dict) -> list[dict]:
@@ -284,6 +354,9 @@ def _check_line(i: int, entry: dict) -> list[dict]:
                 leaves(item, f"{path}[{j}]")
         elif isinstance(value, dict):
             for k, item in value.items():
+                if not _key_ok(k):  # B9:r6: a bad or secret-shaped key is reported at the parent path
+                    issues.append(_issue(path, "key", "a key is not single-line text or is secret-shaped"))
+                    continue
                 leaves(item, f"{path}.{k}")
 
     leaves(line, f"{p}.line")

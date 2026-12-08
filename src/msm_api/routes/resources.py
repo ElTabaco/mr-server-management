@@ -13,11 +13,17 @@ links, events, lock exceptions, settings, artifact texts and POST /v1/migration/
 - Services: fact values (namespace, argo_app, endpoint_url, lb_ip, port, protocol, repo_url, status,
   attributes.<k>) that are new or changed get the client's `sources` entry, else the api stamp (c2-e5; a
   re-sent stored source of a changed value is stale and replaced). `kind` must be a service entity type.
-- Events: POST/GET/DELETE; kinds `migration` (written by the database functions) and `llm-history` (part of
-  an LLM record, T17) are reserved: POST -> 422 reserved-kind, DELETE -> 409 reserved-kind.
+- Events: POST/GET/DELETE; kinds `migration` (written by the database functions), `llm-history` (part of
+  an LLM record, T17), `llm-authorization` (T17) and `rename` (B8) are reserved: POST -> 422 reserved-kind,
+  DELETE -> 409 reserved-kind.
 - Exceptions: create / update `fields` (+ field_order = a permutation of the field keys, default: body order;
   sort_order default max + 10); lanes are recomputed by msm_inventory.lanes over every host's tokens and
-  stored in lock_exception_lane in the same transaction.
+  stored in lock_exception_lane in the same transaction. B9-D1 (the owner's server-lock journal): create,
+  update and DELETE (revoke) need a non-blank `authorization` (optional `by`, default "api") and write ONE
+  lock_audit row in the same transaction - action exception-add / exception-update / exception-remove,
+  exception_id, host_id NULL, source api; line {ts, action, exception_id, by, authorization[, fields]}. The
+  answer carries `journal` {line, natural_key} so lockops can append the line locally; an identical PUT
+  changes nothing and writes no row (journal null).
 - Settings: `lock.*` and every `migration.*` key except `migration.switched` are read-only (422
   read-only-setting, a2). `migration.switched` only false -> true here (a boolean; true -> false -> 422
   use-unswitch). Other keys: any JSON value (secret_guard applies).
@@ -47,6 +53,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from msm_api import mentions, snapshot_io
 from msm_api.errors import db_error
 from msm_api.models import Source
+from msm_api.routes.lock import has_text, journal, loc_path
 from msm_inventory import lanes, secret_guard, snapshot
 from msm_inventory import validate as v
 
@@ -149,10 +156,17 @@ class ExceptionWrite(_Strict):
     fields: dict
     field_order: list[str] | None = None
     sort_order: int | None = None
+    authorization: str | None = None
+    by: str | None = None
 
 
 class ExceptionCreate(ExceptionWrite):
     id: str
+
+
+class ExceptionDelete(_Strict):
+    authorization: str | None = None
+    by: str | None = None
 
 
 class ArtifactTextWrite(_Strict):
@@ -180,14 +194,7 @@ def _parse(model, body: object, error: str) -> dict:
     try:
         return model.model_validate(body).model_dump()
     except ValidationError as exc:
-        issues = [
-            _issue(
-                "$" + "".join(f"[{p}]" if isinstance(p, int) else f".{p}" for p in e["loc"]),
-                "structure",
-                e["msg"],
-            )
-            for e in exc.errors()
-        ]
+        issues = [_issue(loc_path(e), "structure", e["msg"]) for e in exc.errors()]
         raise _Refused(422, error, issues=issues) from None
 
 
@@ -828,11 +835,42 @@ def get_exception(request: Request, exc_id: str):
     return exc or JSONResponse({"error": "exception-not-found"}, status_code=404)
 
 
-@router.post("/exceptions", status_code=201, summary="Create a lock exception (lanes computed)")
+def _exc_authorization(data: dict) -> None:
+    """B9-D1: an exception change needs a non-blank authorization (a letter or digit, single-line, no secret
+    shape) like an unlock; `by` (default "api") is single-line text. Never echoes a value."""
+    text = data["authorization"]
+    if text is None or not has_text(text):
+        raise _Refused(
+            422, "authorization-required", detail="an exception change needs a non-blank authorization"
+        )
+    if data["by"] is not None and not has_text(data["by"]):
+        raise _Refused(422, "invalid-exception", issues=[_issue("$.by", "required", "must not be blank")])
+    _texts(data, ("authorization", "by"), "invalid-exception")
+    _secrets({"authorization": text, "by": data["by"]}, "invalid-exception")
+
+
+def _exc_journal(conn, action: str, exc_id: str, data: dict, fields: dict | None = None) -> dict:
+    """One journal row (B9-D1) in the fixture audit.log line format: ts, action, exception_id, by, then the
+    authorization; add / update carry the exception's fields (field order) under `fields` - flat keys would
+    collide with the journal column keys (an exception field may be called `host`)."""
+    line = {
+        "ts": dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "action": action,
+        "exception_id": exc_id,
+        "by": data["by"] or "api",
+        "authorization": data["authorization"],
+    }
+    if fields is not None:
+        line["fields"] = fields
+    return {"line": line, "natural_key": journal(conn, line)}
+
+
+@router.post("/exceptions", status_code=201, summary="Create a lock exception (authorization; journaled)")
 def create_exception(request: Request, body: dict = Body(...)):  # noqa: B008
     def write():
         data = _parse(ExceptionCreate, body, "invalid-exception")
         exc_id = data.pop("id")
+        _exc_authorization(data)
         order = _check_exception(exc_id, data)
         with _db(request) as conn:
             if conn.execute("SELECT 1 FROM lock_exception WHERE id = %s", (exc_id,)).fetchone():
@@ -845,29 +883,54 @@ def create_exception(request: Request, body: dict = Body(...)):  # noqa: B008
                 (exc_id, Jsonb(data["fields"]), order, sort),
             )
             _store_lanes(conn, exc_id, data["fields"], order)
-            return _one(conn, "lock_exceptions", exc_id, "id")
+            entry = _exc_journal(conn, "exception-add", exc_id, data, {k: data["fields"][k] for k in order})
+            return {**_one(conn, "lock_exceptions", exc_id, "id"), "journal": entry}
 
     return _run(write)
 
 
-@router.put("/exceptions/{exc_id}", summary="Replace the fields of a lock exception (lanes recomputed)")
+@router.put("/exceptions/{exc_id}", summary="Replace a lock exception (authorization; journaled)")
 def put_exception(request: Request, exc_id: str, body: dict = Body(...)):  # noqa: B008
     def write():
         data = _parse(ExceptionWrite, body, "invalid-exception")
+        _exc_authorization(data)
         order = _check_exception(exc_id, data)
         with _db(request) as conn:
             row = conn.execute(
-                "SELECT sort_order FROM lock_exception WHERE id = %s FOR UPDATE", (exc_id,)
+                "SELECT sort_order, fields, field_order FROM lock_exception WHERE id = %s FOR UPDATE",
+                (exc_id,),
             ).fetchone()
             if row is None:
                 raise _Refused(404, "exception-not-found")
             sort = data["sort_order"] if data["sort_order"] is not None else row[0]
+            if (sort, data["fields"], order) == (row[0], row[1], list(row[2])):  # nothing changes: no row
+                return {**_one(conn, "lock_exceptions", exc_id, "id"), "journal": None}
             conn.execute(
                 "UPDATE lock_exception SET fields = %s, field_order = %s, sort_order = %s WHERE id = %s",
                 (Jsonb(data["fields"]), order, sort, exc_id),
             )
             _store_lanes(conn, exc_id, data["fields"], order)
-            return _one(conn, "lock_exceptions", exc_id, "id")
+            entry = _exc_journal(
+                conn, "exception-update", exc_id, data, {k: data["fields"][k] for k in order}
+            )
+            return {**_one(conn, "lock_exceptions", exc_id, "id"), "journal": entry}
+
+    return _run(write)
+
+
+@router.delete("/exceptions/{exc_id}", summary="Revoke a lock exception (authorization; journaled)")
+def delete_exception(request: Request, exc_id: str, body: dict = Body(...)):  # noqa: B008
+    def write():
+        data = _parse(ExceptionDelete, body, "invalid-exception")
+        _exc_authorization(data)
+        with _db(request) as conn:
+            if (
+                conn.execute("DELETE FROM lock_exception WHERE id = %s RETURNING id", (exc_id,)).fetchone()
+                is None
+            ):
+                raise _Refused(404, "exception-not-found")
+            entry = _exc_journal(conn, "exception-remove", exc_id, data)
+        return {"id": exc_id, "deleted": True, "journal": entry}
 
     return _run(write)
 
@@ -989,7 +1052,7 @@ def put_artifact_text(request: Request, slot_id: str, body: dict = Body(...)):  
 def unswitch(request: Request, body: dict = Body(...)):  # noqa: B008
     def write():
         text = _parse(Unswitch, body, "invalid-request")["authorization"]
-        if not text.strip():
+        if not has_text(text):
             raise _Refused(
                 422, "invalid-request", issues=[_issue("$.authorization", "required", "must not be blank")]
             )

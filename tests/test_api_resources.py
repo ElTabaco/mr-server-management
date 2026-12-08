@@ -14,6 +14,7 @@ from test_api_core import RO, RW, bearer, make_client
 FIX = Path(__file__).resolve().parent / "fixtures" / "synthetic"
 EXPECTED = json.loads((FIX / "expected_snapshot.json").read_text(encoding="utf-8"))
 APP_ROLE = {"kwargs": {"options": "-c role=msm_app"}}
+EXC_AUTH = "Owner: Ausnahme ok ✓ (2026-12-08)"
 
 
 @pytest.fixture
@@ -248,7 +249,8 @@ def test_exceptions_create_update_recompute_lanes_and_404(env):
                 "purpose": "example general exception",
                 "host": "mr-alpha",
                 "url": "https://example.invalid/",
-            }
+            },
+            "authorization": EXC_AUTH,
         },
     )
     assert r.status_code == 200, r.text
@@ -263,16 +265,22 @@ def test_exceptions_create_update_recompute_lanes_and_404(env):
     r = _post(
         client,
         "/exceptions",
-        {"id": "omega-review", "fields": {"a_for_review": "mr-beta", "a_url": "http://192.0.2.20/"}},
+        {
+            "id": "omega-review",
+            "fields": {"a_for_review": "mr-beta", "a_url": "http://192.0.2.20/"},
+            "authorization": EXC_AUTH,
+        },
     )
     assert r.status_code == 201, r.text
     assert r.json()["lanes"] == [{"lane": "a", "host": "mr-beta-server", "keys": ["a_for_review", "a_url"]}]
     assert r.json()["sort_order"] == 40
-    assert _post(client, "/exceptions", {"id": "omega-review", "fields": {}}).status_code == 409
-    assert _put(client, "/exceptions/no-such-exception", {"fields": {}}).status_code == 404
-    bad = {"id": "omega-bad", "fields": {"purpose": "a #b"}}
+    dup = {"id": "omega-review", "fields": {}, "authorization": EXC_AUTH}
+    assert _post(client, "/exceptions", dup).status_code == 409
+    missing = {"fields": {}, "authorization": EXC_AUTH}
+    assert _put(client, "/exceptions/no-such-exception", missing).status_code == 404
+    bad = {"id": "omega-bad", "fields": {"purpose": "a #b"}, "authorization": EXC_AUTH}
     assert _post(client, "/exceptions", bad).status_code == 422
-    order = {"id": "omega-ord", "fields": {"a": "x"}, "field_order": ["b"]}
+    order = {"id": "omega-ord", "fields": {"a": "x"}, "field_order": ["b"], "authorization": EXC_AUTH}
     assert _post(client, "/exceptions", order).status_code == 422
 
 
@@ -306,7 +314,8 @@ def test_secret_shaped_values_are_refused_without_echo(env):
     cases = [
         ("/groups", {"name": "omega", "description": token}),
         ("/events", {"kind": "note", "detail": {"note": token}}),
-        ("/exceptions", {"id": "omega-x", "fields": {"purpose": token}}),
+        ("/exceptions", {"id": "omega-x", "fields": {"purpose": token}, "authorization": "ok"}),
+        ("/exceptions", {"id": "omega-x", "fields": {"purpose": "x"}, "authorization": token}),
     ]
     for path, body in cases:
         r = _post(client, path, body)
@@ -374,3 +383,156 @@ def test_unswitch_true_to_false_with_event_then_noop_then_replace_import(env):
     assert r.json()["replaced"] is True
     unswitch_rows = admin.execute("SELECT count(*) FROM event WHERE action = 'unswitch'").fetchone()[0]
     assert unswitch_rows == 2  # host-less migration events survive the replace
+
+
+# ---------------------------------------------------------------- B9 rework: journaled exceptions (B9-D1)
+
+
+def _journal(admin) -> list:
+    return admin.execute(
+        "SELECT action, exception_id, by_user, authorization_text, host_id, source, details, key_order,"
+        " natural_key FROM lock_audit ORDER BY seq"
+    ).fetchall()
+
+
+def _exc_body(**extra) -> dict:
+    return {"id": "omega-lane", "fields": {"purpose": "omega test", "host": "mr-beta"}, **extra}
+
+
+def test_exception_create_update_delete_write_one_journal_row_each(env):
+    """B9-D1: create / update / revoke need a non-blank authorization and write exactly one journal row
+    (exception-add / -update / -remove; fixture line format: ts, action, exception_id, by, authorization, then
+    the exception fields under `fields`), host_id NULL, source api; the answer carries line + natural_key."""
+    from msm_inventory.parsers.lock_audit import natural_key
+
+    client, admin = env
+    before = len(_journal(admin))
+    r = _post(client, "/exceptions", _exc_body(authorization=EXC_AUTH, by="owner"))
+    assert r.status_code == 201, r.text
+    body = r.json()
+    rows = _journal(admin)
+    assert len(rows) == before + 1
+    action, exc_id, by, auth, hid, source, details, key_order, nkey = rows[-1]
+    assert (action, exc_id, by, auth, hid, source) == (
+        "exception-add",
+        "omega-lane",
+        "owner",
+        EXC_AUTH,
+        None,
+        "api",
+    )
+    line = body["journal"]["line"]
+    assert list(line) == key_order == ["ts", "action", "exception_id", "by", "authorization", "fields"]
+    assert line["fields"] == {"purpose": "omega test", "host": "mr-beta"} == details["fields"]
+    assert body["journal"]["natural_key"] == nkey == natural_key(line, 1)
+    assert body["lanes"] == [{"lane": "main", "host": "mr-beta-server", "keys": ["purpose", "host"]}]
+
+    r = _put(
+        client, "/exceptions/omega-lane", {"fields": {"purpose": "omega two"}, "authorization": EXC_AUTH}
+    )
+    assert r.status_code == 200, r.text
+    rows = _journal(admin)
+    assert len(rows) == before + 2 and rows[-1][:4] == ("exception-update", "omega-lane", "api", EXC_AUTH)
+    assert r.json()["journal"]["line"]["fields"] == {"purpose": "omega two"} and r.json()["lanes"] == []
+
+    r = client.request(
+        "DELETE", "/v1/exceptions/omega-lane", json={"authorization": EXC_AUTH}, headers=bearer(RW)
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["id"] == "omega-lane" and r.json()["deleted"] is True
+    rows = _journal(admin)
+    assert len(rows) == before + 3 and rows[-1][:4] == ("exception-remove", "omega-lane", "api", EXC_AUTH)
+    assert list(r.json()["journal"]["line"]) == ["ts", "action", "exception_id", "by", "authorization"]
+    assert _get(client, "/exceptions/omega-lane").status_code == 404
+    assert (
+        admin.execute(
+            "SELECT count(*) FROM lock_exception_lane WHERE exception_id = 'omega-lane'"
+        ).fetchone()[0]
+        == 0
+    )
+
+
+@pytest.mark.parametrize("auth", [None, "", "  ", "\u200b", "---"])
+def test_exception_changes_without_authorization_are_refused_unjournaled(env, auth):
+    client, admin = env
+    extra = {} if auth is None else {"authorization": auth}
+    before = _journal(admin)
+    r = _post(client, "/exceptions", _exc_body(**extra))
+    assert r.status_code == 422
+    r = _put(client, "/exceptions/example-general", {"fields": {"purpose": "changed"}, **extra})
+    assert r.status_code == 422
+    r = client.request("DELETE", "/v1/exceptions/example-general", json=extra, headers=bearer(RW))
+    assert r.status_code == 422
+    assert _journal(admin) == before
+    assert _get(client, "/exceptions/omega-lane").status_code == 404
+    assert (
+        _get(client, "/exceptions/example-general").json()["fields"]["purpose"] == "example general exception"
+    )
+
+
+def test_refused_exception_requests_write_no_journal_row(env):
+    client, admin = env
+    before = _journal(admin)
+    token = "ghp_" + "Ab1" * 12
+    cases = [
+        (
+            "POST",
+            "/exceptions",
+            {"id": "omega-bad", "fields": {"purpose": "a #b"}, "authorization": EXC_AUTH},
+        ),
+        ("POST", "/exceptions", {"id": "example-general", "fields": {}, "authorization": EXC_AUTH}),  # 409
+        ("PUT", "/exceptions/no-such-exception", {"fields": {}, "authorization": EXC_AUTH}),  # 404
+        ("DELETE", "/exceptions/no-such-exception", {"authorization": EXC_AUTH}),  # 404
+        ("POST", "/exceptions", {**_exc_body(), "authorization": token}),
+        ("DELETE", "/exceptions/example-general", {"authorization": "a\nb"}),
+    ]
+    for method, path, body in cases:
+        r = client.request(method, f"/v1{path}", json=body, headers=bearer(RW))
+        assert r.status_code in (404, 409, 422), (path, r.status_code)
+        assert token not in r.text
+    assert _journal(admin) == before
+    ro = client.request(
+        "DELETE", "/v1/exceptions/example-general", json={"authorization": EXC_AUTH}, headers=bearer(RO)
+    )
+    assert ro.status_code == 403 and _journal(admin) == before
+
+
+def test_identical_exception_put_is_a_no_op_without_journal_row(env):
+    client, admin = env
+    general = _get(client, "/exceptions/example-general").json()
+    before = _journal(admin)
+    body = {"fields": general["fields"], "field_order": general["field_order"], "authorization": EXC_AUTH}
+    r = _put(client, "/exceptions/example-general", body)
+    assert r.status_code == 200 and r.json()["journal"] is None
+    assert _journal(admin) == before
+
+
+def test_exception_lines_push_as_known_and_export_renders(env):
+    """B9-D1: lockops appends the returned line locally; its push is idempotent (known), and the export with
+    these journal rows passes snapshot.validate and renders through the lock-registry generator (T26)."""
+    from msm_inventory import snapshot
+    from msm_inventory.generators import lock_registry
+
+    client, admin = env
+    r = _post(client, "/exceptions", _exc_body(authorization=EXC_AUTH))
+    journal = r.json()["journal"]
+    r = _post(client, "/lock/audit", {"lines": [journal]})
+    assert r.status_code == 200 and r.json() == {"stored": 0, "known": 1}
+    r = _post(client, "/lock/audit/known", {"natural_keys": [journal["natural_key"]]})
+    assert r.json() == {"known": [journal["natural_key"]]}
+    doc = _get(client, "/export").json()
+    assert snapshot.validate(doc) == []
+    assert doc["lock_audit"][-1]["line"] == journal["line"]
+    text = lock_registry.render_lock_registry(doc)
+    assert '- id: "omega-lane"' in text
+
+
+def test_a_chunked_delete_body_over_the_cap_is_413():
+    """DELETE /v1/exceptions/{id} reads a body (B9-D1), so the gate caps DELETE bodies like POST/PUT."""
+    import asyncio
+
+    from test_api_core import _gate_app, _run
+
+    chunks = [b"x" * 600] * 50
+    status, pulled = asyncio.run(_run(_gate_app(), "DELETE", "/v1/exceptions/omega", bearer(RW), chunks))
+    assert status == 413 and pulled == 2

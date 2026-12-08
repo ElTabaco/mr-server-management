@@ -5,8 +5,11 @@
   "revisions": {record_name: revision}}.
 - GET /v1/llm/{record_name} -> the tagged record + ETag "<revision>"; unknown -> 404 record-not-found.
 - PUT /v1/llm/{record_name} {record, authorization?}: If-Match required (missing -> 428, not the current
-  revision -> 409 revision-mismatch). Clearing lock.workload_lock (a set value -> null/absent/"") or changing
-  lock.authorized_workload needs a non-blank `authorization` (else 422 authorization-required); each such
+  revision -> 409 revision-mismatch; If-Match is compared strongly - a weak W/ tag never matches). Clearing
+  lock.workload_lock (a set value -> JSON null or an absent key / absent `lock`) or changing
+  lock.authorized_workload needs an `authorization` with a letter or digit (else 422
+  authorization-required); `lock` must be a mapping and both keys null or text with a letter or digit - any
+  other falsy/blank value (false, 0, [], {}, "", whitespace) is 422 invalid-record (B9:r1); each such
   change is recorded as an event (kind llm-authorization, host of the record, detail {record_name, field,
   authorization: verbatim}) - not part of the record. Answer: the stored record + ETag "<revision + 1>".
 - POST /v1/llm {record_name, host, record} -> 201 + ETag "1"; record_name taken -> 409 exists; host = name or
@@ -34,6 +37,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from msm_api import mentions
 from msm_api.errors import db_error
+from msm_api.routes.lock import has_text, loc_path
 from msm_inventory import llm_record, secret_guard, yamltags
 from msm_inventory import validate as v
 
@@ -58,6 +62,7 @@ FACT_COLS = {
     "os_info": ("os_name", "os_version", "kernel", "arch"),
 }
 AUTH_KIND = "llm-authorization"
+LOCK_KEYS = ("workload_lock", "authorized_workload")
 _COLS = sql.SQL(", ").join(map(sql.Identifier, LLM_COLS))
 SELECT_ROW = sql.SQL(
     "SELECT host_id, record_name, revision, sort_order, checklist, layout, {} FROM llm_server"
@@ -103,9 +108,7 @@ def _parse(model, body: object) -> dict:
     try:
         return model.model_validate(body).model_dump()
     except ValidationError as exc:
-        issues = [
-            _issue("$" + "".join(f".{p}" for p in e["loc"]), "structure", e["msg"]) for e in exc.errors()
-        ]
+        issues = [_issue(loc_path(e), "structure", e["msg"]) for e in exc.errors()]
         raise _Refused(422, "invalid-request", issues=issues) from None
 
 
@@ -127,6 +130,7 @@ def _split(record: object) -> dict:
         secret_guard.check(record, "$.record")
     except secret_guard.SecretRejected as exc:
         raise _bad(exc.path, "secret", "secret-shaped value") from None
+    _check_lock(record)
     for table, cols in parts["columns"].items():
         for col, value in cols.items():
             if isinstance(value, str):
@@ -142,6 +146,21 @@ def _split(record: object) -> dict:
                 except v.ValidationError as exc:
                     raise _bad(f"$.record.{e['detail']['path']}", exc.kind, exc.reason) from None
     return parts
+
+
+def _check_lock(record: dict) -> None:
+    """B9:r1: `lock` is absent or a mapping; lock.workload_lock / lock.authorized_workload are absent,
+    JSON null or text with a letter or digit - no other falsy/blank value, so the column always mirrors
+    the record."""
+    if "lock" not in record:
+        return
+    lock = record["lock"]
+    if not isinstance(lock, dict) or "$yaml" in lock:
+        raise _bad("$.record.lock", "structure", "must be a mapping")
+    for key in LOCK_KEYS:
+        value = lock.get(key)
+        if value is not None and not (isinstance(value, str) and has_text(value)):
+            raise _bad(f"$.record.lock.{key}", "structure", "null or text with a letter or digit")
 
 
 def _stamp(request: Request) -> dict:
@@ -164,13 +183,16 @@ def _row(conn, record_name: str, lock: bool = False) -> dict | None:
     return dict(zip([d.name for d in cur.description], row, strict=True)) if row else None
 
 
-def _facts(conn, table: str, hid: int) -> dict | None:
+def _facts(conn, table: str, hid: int, lock: bool = False) -> dict | None:
     cols = FACT_COLS[table]
     query = {
         "hardware": "SELECT vendor, model, cpu, cpu_cores, memory_mb, gpu, arch, sources FROM hardware",
         "os_info": "SELECT os_name, os_version, kernel, arch, sources FROM os_info",
     }[table]
-    row = conn.execute(query + " WHERE host_id = %s", (hid,)).fetchone()
+    query += " WHERE host_id = %s" + (
+        " FOR UPDATE" if lock else ""
+    )  # B9:r10: write path reads under a row lock
+    row = conn.execute(query, (hid,)).fetchone()
     return dict(zip((*cols, "sources"), row, strict=True)) if row else None
 
 
@@ -243,7 +265,7 @@ def _write_facts(conn, hid: int, columns: dict, stamp: dict) -> None:
         new = {c: columns[table][c] for c in cols if c in columns[table]}
         if not new:
             continue
-        old = _facts(conn, table, hid)
+        old = _facts(conn, table, hid, lock=True)
         if old is None:
             query = sql.SQL("INSERT INTO {} ({}) VALUES ({})").format(
                 sql.Identifier(table),
@@ -288,11 +310,9 @@ def _lock_value(record: dict, key: str) -> object:
 
 
 def _authorization_needed(old: dict, new: dict) -> list[tuple[str, str]]:
+    """_check_lock ran on NEW: a value is set iff it is not None; set -> null/absent is a clear."""
     needed = []
-    if _lock_value(old, "workload_lock") not in (None, "") and _lock_value(new, "workload_lock") in (
-        None,
-        "",
-    ):
+    if _lock_value(old, "workload_lock") is not None and _lock_value(new, "workload_lock") is None:
         needed.append(("lock.workload_lock", "workload-lock-clear"))
     if _lock_value(old, "authorized_workload") != _lock_value(new, "authorized_workload"):
         needed.append(("lock.authorized_workload", "authorized-workload-change"))
@@ -300,7 +320,7 @@ def _authorization_needed(old: dict, new: dict) -> list[tuple[str, str]]:
 
 
 def _authorization(text: str | None) -> str:
-    if text is None or not text.strip():
+    if text is None or not has_text(text):
         raise _Refused(
             422,
             "authorization-required",
@@ -323,7 +343,10 @@ def _if_match(request: Request) -> str:
     raw = request.headers.get("if-match")
     if raw is None:
         raise _Refused(428, "if-match-required", detail="send If-Match with the ETag of the last GET")
-    return raw.strip().removeprefix("W/").strip('"')
+    raw = raw.strip()
+    if raw.startswith("W/"):  # B9:r10: If-Match uses the strong comparison - a weak tag never matches
+        return ""
+    return raw.strip('"')
 
 
 def _run(fn):

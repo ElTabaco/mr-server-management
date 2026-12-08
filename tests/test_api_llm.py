@@ -218,3 +218,139 @@ def test_post_creates_a_record_for_a_host_named_by_alias(no_delta):
     bad = {**body, "record_name": "[former-server]", "host": "mr-gamma-nas"}
     assert client.post("/v1/llm", json=bad, headers=bearer(RW)).status_code == 422
     assert client.post("/v1/llm", json=body, headers=bearer(RO)).status_code == 403
+
+
+# ---------------------------------------------------------------- B9 rework (r1, r9, r10)
+
+
+def _revision(admin) -> int:
+    return admin.execute("SELECT revision FROM llm_server WHERE record_name = 'mr-beta-server'").fetchone()[0]
+
+
+def _auth_events(admin) -> list:
+    return admin.execute(
+        "SELECT e.action, e.detail FROM event e WHERE e.kind = 'llm-authorization' ORDER BY e.id"
+    ).fetchall()
+
+
+def _locked(client) -> dict:
+    rec = _record()
+    rec["lock"]["workload_lock"] = "benchmark"
+    assert _put(client, "mr-beta-server", {"record": rec}, '"1"').status_code == 200
+    return rec
+
+
+@pytest.mark.parametrize("value", [False, 0, [], {}, "", " ", "\t", "\u200b\u2060\ufeff"])
+@pytest.mark.parametrize("field", ["workload_lock", "authorized_workload"])
+def test_lock_fields_take_only_null_or_text(env, field, value):
+    """B9:r1: only JSON null (or a missing key) clears; every other falsy/blank value -> 422, with or without
+    an authorization; nothing written, no event."""
+    client, admin = env
+    rec = _locked(client)
+    rec["lock"][field] = value
+    for body in ({"record": rec}, {"record": rec, "authorization": AUTH}):
+        r = _put(client, "mr-beta-server", body, '"2"')
+        assert r.status_code == 422 and r.json()["error"] == "invalid-record", (value, r.text)
+    assert _revision(admin) == 2 and _auth_events(admin) == []
+    new = client.post(
+        "/v1/llm",
+        json={"record_name": "mr-omega-llm", "host": "mr-gamma-nas", "record": rec},
+        headers=bearer(RW),
+    )
+    assert new.status_code == 422
+
+
+@pytest.mark.parametrize("lock_non_mapping", [False, [], "x"])
+def test_lock_must_be_a_mapping(env, lock_non_mapping):
+    client, admin = env
+    rec = _locked(client)
+    rec["lock"] = lock_non_mapping
+    r = _put(client, "mr-beta-server", {"record": rec, "authorization": AUTH}, '"2"')
+    assert r.status_code == 422 and _revision(admin) == 2 and _auth_events(admin) == []
+
+
+def test_missing_workload_lock_key_is_a_clear_and_needs_authorization(env):
+    client, admin = env
+    rec = _locked(client)
+    del rec["lock"]["workload_lock"]
+    r = _put(client, "mr-beta-server", {"record": rec}, '"2"')
+    assert r.status_code == 422 and r.json()["error"] == "authorization-required"
+    assert _revision(admin) == 2 and _auth_events(admin) == []
+    r = _put(client, "mr-beta-server", {"record": rec, "authorization": AUTH}, '"2"')
+    assert r.status_code == 200, r.text
+    assert [a for a, _ in _auth_events(admin)] == ["workload-lock-clear"]
+    assert admin.execute(
+        "SELECT workload_lock FROM llm_server WHERE record_name = 'mr-beta-server'"
+    ).fetchone() == (None,)
+
+
+def test_missing_lock_mapping_clears_both_with_one_event_each(env):
+    client, admin = env
+    rec = _locked(client)
+    del rec["lock"]
+    assert _put(client, "mr-beta-server", {"record": rec}, '"2"').status_code == 422
+    r = _put(client, "mr-beta-server", {"record": rec, "authorization": AUTH}, '"2"')
+    assert r.status_code == 200, r.text
+    events = _auth_events(admin)
+    assert sorted(a for a, _ in events) == ["authorized-workload-change", "workload-lock-clear"]
+    assert all(d["authorization"] == AUTH for _, d in events)
+
+
+@pytest.mark.parametrize("text", ["\u200b", "\u200b\u2060\ufeff", " \u200b ", "--- ..."])
+def test_authorization_without_a_letter_or_digit_is_refused(env, text):
+    """B9:r9: zero-width or punctuation-only authorization -> 422."""
+    client, admin = env
+    rec = _locked(client)
+    rec["lock"]["workload_lock"] = None
+    r = _put(client, "mr-beta-server", {"record": rec, "authorization": text}, '"2"')
+    assert r.status_code == 422 and _revision(admin) == 2 and _auth_events(admin) == []
+
+
+def test_weak_if_match_never_matches(env):
+    """B9:r10: If-Match compares the strong tag only."""
+    client, admin = env
+    rec = _record()
+    rec["state"] = "maintenance"
+    r = _put(client, "mr-beta-server", {"record": rec}, 'W/"1"')
+    assert r.status_code == 409 and _revision(admin) == 1
+
+
+def test_unknown_body_key_is_not_echoed(env):
+    """B9:r6: an unknown body key may be secret-shaped - the 422 names no key."""
+    client, _ = env
+    token = "ghp_" + "Ab1" * 12
+    r = _put(client, "mr-beta-server", {"record": _record(), token: 1}, '"1"')
+    assert r.status_code == 422 and token not in r.text
+
+
+def test_fact_sources_are_read_under_a_row_lock(env, fresh_db):
+    """B9:r10: a concurrent writer of the hardware row cannot lose its sources entry to an LLM PUT."""
+    import threading
+    import time
+
+    import psycopg
+
+    client, admin = env
+    hid = admin.execute("SELECT id FROM host WHERE name = 'mr-beta-server'").fetchone()[0]
+    rec = _record()
+    rec["hardware"]["cpu"] = "example-cpu-3"
+    other = psycopg.connect(fresh_db)
+    try:
+        other.execute("SELECT sources FROM hardware WHERE host_id = %s FOR UPDATE", (hid,))
+        result = {}
+        worker = threading.Thread(
+            target=lambda: result.update(r=_put(client, "mr-beta-server", {"record": rec}, '"1"'))
+        )
+        worker.start()
+        time.sleep(1.0)
+        other.execute(
+            "UPDATE hardware SET vendor = 'example-vendor', sources = sources || %s WHERE host_id = %s",
+            (Jsonb({"vendor": {"kind": "survey", "ref": "survey:omega", "at": "2026-12-08T00:00:00Z"}}), hid),
+        )
+        other.commit()
+        worker.join(30)
+    finally:
+        other.close()
+    assert result["r"].status_code == 200, result["r"].text
+    sources = admin.execute("SELECT sources FROM hardware WHERE host_id = %s", (hid,)).fetchone()[0]
+    assert sources["vendor"]["kind"] == "survey" and sources["cpu"]["kind"] == "api"

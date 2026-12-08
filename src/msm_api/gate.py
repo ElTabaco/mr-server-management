@@ -71,8 +71,9 @@ class RequestGate:
             await self.app(scope, receive, send)
             return
         # No Content-Length, or Transfer-Encoding next to one (it wins, B8:g1): count every byte. Only /v1
-        # routes read a body (B8:g2): other paths are passed through unread.
-        if not _is_v1(scope.get("path", "")) or scope.get("method") in ("GET", "HEAD", "OPTIONS", "DELETE"):
+        # routes read a body (B8:g2): other paths are passed through unread. DELETE is counted too: DELETE
+        # /v1/exceptions/{id} reads an authorization body (B9-D1).
+        if not _is_v1(scope.get("path", "")) or scope.get("method") in ("GET", "HEAD", "OPTIONS"):
             await self.app(scope, receive, send)
             return
         chunks, size, more = [], 0, True

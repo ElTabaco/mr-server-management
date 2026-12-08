@@ -260,3 +260,157 @@ def test_audit_known_returns_exactly_the_stored_subset(env):
     assert r.status_code == 200 and r.json() == {"known": stored}
     assert _post(client, "/lock/audit/known", {"natural_keys": "x"}).status_code == 422
     assert _post(client, "/lock/audit/known", {"natural_keys": ["x"] * 20001}).status_code == 422
+
+
+# ---------------------------------------------------------------- B9 rework (r4, r6-r9)
+
+
+def _count(admin) -> int:
+    return admin.execute("SELECT count(*) FROM lock_audit").fetchone()[0]
+
+
+TOKEN = "ghp_" + "Ab1" * 12  # vendor token shape, built at run time
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"note": TOKEN},  # secret-shaped value: only secret_guard catches it (check_text passes)
+        {"note": "a\nb"},  # multi-line value
+        {"nested": {"deeper": [TOKEN]}},
+        {"note": "x", "detail": {"api_secret": "plain"}},  # secret-named key
+    ],
+)
+def test_audit_push_refuses_secret_shaped_or_multi_line_lines(env, extra):
+    """B9:r4a: a secret-shaped or multi-line pushed line -> 422, nothing stored, never echoed. The natural key
+    is valid, so a no-op secret_guard.check in _check_line would store the line (mutation bites)."""
+    client, admin = env
+    line = {**_line("mr-beta"), **extra}
+    good = _line("mr-gamma-nas")
+    before = _count(admin)
+    body = {
+        "lines": [
+            {"line": good, "natural_key": natural_key(good, 1)},
+            {"line": line, "natural_key": natural_key(line, 1)},
+        ]
+    }
+    r = _post(client, "/lock/audit", body)
+    assert r.status_code == 422 and r.json()["error"] == "invalid-audit", r.text
+    assert TOKEN not in r.text and "plain" not in r.text
+    assert _count(admin) == before
+
+
+@pytest.mark.parametrize("key", [TOKEN, "a\nb", "x\u200by"])
+def test_audit_push_checks_line_keys_without_echo(env, key):
+    """B9:r6: line keys are text-checked; a bad or secret-shaped key is reported at the parent path."""
+    client, admin = env
+    line = {**_line("mr-beta"), "detail": {key: "x"}}
+    before = _count(admin)
+    r = _post(client, "/lock/audit", {"lines": [{"line": line, "natural_key": natural_key(line, 1)}]})
+    assert r.status_code == 422, r.text
+    assert key not in r.text and TOKEN not in r.text
+    assert _count(admin) == before
+
+
+def test_unknown_body_keys_are_not_echoed(env):
+    """B9:r6: pydantic's extra_forbidden loc would echo the key - the path names a fixed token instead."""
+    client, _ = env
+    r = _post(client, "/hosts/mr-gamma-nas/lock/unlock", {**UNLOCK, TOKEN: 1})
+    assert r.status_code == 422 and TOKEN not in r.text
+    r = _post(client, "/lock/audit", {"lines": [{"line": {}, "natural_key": "x", TOKEN: 1}]})
+    assert r.status_code == 422 and TOKEN not in r.text
+
+
+@pytest.mark.parametrize("field", ["task", "authorization"])
+@pytest.mark.parametrize("text", ["\u200b", "---", " . "])
+def test_unlock_needs_a_letter_or_digit(env, field, text):
+    """B9:r9: task / authorization without any letter or digit -> 422."""
+    client, admin = env
+    before = _count(admin)
+    r = _post(client, "/hosts/mr-gamma-nas/lock/unlock", {**UNLOCK, field: text})
+    assert r.status_code == 422
+    assert _lock_row(admin, "mr-gamma-nas")[0] == "LOCKED" and _count(admin) == before
+
+
+def test_exactly_one_journal_row_per_lock_change(env):
+    """B9:r4b: unlock, relock and relock-all write exactly one lock_audit row per changed host."""
+    client, admin = env
+    before = _count(admin)
+    assert _post(client, "/hosts/mr-gamma-nas/lock/unlock", UNLOCK).status_code == 200
+    assert _count(admin) == before + 1
+    assert _post(client, "/hosts/mr-gamma-nas/lock/relock", {"by": "hermes"}).status_code == 200
+    assert _count(admin) == before + 2
+    assert _post(client, "/hosts/mr-gamma-nas/lock/relock", {"by": "hermes"}).json()["changed"] is False
+    assert _count(admin) == before + 2
+    _post(client, "/hosts/mr-beta/lock/unlock", UNLOCK)
+    r = _post(client, "/lock/relock-all", {"by": "hermes"})
+    assert len(r.json()["relocked"]) == 2  # alpha (fixture) + beta
+    assert _count(admin) == before + 3 + 2
+
+
+def test_unlock_of_an_unlocked_host_records_previous_task(env):
+    """B9:r4c: re-unlocking an UNLOCKED host carries previous_state UNLOCKED and the previous task."""
+    client, admin = env
+    r = _post(client, "/hosts/mr-alpha-server/lock/unlock", {**UNLOCK, "task": "next-task"})
+    assert r.status_code == 200, r.text
+    line = r.json()["line"]
+    assert (line["previous_state"], line["previous_task"]) == ("UNLOCKED", "example-task")
+    assert list(line)[-2:] == ["previous_state", "previous_task"]
+    row = _audit(admin, r.json()["lock_seq"])
+    assert (row[5], row[6]) == ("UNLOCKED", "example-task")
+    assert _lock_row(admin, "mr-alpha-server")[:2] == ("UNLOCKED", "next-task")
+
+
+def test_natural_key_n_skips_a_gap(env, monkeypatch):
+    """B9:r7: a pushed digest:2 without digest:1 must not make the identical API line collide."""
+    from msm_api.routes import lock as lock_route
+
+    client, admin = env
+    ts = "2026-12-08T12:00:00Z"
+    monkeypatch.setattr(lock_route, "_ts", lambda: ts)
+    line = {
+        "ts": ts,
+        "action": "unlock",
+        "host": "mr-gamma-nas",
+        "by": "api",
+        "task": UNLOCK["task"],
+        "authorization": UNLOCK["authorization"],
+        "previous_state": "LOCKED",
+    }
+    r = _post(client, "/lock/audit", {"lines": [{"line": line, "natural_key": natural_key(line, 2)}]})
+    assert r.json() == {"stored": 1, "known": 0}
+    r = _post(client, "/hosts/mr-gamma-nas/lock/unlock", UNLOCK)
+    assert r.status_code == 200, r.text
+    assert r.json()["natural_key"] == natural_key(line, 3)
+
+
+def test_relock_all_is_best_effort_per_host(env, monkeypatch):
+    """B9:r8: one failing host (a database error inside its step, or a vanished host) is reported in the
+    result list; every other host is relocked and journaled; the route never answers host-not-found."""
+    import psycopg
+
+    from msm_api.routes import lock as lock_route
+
+    client, admin = env
+    _post(client, "/hosts/mr-beta/lock/unlock", UNLOCK)
+    _post(client, "/hosts/mr-gamma-nas/lock/unlock", UNLOCK)
+    real = lock_route._relock
+
+    def flaky(conn, hid, name, *args, **kwargs):
+        if name == "mr-beta-server":
+            conn.execute("SELECT 1 / 0")  # aborts the transaction unless the step runs in a savepoint
+        if name == "mr-gamma-nas":
+            raise psycopg.errors.NoDataFound("host vanished")
+        return real(conn, hid, name, *args, **kwargs)
+
+    monkeypatch.setattr(lock_route, "_relock", flaky)
+    before = _count(admin)
+    r = _post(client, "/lock/relock-all", {"by": "hermes"})
+    assert r.status_code == 200, r.text
+    result = {x["host"]: x for x in r.json()["relocked"]}
+    assert result["mr-alpha-server"]["changed"] is True and result["mr-alpha-server"]["state"] == "LOCKED"
+    assert result["mr-beta-server"]["changed"] is False and result["mr-beta-server"]["error"]
+    assert result["mr-gamma-nas"]["changed"] is False and result["mr-gamma-nas"]["error"] == "host-not-found"
+    assert _count(admin) == before + 1
+    assert _lock_row(admin, "mr-alpha-server")[0] == "LOCKED"
+    assert _lock_row(admin, "mr-beta-server")[0] == "UNLOCKED"
