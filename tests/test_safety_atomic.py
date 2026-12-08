@@ -6,6 +6,7 @@ MSM_EXTRA_LIVE_PATHS entries under tmp_path; no real live file is opened, stat'e
 
 import os
 import stat
+import sys
 from pathlib import Path
 
 import pytest
@@ -300,3 +301,145 @@ def test_conftest_neither_reads_nor_hashes_any_live_file():
     assert "hashlib" not in src and "open(" not in src and "read_" not in src
     for live in safety.LIVE_FILES + safety.LIVE_PREFIXES + ("/obsidian-vault", "/opt/data/projects"):
         assert live not in src
+
+
+# ---------------------------------------------------------------- B2 rework: dir_fd, ancestors, more events
+
+
+def test_dir_fd_relative_operations_resolve_to_the_live_path(live_target, tmp_path):
+    (tmp_path / "sub").mkdir()
+    fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    sub = os.open(tmp_path / "sub", os.O_RDONLY | os.O_DIRECTORY)
+    rel = "live/registry.yaml"
+    calls = [
+        lambda: os.open(rel, os.O_WRONLY | os.O_TRUNC, dir_fd=fd),
+        lambda: os.open("../" + rel, os.O_WRONLY | os.O_TRUNC, dir_fd=sub),
+        lambda: os.open(rel, os.O_RDONLY, dir_fd=fd),  # forbid mode: extra live paths are read-blocked too
+        lambda: os.remove(rel, dir_fd=fd),
+        lambda: os.rename(rel, "moved", src_dir_fd=fd, dst_dir_fd=fd),
+        lambda: os.rename("x", "../" + rel, src_dir_fd=sub, dst_dir_fd=sub),
+        lambda: os.chmod(rel, 0o600, dir_fd=fd),
+        lambda: os.chown(rel, -1, -1, dir_fd=fd),
+        lambda: os.utime(rel, dir_fd=fd),
+        lambda: os.mkdir("live/d", dir_fd=fd),
+        lambda: os.rmdir("live", dir_fd=fd),
+        lambda: os.link(rel, "hl", src_dir_fd=fd, dst_dir_fd=fd),
+        lambda: os.symlink("anything", "live/ln", dir_fd=fd),
+    ]
+    try:
+        for i, call in enumerate(calls):
+            with pytest.raises(safety.LiveWriteBlocked):
+                call()
+                pytest.fail(f"call {i} was not blocked")
+    finally:
+        os.close(fd)
+        os.close(sub)
+    st = os.stat(live_target)
+    assert st.st_size == len("original\n") and stat.S_IMODE(st.st_mode) == 0o640
+
+
+def test_a_dir_fd_of_a_live_directory_cannot_be_obtained(live_target):
+    with pytest.raises(safety.LiveWriteBlocked):
+        os.open(live_target.parent, os.O_RDONLY | os.O_DIRECTORY)
+
+
+def test_an_unresolvable_dir_fd_fails_closed(tmp_path, monkeypatch):
+    fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        monkeypatch.setattr(safety, "_fd_path", lambda fd: None)
+        with pytest.raises(safety.LiveWriteBlocked):
+            os.remove("whatever", dir_fd=fd)
+    finally:
+        os.close(fd)
+
+
+def test_ancestors_of_a_live_path_cannot_be_removed_moved_or_chmodded(live_target, tmp_path):
+    import shutil
+
+    outside = tmp_path.parent / (tmp_path.name + "-moved")
+    calls = [
+        lambda: shutil.rmtree(tmp_path),
+        lambda: os.rename(tmp_path, outside),
+        lambda: os.chmod(tmp_path, 0o700),
+        lambda: os.chown(tmp_path, -1, -1),
+        lambda: os.rmdir(tmp_path),
+        lambda: shutil.move(tmp_path, outside),
+        lambda: shutil.copytree(tmp_path / "sub-src", tmp_path),
+    ]
+    (tmp_path / "sub-src").mkdir()
+    for i, call in enumerate(calls):
+        with pytest.raises(safety.LiveWriteBlocked):
+            call()
+            pytest.fail(f"call {i} was not blocked")
+    assert os.stat(live_target).st_size == len("original\n") and not outside.exists()
+
+
+def test_contains_live_is_a_pure_ancestor_check(tmp_path):
+    env = {"MSM_EXTRA_LIVE_PATHS": str(tmp_path / "a" / "b")}
+    assert safety.contains_live(str(tmp_path), env=env)
+    assert safety.contains_live(str(tmp_path / "a"), env=env)
+    assert safety.contains_live("/opt/data", env={})
+    assert safety.contains_live("/", env={})
+    assert not safety.contains_live(str(tmp_path / "c"), env=env)
+    assert not safety.contains_live("/opt/data/cache", env={})
+
+
+def test_more_write_ish_events_are_refused(live_target, tmp_path):
+    import sqlite3
+
+    calls = [
+        lambda: os.utime(live_target),
+        lambda: os.setxattr(live_target, "user.x", b"1"),
+        lambda: os.removexattr(live_target, "user.x"),
+        lambda: sqlite3.connect(live_target),
+    ]
+    for i, call in enumerate(calls):
+        with pytest.raises(safety.LiveWriteBlocked):
+            call()
+            pytest.fail(f"call {i} was not blocked")
+
+
+def test_fd_valued_paths_are_resolved(tmp_path, monkeypatch):
+    f = tmp_path / "later-live"
+    f.write_text("x")
+    fd = os.open(f, os.O_RDONLY)
+    try:
+        monkeypatch.setenv("MSM_EXTRA_LIVE_PATHS", str(f))
+        with pytest.raises(safety.LiveWriteBlocked):
+            os.chmod(fd, 0o600)
+        with pytest.raises(safety.LiveWriteBlocked):
+            os.truncate(fd, 0)
+    finally:
+        os.close(fd)
+    assert os.stat(f).st_size == 1
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["/opt/data/bin/server-lock", "check", "h"],
+        ["cat", "/opt/hermes-secrets/ssh/config"],
+        ["tool", "--file=/opt/hermes-secrets/ssh/config"],
+        ["tool", "../../../../../../../../opt/hermes-secrets/ssh/config"],
+    ],
+)
+def test_spawns_with_a_live_argument_are_refused_in_forbid_mode(argv):
+    with pytest.raises(safety.LiveWriteBlocked):
+        sys.audit("subprocess.Popen", argv[0], argv, None, None)
+    with pytest.raises(safety.LiveWriteBlocked):
+        sys.audit("os.posix_spawn", argv[0], argv, None)
+
+
+def test_a_bare_command_resolving_to_a_live_executable_is_refused(tmp_path):
+    with pytest.raises(safety.LiveWriteBlocked):
+        sys.audit(
+            "subprocess.Popen", "server-lock", ["server-lock", "check"], None, {"PATH": "/opt/data/bin"}
+        )
+    with pytest.raises(safety.LiveWriteBlocked):
+        sys.audit("os.system", "server-lock check h; cat /opt/hermes-secrets/ssh/config")
+    sys.audit("subprocess.Popen", "true", ["true"], str(tmp_path), {"PATH": "/usr/bin:/bin"})  # harmless
+
+
+def test_leading_double_slash_is_normalised():
+    assert safety.is_live("//opt/hermes-secrets/ssh/config")
+    assert safety.is_blocked("//opt/hermes-secrets/ssh/config", os.O_WRONLY, False)

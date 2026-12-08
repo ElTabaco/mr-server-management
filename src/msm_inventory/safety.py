@@ -9,14 +9,22 @@
   guard keep working even if the guard env leaks, c3-e1); the secret store and any hermes_secrets.py stay
   blocked for reads too.
 - install_test_guard(forbid_live): sys.addaudithook that raises LiveWriteBlocked (CLI exit 97) on open/os.open
-  and on rename/replace (args[0] AND args[1]), remove, rmdir, mkdir, chmod, chown, truncate, symlink, link and
-  shutil copyfile/copytree/rmtree/move touching a live path. Audit hooks cannot be removed: only tests
-  install it.
+  and on rename/replace (args[0] AND args[1]), remove, rmdir, mkdir, chmod, chown, truncate, symlink, link,
+  utime, setxattr/removexattr, sqlite3.connect and shutil copyfile/copytree/rmtree/move touching a live path.
+  B2 rework: paths relative to a dir_fd (and fd-valued paths) are resolved through /proc/self/fd (os.open
+  is wrapped, because its audit event carries no dir_fd); an unresolvable dir_fd fails closed (a1, r5).
+  Removing, moving, chmod/chown-ing or copying onto a directory that CONTAINS a live path is refused too
+  (contains_live, a2). Forbid mode also refuses spawns (subprocess.Popen, os.posix_spawn, os.exec, os.spawn,
+  os.system, pty.spawn) whose executable, cwd or any argument (also the value of --opt=VALUE, relative args
+  resolved against the cwd) is a live path (a3). Audit hooks cannot be removed: only tests install it. The
+  guard is Python-only: os.mkfifo/os.mknod raise no audit event, and non-Python grandchildren are guarded
+  only by run_tool's argument checks.
 """
 
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 import threading
 from collections.abc import Mapping
@@ -32,6 +40,7 @@ __all__ = [
     "LiveWriteBlocked",
     "Rules",
     "check_write_target",
+    "contains_live",
     "forbid_mode",
     "guard_installed",
     "install_test_guard",
@@ -89,11 +98,8 @@ BASE_RULES = Rules()
 
 
 def _norm(path: str) -> str:
-    return (
-        os.path.normpath(os.path.join(os.getcwd(), path))
-        if not os.path.isabs(path)
-        else os.path.normpath(path)
-    )
+    p = os.path.normpath(path if os.path.isabs(path) else os.path.join(os.getcwd(), path))
+    return "/" + p.lstrip("/")  # POSIX keeps a leading '//' (a4)
 
 
 def _under(path: str, prefix: str) -> bool:
@@ -112,6 +118,12 @@ def is_live(path: str, env: Mapping[str, str] | None = None, rules: Rules = BASE
         or any(_under(p, pre) for pre in rules.live_prefixes)
         or any(_under(p, e) for e in _extra(env))
     )
+
+
+def contains_live(path: str, env: Mapping[str, str] | None = None, rules: Rules = BASE_RULES) -> bool:
+    """True when PATH is a live path or a directory above one (removing/moving it would touch live files)."""
+    p = _norm(path)
+    return any(_under(live, p) for live in rules.live_files + rules.live_prefixes + _extra(env))
 
 
 def _is_write(flags: int | str | None, mode: str | None = None) -> bool:
@@ -185,21 +197,48 @@ def check_write_target(path: str, *, live: bool = False) -> None:
         raise LiveWriteBlocked(path, "write")
 
 
-_PATH_EVENTS = {
+# event -> ((path arg index, dir_fd arg index or None), ...)
+_PATH_EVENTS: dict[str, tuple[tuple[int, int | None], ...]] = {
+    "os.rename": ((0, 2), (1, 3)),
+    "os.remove": ((0, 1),),
+    "os.rmdir": ((0, 1),),
+    "os.mkdir": ((0, 2),),
+    "os.chmod": ((0, 2),),
+    "os.chown": ((0, 3),),
+    "os.truncate": ((0, None),),
+    "os.symlink": ((0, None), (1, 2)),
+    "os.link": ((0, 2), (1, 3)),
+    "os.utime": ((0, 3),),
+    "os.setxattr": ((0, None),),
+    "os.removexattr": ((0, None),),
+    "sqlite3.connect": ((0, None),),
+    "shutil.copyfile": ((0, None), (1, None)),
+    "shutil.copytree": ((0, None), (1, None)),
+    "shutil.rmtree": ((0, 1),),
+    "shutil.move": ((0, None), (1, None)),
+}
+# event -> path arg indexes that must not be a directory containing a live path (a2)
+_ANCESTOR_EVENTS: dict[str, tuple[int, ...]] = {
     "os.rename": (0, 1),
     "os.remove": (0,),
     "os.rmdir": (0,),
-    "os.mkdir": (0,),
     "os.chmod": (0,),
     "os.chown": (0,),
-    "os.truncate": (0,),
-    "os.symlink": (0, 1),
-    "os.link": (0, 1),
-    "shutil.copyfile": (0, 1),
-    "shutil.copytree": (0, 1),
     "shutil.rmtree": (0,),
     "shutil.move": (0, 1),
+    "shutil.copytree": (1,),
 }
+# event -> (executable index or None, argv index, cwd index or None, env index or None)
+_SPAWN_EVENTS: dict[str, tuple[int | None, int, int | None, int | None]] = {
+    "subprocess.Popen": (0, 1, 2, 3),
+    "os.posix_spawn": (0, 1, None, 2),
+    "os.exec": (0, 1, None, 2),
+    "os.spawn": (1, 2, None, 3),
+    "pty.spawn": (None, 0, None, None),
+}
+
+
+_HOOKED = frozenset({"open", "os.system", *_PATH_EVENTS, *_SPAWN_EVENTS})
 
 
 def _as_path(value: object) -> str | None:
@@ -209,6 +248,81 @@ def _as_path(value: object) -> str | None:
         return os.fsdecode(os.fspath(value))  # type: ignore[arg-type]
     except TypeError:
         return None
+
+
+def _fd_path(fd: int) -> str | None:
+    """Path an open fd refers to; '' for a non-filesystem fd (pipe, socket); None when unresolvable."""
+    try:
+        target = os.readlink(f"/proc/self/fd/{fd}")
+    except OSError:
+        return None
+    return target if target.startswith("/") else ""
+
+
+class _Unresolvable(Exception):
+    pass
+
+
+def _resolve(value: object, dir_fd: object) -> str | None:
+    """Absolute-or-cwd-relative path of an audit argument (None = not a path). Raises _Unresolvable."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        target = _fd_path(value)
+        if target is None:
+            raise _Unresolvable
+        return target or None
+    path = _as_path(value)
+    if path is None:
+        return None
+    if isinstance(dir_fd, int) and dir_fd >= 0 and not os.path.isabs(path):
+        base = _fd_path(dir_fd)
+        if not base:
+            raise _Unresolvable
+        return os.path.join(base, path)
+    return path
+
+
+def _spawn_target(arg: object, cwd: str) -> list[str]:
+    text = _as_path(arg)
+    if text is None:
+        return []
+    out = []
+    for cand in (text, text.split("=", 1)[1] if "=" in text else ""):
+        if cand and "/" in cand:
+            out.append(cand if os.path.isabs(cand) else os.path.join(cwd, cand))
+    return out
+
+
+def _check_spawn(event: str, args: tuple, rules: Rules) -> None:
+    def live(path: str) -> bool:
+        return any(is_live(c, rules=rules) for c in _candidates(path))
+
+    if event == "os.system":
+        command = _as_path(args[0]) if args else None
+        prefixes = rules.live_files + rules.live_prefixes + _extra(None)
+        if command and any(p in command for p in prefixes):
+            raise LiveWriteBlocked(command[:80], event)
+        return
+    exe_i, argv_i, cwd_i, env_i = _SPAWN_EVENTS[event]
+    argv = args[argv_i] if argv_i < len(args) else None
+    if isinstance(argv, str | bytes):
+        _check_spawn("os.system", (argv,), rules)
+        argv = []
+    argv = list(argv or [])
+    cwd = _as_path(args[cwd_i]) if cwd_i is not None and cwd_i < len(args) else None
+    cwd = cwd or os.getcwd()
+    if live(cwd):
+        raise LiveWriteBlocked(cwd, f"{event} cwd")
+    env = args[env_i] if env_i is not None and env_i < len(args) else None
+    search_path = (env if isinstance(env, Mapping) else os.environ).get("PATH", os.defpath)
+    exe = _as_path(args[exe_i]) if exe_i is not None and exe_i < len(args) else None
+    for program in {p for p in (exe, _as_path(argv[0]) if argv else None) if p}:
+        found = program if "/" in program else shutil.which(program, path=search_path)
+        if found and live(found if os.path.isabs(found) else os.path.join(cwd, found)):
+            raise LiveWriteBlocked(program, f"{event} executable")
+    for arg in argv:
+        for target in _spawn_target(arg, cwd):
+            if live(target):
+                raise LiveWriteBlocked(target, f"{event} argument")
 
 
 def install_test_guard(forbid_live: bool = False) -> None:
@@ -222,8 +336,13 @@ def install_test_guard(forbid_live: bool = False) -> None:
     rules = resolved_rules()
     state = threading.local()  # per-thread re-entrancy flag: another thread is never skipped
 
+    def check_path(path: str, flags: int | str | None, forbid: bool, what: str, mode: str | None = None):
+        for c in _candidates(path):
+            if is_blocked(c, flags, forbid, rules=rules, mode=mode):
+                raise LiveWriteBlocked(path, what)
+
     def hook(event: str, args: tuple) -> None:
-        if event != "open" and event not in _PATH_EVENTS:
+        if event not in _HOOKED:
             return
         if getattr(state, "busy", False):
             return
@@ -236,18 +355,51 @@ def install_test_guard(forbid_live: bool = False) -> None:
                     return
                 mode = args[1] if len(args) > 1 and isinstance(args[1], str) else None
                 flags = args[2] if len(args) > 2 and isinstance(args[2], int) else None
-                for c in _candidates(path):
-                    if is_blocked(c, flags, forbid, rules=rules, mode=mode):
-                        raise LiveWriteBlocked(path, "open")
+                check_path(path, flags, forbid, "open", mode)
                 return
-            for idx in _PATH_EVENTS[event]:
-                path = _as_path(args[idx]) if idx < len(args) else None
+            if event in _SPAWN_EVENTS or event == "os.system":
+                if forbid:
+                    _check_spawn(event, args, rules)
+                return
+            for idx, fd_idx in _PATH_EVENTS[event]:
+                value = args[idx] if idx < len(args) else None
+                dir_fd = args[fd_idx] if fd_idx is not None and fd_idx < len(args) else None
+                try:
+                    path = _resolve(value, dir_fd)
+                except _Unresolvable:
+                    raise LiveWriteBlocked(str(value), f"{event} (unresolvable dir_fd/fd)") from None
                 if path is None:
                     continue
-                for c in _candidates(path):
-                    if is_blocked(c, WRITE, forbid, rules=rules):
-                        raise LiveWriteBlocked(path, event)
+                check_path(path, WRITE, forbid, event)
+                if idx in _ANCESTOR_EVENTS.get(event, ()) and any(
+                    contains_live(c, rules=rules) for c in _candidates(path)
+                ):
+                    raise LiveWriteBlocked(path, f"{event} (contains a live path)")
         finally:
             state.busy = False
 
     sys.addaudithook(hook)
+    _wrap_os_open(check_path)
+
+
+def _wrap_os_open(check_path) -> None:
+    """os.open's audit event has no dir_fd: resolve dir_fd-relative opens before the real open (a1/r5)."""
+    import posix
+
+    original = os.open
+
+    def guarded_open(path, flags, mode=0o777, *, dir_fd=None):
+        if dir_fd is not None:
+            try:
+                target = _resolve(path, dir_fd)
+            except _Unresolvable:
+                raise LiveWriteBlocked(str(path), "open (unresolvable dir_fd)") from None
+            if target is not None:
+                check_path(target, flags, _installed == "forbid", "open")
+        return original(path, flags, mode, dir_fd=dir_fd)
+
+    guarded_open.__wrapped__ = original  # type: ignore[attr-defined]
+    os.open = guarded_open
+    posix.open = guarded_open  # type: ignore[attr-defined]
+    if original in os.supports_dir_fd:
+        os.supports_dir_fd.add(guarded_open)

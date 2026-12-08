@@ -187,7 +187,16 @@ def test_session_probe_reports_a_missing_guard(tmp_path, monkeypatch):
         ({"PYTHONPATH": f"/x{os.pathsep}/r/tests/guard_site"}, True),
         ({"PYTHONPATH": "/r/tests/guard_site/"}, True),
         ({"PYTHONPATH": "/r/src"}, False),
-        ({"MSM_FORBID_LIVE": "1", "PYTHONPATH": "/r/tests/guard_site", "MSM_RUN_TOOL_CHILD": "1"}, False),
+        (
+            {
+                "MSM_FORBID_LIVE": "1",
+                "PYTHONPATH": "/r/tests/guard_site",
+                "MSM_RUN_TOOL_CHILD": "1",
+                "MSM_RUN_TOOL_PARENT": str(os.getppid()),
+            },
+            False,
+        ),
+        ({"MSM_FORBID_LIVE": "1", "PYTHONPATH": "/r/tests/guard_site", "MSM_RUN_TOOL_CHILD": "1"}, True),
         ({"MSM_FORBID_LIVE": "1", "MSM_RUN_TOOL_CHILD": "0"}, True),
     ],
 )
@@ -244,3 +253,210 @@ def test_nested_session_with_an_exported_guard_env_fails_at_session_start(tmp_pa
     assert res.returncode != 0
     assert "exported" in res.stdout + res.stderr
     assert "1 passed" not in res.stdout
+
+
+# ---------------------------------------------------------------- B2 rework: git/bash confinement (r1)
+
+
+GIT_ESCAPES = [
+    ["git", "--git-dir=/elsewhere/.git", "status"],
+    ["git", "--work-tree=/elsewhere", "status"],
+    ["git", "-c", "core.worktree=/elsewhere", "status"],
+    ["git", "-C", "..", "status"],
+    ["git", "-C", "../../projects/x", "reset", "--hard"],
+    ["git", "add", "../outside.txt"],
+    ["git", "--git-dir", "/elsewhere/.git", "status"],
+]
+
+
+@pytest.mark.parametrize("argv", GIT_ESCAPES, ids=lambda a: " ".join(a[1:]))
+def test_git_kind_refuses_every_path_outside_tmp(tmp_path, no_spawn, argv):
+    with pytest.raises(subproc.RunToolRefused):
+        subproc.run_tool("git", argv, {}, tmp_path, cwd=tmp_path)
+
+
+@pytest.mark.parametrize(
+    "env",
+    [
+        {"GIT_DIR": "/elsewhere/.git"},
+        {"GIT_WORK_TREE": "/elsewhere"},
+        {"GIT_INDEX_FILE": "/elsewhere/index"},
+        {"GIT_CONFIG_GLOBAL": "/etc/gitconfig"},
+        {"GIT_OBJECT_DIRECTORY": "/elsewhere"},
+        {"BASH_ENV": "/elsewhere/rc"},
+        {"ENV": "/elsewhere/rc"},
+    ],
+    ids=lambda e: next(iter(e)),
+)
+def test_path_valued_git_and_shell_env_is_refused(tmp_path, no_spawn, env):
+    for kind, argv in (("git", ["git", "status"]), ("python", [sys.executable, "-c", "pass"])):
+        with pytest.raises(subproc.RunToolRefused):
+            subproc.run_tool(kind, argv, env, tmp_path, cwd=tmp_path)
+
+
+def test_git_kind_positive_control_and_ceiling(tmp_path):
+    env = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "T"}
+    res = subproc.run_tool("git", ["git", "init", "-q", "repo"], env, tmp_path, cwd=tmp_path)
+    assert res.returncode == 0, res.stderr
+    res = subproc.run_tool("git", ["git", "-C", "repo", "status", "--short"], env, tmp_path, cwd=tmp_path)
+    assert res.returncode == 0, res.stderr
+    (tmp_path / "plain").mkdir()
+    res = subproc.run_tool("git", ["git", "rev-parse", "--git-dir"], env, tmp_path, cwd=tmp_path / "plain")
+    assert res.returncode != 0  # no discovery above tmp (GIT_CEILING_DIRECTORIES)
+
+
+@pytest.mark.parametrize(
+    ("argv", "cwd"),
+    [
+        (["bash", "-c", "echo hi"], None),
+        (["bash", "-c", "cat /opt/hermes-secrets/ssh/config"], "tmp"),
+        (["bash", "--rcfile", "x", "s.sh"], "tmp"),
+        (["bash", "s.sh", "../outside"], "tmp"),
+        (["bash", "s.sh", "--out=/elsewhere/x"], "tmp"),
+        (["bash", "missing.sh"], "tmp"),
+    ],
+)
+def test_bash_kind_refusals(tmp_path, no_spawn, argv, cwd):
+    (tmp_path / "s.sh").write_text("echo ok\n")
+    with pytest.raises(subproc.RunToolRefused):
+        subproc.run_tool("bash", argv, {}, tmp_path, cwd=tmp_path if cwd == "tmp" else cwd)
+
+
+def test_bash_kind_positive_controls(tmp_path):
+    (tmp_path / "s.sh").write_text('echo "ok $1"\n')
+    res = subproc.run_tool("bash", ["bash", "s.sh", "arg"], {}, tmp_path, cwd=tmp_path)
+    assert res.returncode == 0 and res.stdout == "ok arg\n", res.stderr
+    res = subproc.run_tool("bash", ["bash", "-c", "echo hi"], {}, tmp_path, cwd=tmp_path)
+    assert res.returncode == 0 and res.stdout == "hi\n", res.stderr
+
+
+@pytest.mark.parametrize(
+    "arg",
+    [
+        "--file=/opt/hermes-secrets/ssh/config",
+        "../../../../../../../../opt/hermes-secrets/ssh/config",
+        "/opt/hermes-secrets/ssh/config\nx",
+    ],
+)
+def test_live_arguments_are_refused_in_every_shape(tmp_path, no_spawn, arg):
+    with pytest.raises(subproc.RunToolRefused):
+        subproc.run_tool("python", [sys.executable, "-c", "pass", arg], {}, tmp_path, cwd=tmp_path)
+
+
+# ---------------------------------------------------------------- B2 rework: PATH (r3), python flags (r4)
+
+
+def test_child_path_has_no_live_entries(tmp_path):
+    code = "import os; print(os.environ['PATH'])"
+    caller = {"PATH": f"/opt/data/bin{os.pathsep}/usr/bin{os.pathsep}/bin"}
+    res = subproc.run_tool("python", [sys.executable, "-c", code], caller, tmp_path)
+    assert res.returncode == 0, res.stderr
+    assert res.stdout.strip().split(os.pathsep) == ["/usr/bin", "/bin"]
+    assert "/opt/data/bin" not in subproc.guard_env({})["PATH"].split(os.pathsep)
+
+
+def test_a_bare_program_name_resolving_to_a_live_tool_is_refused(tmp_path, no_spawn, monkeypatch):
+    monkeypatch.setattr(subproc.shutil, "which", lambda name, path=None: "/opt/data/bin/" + name)
+    with pytest.raises(subproc.RunToolRefused):
+        subproc.run_tool(
+            "server-lock", ["server-lock", "check", "h"], {"SERVER_LOCK_DIR": str(tmp_path)}, tmp_path
+        )
+
+
+@pytest.mark.parametrize("pre", [["-W", "ignore"], ["-X", "dev"], ["-Wignore"], ["-b"]])
+@pytest.mark.parametrize("flag", ["-I", "-E", "-S"])
+def test_python_flags_after_valued_options_are_still_checked(tmp_path, no_spawn, pre, flag):
+    with pytest.raises(subproc.RunToolRefused):
+        subproc.run_tool("python", [sys.executable, *pre, flag, "-c", "pass"], {}, tmp_path)
+
+
+# ---------------------------------------------------------------- B2 rework: SSH guard fails closed (r2)
+
+
+BROKEN_THEN_RERUN_SITE = """import runpy, sys
+for name in [m for m in sys.modules if m == 'msm_inventory' or m.startswith('msm_inventory.')]:
+    del sys.modules[name]
+sys.path.insert(0, {broken!r})
+runpy.run_path({site!r})
+print('guard re-installed?!')
+"""
+
+
+def _broken_package(tmp_path: Path) -> Path:
+    broken = tmp_path / "broken"
+    (broken / "msm_inventory").mkdir(parents=True)
+    (broken / "msm_inventory" / "__init__.py").write_text("")
+    (broken / "msm_inventory" / "safety.py").write_text("def broken(:\n")
+    return broken
+
+
+@pytest.mark.parametrize("name", ["server-lock", "ssh-sudo"])
+def test_guard_install_failure_in_the_lock_tools_exits_3_never_97(tmp_path, name):
+    stub = tmp_path / name
+    site = REPO / "tests" / "guard_site" / "sitecustomize.py"
+    stub.write_text(BROKEN_THEN_RERUN_SITE.format(broken=str(_broken_package(tmp_path)), site=str(site)))
+    res = subproc.run_tool("python", [sys.executable, str(stub), "check", "mr-alpha"], {}, tmp_path)
+    assert res.returncode == 3, res.stdout + res.stderr
+    assert "guard re-installed" not in res.stdout
+
+
+def test_guard_install_failure_elsewhere_still_exits_97(tmp_path):
+    stub = tmp_path / "other-tool"
+    site = REPO / "tests" / "guard_site" / "sitecustomize.py"
+    stub.write_text(BROKEN_THEN_RERUN_SITE.format(broken=str(_broken_package(tmp_path)), site=str(site)))
+    res = subproc.run_tool("python", [sys.executable, str(stub)], {}, tmp_path)
+    assert res.returncode == 97, res.stdout + res.stderr
+
+
+def test_a_live_block_inside_server_lock_exits_3(tmp_path, live_file):
+    stub = tmp_path / "server-lock"
+    stub.write_text(f"open({str(live_file)!r}, 'w').write('evil')\n")
+    env = {"MSM_EXTRA_LIVE_PATHS": str(live_file)}
+    res = subproc.run_tool("python", [sys.executable, str(stub), "check", "h"], env, tmp_path)
+    assert res.returncode == 3, res.stderr
+    assert live_file.read_text() == "original\n"
+
+
+@pytest.mark.parametrize(
+    ("argv", "code"),
+    [
+        (["/usr/bin/python3", "/opt/data/bin/server-lock", "check", "h"], 3),
+        (["/usr/bin/python3", "-s", "/x/server-lock", "refuse", "h"], 3),
+        (["/usr/bin/python3", "/x/ssh-sudo"], 3),
+        (["/usr/bin/python3", "-c", "pass", "server-lock"], 97),
+        (["/usr/bin/python3", "/x/other"], 97),
+        ([], 97),
+    ],
+)
+def test_failure_exit_code_rule(argv, code):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "guard_site_mod", REPO / "tests" / "guard_site" / "sitecustomize.py"
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod.failure_exit_code(argv) == code
+
+
+# ---------------------------------------------------------------- B2 rework: leaked-env detection (r10)
+
+
+def test_a_copied_child_env_is_not_a_real_run_tool_child():
+    copied = {"MSM_FORBID_LIVE": "1", "PYTHONPATH": "/r/tests/guard_site", "MSM_RUN_TOOL_CHILD": "1"}
+    assert subproc.inherited_guard_env_problem(copied, ppid=4242) is not None
+    real = copied | {"MSM_RUN_TOOL_PARENT": "4242"}
+    assert subproc.inherited_guard_env_problem(real, ppid=4242) is None
+    assert subproc.inherited_guard_env_problem(real, ppid=1) is not None
+
+
+@pytest.mark.parametrize("var", ["MSM_EXTRA_LIVE_PATHS", "PYTHONHOME", "PYTHONSTARTUP", "LD_LIBRARY_PATH"])
+def test_other_exported_guard_related_vars_are_flagged(var):
+    assert subproc.inherited_guard_env_problem({var: "/x"}, ppid=1) is not None
+
+
+def test_run_tool_children_carry_the_parent_pid(tmp_path):
+    code = "import os; print(os.environ['MSM_RUN_TOOL_PARENT'], os.getppid())"
+    res = subproc.run_tool("python", [sys.executable, "-c", code], {}, tmp_path)
+    parent, ppid = res.stdout.split()
+    assert parent == ppid == str(os.getpid())
