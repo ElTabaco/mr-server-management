@@ -11,9 +11,9 @@
 
 key=value: KEY is a top-level field or `attributes.<k>`; VALUE is JSON when it parses as a JSON scalar
 (8080, true, null), else the text as written (quote it, '"007"', to force a string).
---source KIND:REF: KIND is a provenance kind (import, notes, survey, owner, api, derived), REF the whole
-argument, `at` = now (UTC); it is attached to every given fact value (c2-e5); `set` and `service set`
-refuse to run without it (exit 2).
+--source PREFIX:REF follows msm_inventory.sources (vault:/skill:/notes: -> notes, survey:, import:, owner:,
+api:, derived:); the whole argument is the ref, `at` = now (UTC); it is attached to every given fact value
+(c2-e5); `set` and `service set` refuse to run without it (exit 2).
 --from-files: KEY is one of the config path keys (ssh_config, ssh_sudo, lock_dir, llm_registry,
 server_groups); a key not given comes from the config `paths`; all five are needed (lock_dir holds
 registry.yaml and audit.log). The files are parsed and built locally (msm_inventory.builder); import sends the
@@ -32,7 +32,7 @@ import os
 import re
 import urllib.parse
 
-from msm_inventory import atomic, builder, config, regen
+from msm_inventory import atomic, builder, config, regen, sources
 from msm_inventory import client as api_client
 from msm_inventory.parsers import (
     ParseError,
@@ -46,10 +46,6 @@ from msm_inventory.parsers import (
 
 __all__ = ["register"]
 
-SOURCE_KINDS = ("import", "notes", "survey", "owner", "api", "derived")
-# the sourced facts (c2-e5) - mirrors msm_api.routes.hosts.HOST_FACTS / resources.SERVICE_FACTS
-HOST_FACTS = ("device_hostname", "role", "purpose_restriction", "status", "is_container_host", "notes_link")
-SERVICE_FACTS = ("namespace", "argo_app", "endpoint_url", "lb_ip", "port", "protocol", "repo_url", "status")
 UTC_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 EXIT_OK, EXIT_ERROR, EXIT_USAGE, EXIT_REFUSED = 0, 1, 2, 3
 
@@ -106,10 +102,10 @@ def _now() -> str:
 
 
 def _source(text: str) -> dict:
-    kind, sep, ref = text.partition(":")
-    if not sep or kind not in SOURCE_KINDS or not ref.strip():
-        raise _Usage(f"--source must be KIND:REF with KIND one of {', '.join(SOURCE_KINDS)}")
-    return {"kind": kind, "ref": text, "at": _now()}
+    try:
+        return sources.parse(text)  # T36: the source string schema
+    except sources.SourceError as exc:
+        raise _Usage(f"--source: {exc}") from None
 
 
 def _scalar(text: str) -> object:
@@ -145,10 +141,8 @@ def _fields(pairs: list[str], file: str | None) -> dict:
 
 
 def _source_keys(fields: dict, facts: tuple) -> list[str]:
-    """The given keys that carry provenance: set fact values (false is unset for flags) and attributes."""
-    keys = [k for k in facts if fields.get(k) is not None and fields.get(k) is not False]
-    keys += [f"attributes.{k}" for k in fields.get("attributes") or {}]
-    return keys
+    """The given keys that carry provenance (sources.fact_keys)."""
+    return sources.fact_keys(fields, facts)
 
 
 def _api_error(ctx, exc: api_client.ApiError) -> int:
@@ -187,7 +181,7 @@ def cmd_set(ctx, args) -> int:
     def go():
         src = _source(args.source)
         fields = _fields(args.pairs, args.file)
-        keys = _source_keys(fields, HOST_FACTS)
+        keys = _source_keys(fields, sources.HOST_FACTS)
         path = f"/hosts/{urllib.parse.quote(args.host, safe='')}"
         if "attributes" in fields:  # PATCH replaces a top-level field: merge the attribute keys
             current = ctx.client().get(path)
@@ -207,7 +201,7 @@ def cmd_service(ctx, args) -> int:
             return _written(ctx, f"deleted service {args.name}")
         src = _source(args.source) if args.source else None
         fields = _fields(args.pairs, args.file)
-        keys = _source_keys(fields, SERVICE_FACTS)
+        keys = _source_keys(fields, sources.SERVICE_FACTS)
         if args.action == "add":
             body = {**fields, "name": args.name}
             if src:
