@@ -354,7 +354,7 @@
     {
      "protocol": "ssh",
      "port": 22,
-     "credential_ref": "MR_BETA_LLM_API_KEY_REF",
+     "credential_ref": null,
      "sudo_secret_ref": "MR_BETA_SUDO_PASSWORD",
      "password_login": false
     }
