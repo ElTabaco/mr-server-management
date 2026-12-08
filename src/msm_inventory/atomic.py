@@ -1,9 +1,9 @@
 """Atomic artifact write with backup (plan 1.8). Stdlib only.
 
 write(): resolve the target, refuse symlink/non-regular targets and live paths
-(safety.check_write_target), no-op when the content is identical, tmp file in the same dir -> fsync ->
-keep mode/owner -> backup of the old content to state_dir/backups/<artifact>/ (dir 0700, files 0600,
-keep N; rotation deletes only our own backup files in that dir) -> os.replace -> fsync the dir.
+(safety.check_write_target), no-op when the content is identical, tmp file in the same dir -> owner, mode ->
+write all + fsync -> backup of the old content to state_dir/backups/<artifact>/ (dir 0700, files 0600,
+keep N >= 1; rotation deletes only our own backup files in that dir) -> os.replace -> fsync the dir.
 Any failure before os.replace leaves the target untouched.
 """
 
@@ -52,13 +52,19 @@ def _backup_dir(state_dir: str | os.PathLike, artifact: str) -> str:
     return bdir
 
 
+def _write_all(fd: int, data: bytes) -> None:
+    view = memoryview(data)
+    while view:
+        view = view[os.write(fd, view) :]
+
+
 def _backup(old: bytes, bdir: str, keep: int) -> None:
     ours = sorted((int(m.group(1)), name) for name in os.listdir(bdir) if (m := _BACKUP_RE.fullmatch(name)))
     seq = (ours[-1][0] + 1) if ours else 1
     name = f"{seq:06d}-{datetime.now(UTC):%Y%m%dT%H%M%S.%fZ}.bak"
     fd = os.open(os.path.join(bdir, name), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
-        os.write(fd, old)
+        _write_all(fd, old)
         os.fsync(fd)
     finally:
         os.close(fd)
@@ -82,7 +88,14 @@ def write(
     new_mode: int = 0o600,
 ) -> str:
     """Write DATA to TARGET atomically. Returns 'written' or 'unchanged'."""
-    content = data.encode("utf-8") if isinstance(data, str) else bytes(data)
+    if isinstance(data, str):
+        content = data.encode("utf-8")
+    elif isinstance(data, bytes | bytearray | memoryview):
+        content = bytes(data)
+    else:
+        raise TypeError("data must be str or bytes")
+    if not isinstance(keep, int) or isinstance(keep, bool) or keep < 1:
+        raise ValueError("keep must be an integer >= 1 (the backup just written is never rotated away)")
     path = os.fspath(target)
     if os.path.islink(path):
         raise AtomicWriteError("target is a symlink")
@@ -111,14 +124,16 @@ def write(
     fd, tmp = tempfile.mkstemp(prefix=f".{os.path.basename(real)}.", suffix=".tmp", dir=directory)
     try:
         try:
-            os.write(fd, content)
-            os.fsync(fd)
+            # owner first (chown clears setuid/setgid), then mode, then data + fsync, so the metadata is part
+            # of what is synced (r7)
             if st is not None:
-                os.fchmod(fd, stat.S_IMODE(st.st_mode))
                 if (st.st_uid, st.st_gid) != (os.fstat(fd).st_uid, os.fstat(fd).st_gid):
                     os.fchown(fd, st.st_uid, st.st_gid)
+                os.fchmod(fd, stat.S_IMODE(st.st_mode))
             else:
                 os.fchmod(fd, new_mode)
+            _write_all(fd, content)
+            os.fsync(fd)
         finally:
             os.close(fd)
         if bdir is not None and old is not None:

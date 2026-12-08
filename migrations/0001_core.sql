@@ -27,10 +27,12 @@ CREATE FUNCTION msm_is_attribute_key(v text) RETURNS boolean
     LANGUAGE sql IMMUTABLE PARALLEL SAFE
     RETURN v ~ '^[a-z][a-z0-9_]{0,63}$';
 
--- Single-line text: no C0 (incl. tab), DEL, C1, U+2028/2029; at most 2000 characters. NULL passes.
+-- Single-line text: no C0 (incl. tab), DEL, C1, U+2028/2029, zero-width/bidi controls (U+200B-200F,
+-- U+202A-202E, U+2060-2064, U+2066-206F, U+FEFF); at most 2000 characters. NULL passes.
 CREATE FUNCTION msm_single_line(v text) RETURNS boolean
     LANGUAGE sql IMMUTABLE PARALLEL SAFE
-    RETURN v IS NULL OR (length(v) <= 2000 AND v !~ '[\u0001-\u001f\u007f-\u009f\u2028\u2029]');
+    RETURN v IS NULL OR (length(v) <= 2000
+        AND v !~ '[\u0001-\u001f\u007f-\u009f\u2028\u2029\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff]');
 
 CREATE FUNCTION msm_markdown_cell_ok(v text) RETURNS boolean
     LANGUAGE sql IMMUTABLE PARALLEL SAFE
@@ -79,11 +81,12 @@ CREATE FUNCTION msm_cells_ok(v jsonb) RETURNS boolean
         WHERE NOT msm_single_line(e.key) OR jsonb_typeof(e.val) <> 'string'
            OR NOT msm_markdown_cell_ok(e.val #>> '{}'));
 
--- SSH options (validate.SSH_OPTION_KEYWORDS): keyword allowlist (case-insensitive, like ssh) + value rule.
+-- SSH options (validate.SSH_OPTION_KEYWORDS): keyword allowlist (ASCII only, then case-insensitive like ssh;
+-- U+212A KELVIN SIGN must never fold to 'k') + value rule.
 -- ProxyCommand, LocalCommand, Match, Include, RemoteCommand, PermitLocalCommand can never be stored.
 CREATE FUNCTION msm_ssh_keyword_ok(kw text) RETURNS boolean
     LANGUAGE sql IMMUTABLE PARALLEL SAFE
-    RETURN lower(kw) = ANY (ARRAY[
+    RETURN kw ~ '^[A-Za-z]+$' AND lower(kw) = ANY (ARRAY[
         'hostname', 'user', 'identityfile', 'userknownhostsfile', 'identitiesonly', 'pubkeyauthentication',
         'passwordauthentication', 'batchmode', 'preferredauthentications', 'stricthostkeychecking',
         'connecttimeout', 'serveraliveinterval', 'hostkeyalias']);

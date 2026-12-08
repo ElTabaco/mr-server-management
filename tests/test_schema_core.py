@@ -289,3 +289,15 @@ def test_check_violations_name_the_rule_not_the_value(db):
     with pytest.raises(psycopg.Error) as exc:
         db.execute("INSERT INTO hardware (host_id, cpu) VALUES (%s, %s)", (hid, planted))
     assert planted not in str(exc.value)
+
+
+@pytest.mark.parametrize("kw", ["StrictHost\u212aeyChecking", "Pub\u212aeyAuthentication"])
+def test_db_refuses_non_ascii_keyword_spellings(rules_db, kw):
+    assert rules_db.execute("SELECT msm_ssh_keyword_ok(%s)", (kw,)).fetchone()[0] is False
+
+
+@pytest.mark.parametrize("value", ["x\u202ey", "x\u2066y", "a\u200bb", "\ufeffbom", "x\u200fy", "a\u2069b"])
+def test_db_single_line_refuses_bidi_and_zero_width_like_validate(rules_db, value):
+    assert rules_db.execute("SELECT msm_single_line(%s)", (value,)).fetchone()[0] is False
+    with pytest.raises(validate.ValidationError):
+        validate.check_text(value)

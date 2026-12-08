@@ -7,16 +7,26 @@ schema_migrations row (a failing file is fully rolled back).
 Role passwords become SCRAM-SHA-256 verifiers computed here
 (pbkdf2_hmac, 4096 iterations, random salt): only the verifier is sent, never the plaintext.
 
+B2 rework: the advisory lock is taken with pg_try_advisory_lock in a loop bounded by lock_wait_seconds
+(a wedged holder no longer hangs the initContainer, m1); search_path is pinned to public (pg_catalog
+implicitly first) and schema_migrations is schema-qualified (m2); log_statement is off while role verifiers
+are set (m2); a pending version below the highest applied one is refused (out of order), as is transaction
+control inside a file and a non-UTF-8 file (r8); authentication failures are not retried (r8); a lost
+connection during unlock no longer masks the original error (m3).
+
 `python -m msm_api.migrate` env: MSM_DB_HOST, MSM_DB_PORT (5432), MSM_DB_NAME (msm), MSM_DB_ADMIN_USER,
 MSM_DB_ADMIN_PASSWORD, MSM_MIGRATIONS_DIR, optional MSM_DB_{APP,GRAFANA,BACKUP}_PASSWORD,
-MSM_MIGRATE_WAIT_SECONDS (300; DB retry with 5 s backoff). Exit 0 ok, 1 failure, 2 configuration.
+MSM_MIGRATE_WAIT_SECONDS (300, finite and >= 0; DB retry with 5 s backoff, also the advisory-lock wait).
+Exit 0 ok, 1 failure, 2 configuration.
 """
 
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import hmac
+import math
 import os
 import re
 import sys
@@ -48,6 +58,14 @@ ROLE_PASSWORD_ENV = {
     "msm_backup": "MSM_DB_BACKUP_PASSWORD",
 }
 _PRINTABLE_ASCII = re.compile(r"[\x21-\x7e]+")
+# transaction control would break the one-transaction-per-file guarantee (r8)
+_TX_CONTROL = re.compile(
+    r"(?im)(?:^|;)\s*(BEGIN(\s+(WORK|TRANSACTION|ISOLATION|READ|DEFERRABLE|NOT)\b[^;]*)?\s*(;|$)"
+    r"|START\s+TRANSACTION\b|COMMIT\b|ROLLBACK\b|END\s+(WORK|TRANSACTION)\b|ABORT\b|SAVEPOINT\b|RELEASE\b"
+    r"|PREPARE\s+TRANSACTION\b)"
+)  # a bare 'END;' closes a CASE expression, so only END WORK/TRANSACTION counts
+_AUTH_SQLSTATES = ("28P01", "28000")
+DEFAULT_LOCK_WAIT_SECONDS = 300.0
 
 
 class MigrationError(RuntimeError):
@@ -91,7 +109,48 @@ def _checksum(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def apply(conn, migrations_dir, role_passwords: Mapping[str, str] | None = None) -> list[str]:
+def _read_sql(path: Path) -> tuple[bytes, str]:
+    try:
+        body = path.read_bytes()
+        text = body.decode("utf-8")
+    except UnicodeDecodeError:
+        raise MigrationError(f"{path.name} is not valid UTF-8") from None
+    except OSError as exc:
+        raise MigrationError(f"{path.name} cannot be read: {type(exc).__name__}") from None
+    if _TX_CONTROL.search(_strip_sql_comments(text)):
+        raise MigrationError(
+            f"{path.name} contains transaction control (BEGIN/COMMIT/...); the runner owns it"
+        )
+    return body, text
+
+
+def _strip_sql_comments(text: str) -> str:
+    """Drop dollar-quoted bodies, comments and string literals (only top-level statements are checked)."""
+    text = re.sub(r"\$(\w*)\$.*?\$\1\$", " ", text, flags=re.S)
+    text = re.sub(r"/\*.*?\*/", " ", re.sub(r"--[^\n]*", " ", text), flags=re.S)
+    return re.sub(r"'(?:[^']|'')*'", "''", text)
+
+
+def _take_lock(conn, wait_seconds: float, sleep: Callable[[float], None], clock: Callable[[], float]) -> None:
+    deadline = clock() + wait_seconds
+    while not conn.execute("SELECT pg_try_advisory_lock(%s)", (ADVISORY_LOCK,)).fetchone()[0]:
+        remaining = deadline - clock()
+        if remaining <= 0:
+            raise MigrationError(
+                f"advisory lock {ADVISORY_LOCK} still held by another session after {wait_seconds:g} s"
+            )
+        sleep(min(1.0, remaining))
+
+
+def apply(
+    conn,
+    migrations_dir,
+    role_passwords: Mapping[str, str] | None = None,
+    *,
+    lock_wait_seconds: float = DEFAULT_LOCK_WAIT_SECONDS,
+    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
+) -> list[str]:
     """Apply pending migrations and set role passwords. Returns the versions applied by THIS call."""
     if not conn.autocommit:
         raise MigrationError("apply() needs an autocommit connection (one transaction per file)")
@@ -101,13 +160,14 @@ def apply(conn, migrations_dir, role_passwords: Mapping[str, str] | None = None)
         raise MigrationError(f"unknown role(s) for a password: {', '.join(unknown)}")
     verifiers = {role: scram_verifier(pw) for role, pw in (role_passwords or {}).items()}
 
-    conn.execute("SELECT pg_advisory_lock(%s)", (ADVISORY_LOCK,))
+    conn.execute("SET search_path = public")  # pg_catalog stays implicitly first
+    _take_lock(conn, lock_wait_seconds, sleep, clock)
     try:
         conn.execute(
-            "CREATE TABLE IF NOT EXISTS schema_migrations (version text PRIMARY KEY,"
+            "CREATE TABLE IF NOT EXISTS public.schema_migrations (version text PRIMARY KEY,"
             " checksum text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())"
         )
-        applied = dict(conn.execute("SELECT version, checksum FROM schema_migrations").fetchall())
+        applied = dict(conn.execute("SELECT version, checksum FROM public.schema_migrations").fetchall())
         on_disk = dict(files)
         for version, checksum in sorted(applied.items()):
             if version not in on_disk:
@@ -116,16 +176,20 @@ def apply(conn, migrations_dir, role_passwords: Mapping[str, str] | None = None)
                 raise MigrationError(
                     f"checksum mismatch: {version} ({on_disk[version].name}) changed after apply"
                 )
+        pending = [(v, p) for v, p in files if v not in applied]
+        if applied and pending and pending[0][0] < max(applied):
+            raise MigrationError(
+                f"migration {pending[0][0]} is out of order: {max(applied)} is already applied"
+            )
+        bodies = {v: _read_sql(p) for v, p in pending}
         done: list[str] = []
-        for version, path in files:
-            if version in applied:
-                continue
-            body = path.read_bytes()
+        for version, path in pending:
+            body, text = bodies[version]
             try:
                 with conn.transaction():
-                    conn.execute(body.decode("utf-8"))
+                    conn.execute(text)
                     conn.execute(
-                        "INSERT INTO schema_migrations (version, checksum) VALUES (%s, %s)",
+                        "INSERT INTO public.schema_migrations (version, checksum) VALUES (%s, %s)",
                         (version, hashlib.sha256(body).hexdigest()),
                     )
             except psycopg.Error as exc:
@@ -136,6 +200,7 @@ def apply(conn, migrations_dir, role_passwords: Mapping[str, str] | None = None)
             done.append(version)
         if verifiers:
             with conn.transaction():
+                conn.execute("SET LOCAL log_statement = 'none'")
                 for role, verifier in sorted(verifiers.items()):
                     exists = conn.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (role,)).fetchone()
                     if not exists:
@@ -147,7 +212,8 @@ def apply(conn, migrations_dir, role_passwords: Mapping[str, str] | None = None)
                     )
         return done
     finally:
-        conn.execute("SELECT pg_advisory_unlock(%s)", (ADVISORY_LOCK,))
+        with contextlib.suppress(psycopg.Error):  # never mask the original error (m3)
+            conn.execute("SELECT pg_advisory_unlock(%s)", (ADVISORY_LOCK,))
 
 
 def wait_for_db[T](
@@ -168,6 +234,8 @@ def wait_for_db[T](
             return connect(max(2, min(5, int(remaining))))
         except psycopg.OperationalError as exc:
             first = str(exc).strip().splitlines()[0] if str(exc).strip() else type(exc).__name__
+            if getattr(exc, "sqlstate", None) in _AUTH_SQLSTATES:
+                raise MigrationError(f"authentication failed, not retrying: {first}") from None
             log(f"migrate: database not reachable (attempt {attempt}): {first}")
         remaining = deadline - clock()
         if remaining <= 0:
@@ -192,6 +260,9 @@ def main(env: Mapping[str, str] | None = None) -> int:
     except ValueError:
         _log("migrate: MSM_MIGRATE_WAIT_SECONDS and MSM_DB_PORT must be numbers")
         return 2
+    if not math.isfinite(wait) or wait < 0:
+        _log("migrate: MSM_MIGRATE_WAIT_SECONDS must be a finite number >= 0")
+        return 2
     passwords = {role: env[var] for role, var in ROLE_PASSWORD_ENV.items() if env.get(var)}
 
     def connect(timeout: int):
@@ -209,7 +280,7 @@ def main(env: Mapping[str, str] | None = None) -> int:
     try:
         conn = wait_for_db(connect, wait_seconds=wait, log=_log)
         with conn:
-            done = apply(conn, env["MSM_MIGRATIONS_DIR"], role_passwords=passwords)
+            done = apply(conn, env["MSM_MIGRATIONS_DIR"], role_passwords=passwords, lock_wait_seconds=wait)
     except MigrationError as exc:
         _log(f"migrate: {exc}")
         return 1

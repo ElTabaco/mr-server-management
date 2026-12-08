@@ -136,7 +136,9 @@ class FailBookkeeping:
         self._conn = conn
 
     def execute(self, query, params=None, **kw):
-        if isinstance(query, str) and query.startswith("INSERT INTO schema_migrations"):
+        if isinstance(query, str) and query.startswith(
+            ("INSERT INTO schema_migrations", "INSERT INTO public.schema_migrations")
+        ):
             raise psycopg.OperationalError("simulated crash before bookkeeping")
         return self._conn.execute(query, params, **kw)
 
@@ -440,3 +442,101 @@ def test_no_role_suffix_mechanism():
         "msm_grafana": "MSM_DB_GRAFANA_PASSWORD",
         "msm_backup": "MSM_DB_BACKUP_PASSWORD",
     }
+
+
+# ---------------------------------------------------------------- B2 rework (m1, m2, m3, r8)
+
+
+def test_a_held_advisory_lock_times_out_instead_of_hanging(fresh_db, tmp_path):
+    mig = tmp_path / "m"
+    _write(mig, "0001_one.sql", TRAIL)
+    with _connect(fresh_db) as holder, _connect(fresh_db) as conn:
+        holder.execute("SELECT pg_advisory_lock(%s)", (migrate.ADVISORY_LOCK,))
+        start = time.monotonic()
+        with pytest.raises(migrate.MigrationError, match="advisory lock"):
+            migrate.apply(conn, mig, lock_wait_seconds=1.0)
+        assert time.monotonic() - start < 10
+        assert conn.execute("SELECT to_regclass('trail')").fetchone()[0] is None
+
+
+def test_a_pending_version_below_the_highest_applied_one_is_refused(fresh_db, tmp_path):
+    mig = tmp_path / "m"
+    _write(mig, "0001_one.sql", TRAIL)
+    _write(mig, "0004_four.sql", "SELECT 1;\n")
+    with _connect(fresh_db) as conn:
+        migrate.apply(conn, mig)
+        _write(mig, "0003_late.sql", "SELECT 1;\n")
+        with pytest.raises(migrate.MigrationError, match="out of order"):
+            migrate.apply(conn, mig)
+        assert _versions(conn) == ["0001", "0004"]
+
+
+@pytest.mark.parametrize(
+    "stmt",
+    [
+        "BEGIN;",
+        "COMMIT;",
+        "ROLLBACK;",
+        "END TRANSACTION;",
+        "SELECT 1; COMMIT;",
+        "START TRANSACTION;",
+        "savepoint x;",
+    ],
+)
+def test_transaction_control_in_a_file_is_refused(fresh_db, tmp_path, stmt):
+    mig = tmp_path / "m"
+    _write(mig, "0001_one.sql", f"{stmt}\n" + TRAIL)
+    with _connect(fresh_db) as conn:
+        with pytest.raises(migrate.MigrationError, match="transaction control"):
+            migrate.apply(conn, mig)
+        assert conn.execute("SELECT to_regclass('trail')").fetchone()[0] is None
+
+
+def test_non_utf8_file_is_a_migration_error(fresh_db, tmp_path):
+    mig = tmp_path / "m"
+    mig.mkdir()
+    (mig / "0001_one.sql").write_bytes(b"SELECT '\xff';\n")
+    with _connect(fresh_db) as conn, pytest.raises(migrate.MigrationError, match="UTF-8"):
+        migrate.apply(conn, mig)
+
+
+def test_schema_migrations_is_schema_qualified_and_search_path_pinned(fresh_db, tmp_path):
+    mig = tmp_path / "m"
+    _write(mig, "0001_one.sql", TRAIL)
+    with _connect(fresh_db) as conn:
+        conn.execute("CREATE SCHEMA evil")
+        conn.execute(
+            "CREATE TABLE evil.schema_migrations"
+            " (version text PRIMARY KEY, checksum text, applied_at timestamptz)"
+        )
+        conn.execute("SET search_path = evil, public")
+        migrate.apply(conn, mig)
+        assert conn.execute("SELECT count(*) FROM evil.schema_migrations").fetchone()[0] == 0
+        assert conn.execute("SELECT count(*) FROM public.schema_migrations").fetchone()[0] == 1
+
+
+@pytest.mark.parametrize("wait", ["nan", "inf", "-1", "-inf"])
+def test_entrypoint_non_finite_or_negative_wait_exits_2(tmp_path, wait):
+    env = {
+        "MSM_DB_HOST": "192.0.2.1",
+        "MSM_DB_ADMIN_USER": "x",
+        "MSM_DB_ADMIN_PASSWORD": "x",
+        "MSM_MIGRATIONS_DIR": str(tmp_path),
+        "MSM_MIGRATE_WAIT_SECONDS": wait,
+    }
+    assert migrate.main(env) == 2
+
+
+def test_wait_for_db_fails_fast_on_authentication_errors():
+    calls = []
+
+    class AuthFailed(psycopg.OperationalError):
+        sqlstate = "28P01"
+
+    def connect(timeout):
+        calls.append(timeout)
+        raise AuthFailed("password authentication failed")
+
+    with pytest.raises(migrate.MigrationError, match="authentication"):
+        migrate.wait_for_db(connect, wait_seconds=300, sleep=lambda s: None, log=lambda m: None)
+    assert len(calls) == 1

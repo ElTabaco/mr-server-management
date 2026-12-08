@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import math
 import re
 from collections.abc import Callable
 
@@ -43,8 +44,12 @@ ABS_PATH_RE = re.compile(r"/[A-Za-z0-9._/-]+")
 INT_RE = re.compile(r"[0-9]{1,5}")
 DNS_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
 DNS_NAME_RE = re.compile(rf"{DNS_LABEL}(?:\.{DNS_LABEL})*")
-# C0 (incl. tab), DEL, C1, U+2028/2029 line/paragraph separators.
-FORBIDDEN_CHARS_RE = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+# C0 (incl. tab), DEL, C1, U+2028/2029 line/paragraph separators, and (B2 rework v2) zero-width / bidi
+# controls (U+200B-200F, U+202A-202E, U+2060-2064, U+2066-206F, U+FEFF: Trojan-Source style text).
+# Mirrored by msm_single_line in 0001.
+FORBIDDEN_CHARS_RE = re.compile(
+    "[\x00-\x1f\x7f-\x9f\u2028\u2029\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff]"
+)
 TEXT_MAX = 2000
 
 
@@ -169,7 +174,7 @@ _KEYWORD_BY_LOWER = {k.lower(): k for k in SSH_OPTION_KEYWORDS}
 
 def check_ssh_keyword(value: object) -> str:
     s = _string("ssh_keyword", value)
-    if s.lower() not in _KEYWORD_BY_LOWER:
+    if not s.isascii() or s.lower() not in _KEYWORD_BY_LOWER:  # U+212A KELVIN SIGN lowercases to 'k' (v1)
         raise ValidationError("ssh_keyword", "keyword is not in the allowlist")
     return s
 
@@ -204,6 +209,10 @@ def _single_line(kind: str, value: object) -> str:
         raise ValidationError(kind, f"longer than {TEXT_MAX} characters")
     if FORBIDDEN_CHARS_RE.search(s):
         raise ValidationError(kind, "contains a control character or a line/paragraph separator")
+    try:
+        s.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ValidationError(kind, "contains a lone surrogate (not encodable as UTF-8)") from None
     return s
 
 
@@ -225,8 +234,9 @@ def check_markdown_cell(value: object) -> str:
 
 
 def escape_markdown_cell(value: object) -> str:
-    """Validated cell text with '|' escaped for a Markdown table."""
-    return check_markdown_cell(value).replace("|", "\\|")
+    """Validated cell text with '\\' and '|' escaped for a Markdown table (r11: a trailing backslash can
+    no longer escape the cell separator)."""
+    return check_markdown_cell(value).replace("\\", "\\\\").replace("|", "\\|")
 
 
 def check_registry_value(value: object) -> object:
@@ -234,6 +244,8 @@ def check_registry_value(value: object) -> object:
     (server-lock's loader strips ' #...' from every line, which would silently truncate the value)."""
 
     def walk(v: object) -> None:
+        if isinstance(v, float) and not math.isfinite(v):
+            raise ValidationError("registry_value", "numbers must be finite")
         if v is None or isinstance(v, bool | int | float):
             return
         if isinstance(v, str):

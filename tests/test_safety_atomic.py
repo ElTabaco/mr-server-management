@@ -443,3 +443,44 @@ def test_a_bare_command_resolving_to_a_live_executable_is_refused(tmp_path):
 def test_leading_double_slash_is_normalised():
     assert safety.is_live("//opt/hermes-secrets/ssh/config")
     assert safety.is_blocked("//opt/hermes-secrets/ssh/config", os.O_WRONLY, False)
+
+
+# ---------------------------------------------------------------- B2 rework: atomic.write details (r7)
+
+
+@pytest.mark.parametrize("keep", [0, -1])
+def test_atomic_write_refuses_a_keep_below_one(tmp_path, state, keep):
+    with pytest.raises(ValueError, match="keep"):
+        atomic.write(tmp_path / "t", "x", state_dir=state, artifact="a", keep=keep)
+
+
+@pytest.mark.parametrize("data", [5, None, ["x"]])
+def test_atomic_write_refuses_non_text_data(tmp_path, state, data):
+    with pytest.raises(TypeError):
+        atomic.write(tmp_path / "t", data, state_dir=state, artifact="a")
+    assert not (tmp_path / "t").exists()
+
+
+def test_atomic_write_loops_on_short_writes(tmp_path, state, monkeypatch):
+    real_write = os.write
+    monkeypatch.setattr(atomic.os, "write", lambda fd, b: real_write(fd, bytes(b)[:3]))
+    target = tmp_path / "t"
+    target.write_text("old\n")
+    atomic.write(target, "0123456789" * 5, state_dir=state, artifact="a")
+    assert target.read_text() == "0123456789" * 5
+    backups = list((Path(state) / "backups" / "a").iterdir())
+    assert [b.read_text() for b in backups] == ["old\n"]
+
+
+def test_atomic_write_sets_mode_before_writing_and_syncing(tmp_path, state, monkeypatch):
+    order = []
+    for name in ("fchmod", "write", "fsync"):
+        real = getattr(os, name)
+
+        def spy(*a, _real=real, _name=name):
+            order.append(_name)
+            return _real(*a)
+
+        monkeypatch.setattr(atomic.os, name, spy)
+    atomic.write(tmp_path / "t", "x", state_dir=state, artifact="a", backup=False)
+    assert order.index("fchmod") < order.index("write") < order.index("fsync")

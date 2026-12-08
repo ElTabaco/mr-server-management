@@ -135,3 +135,34 @@ def test_msm_api_re_exports_both_modules():
         assert getattr(api_v, name) is getattr(validate, name)
     for name in secret_guard.__all__:
         assert getattr(api_sg, name) is getattr(secret_guard, name)
+
+
+# ---------------------------------------------------------------- B2 rework (v1, v2, r11)
+
+
+@pytest.mark.parametrize("kw", ["StrictHost\u212aeyChecking", "Pub\u212aeyAuthentication", "Ho\u017ftName"])
+def test_non_ascii_keyword_spellings_are_refused(kw):
+    with pytest.raises(validate.ValidationError):
+        validate.check_ssh_keyword(kw)
+    with pytest.raises(validate.ValidationError):
+        validate.check_ssh_option(kw, "yes")
+
+
+@pytest.mark.parametrize(
+    "value", ["a\ud800b", "x\u202ey", "x\u2066y", "a\u200bb", "\ufeffbom", "x\u200fy", "a\u2069b"]
+)
+@pytest.mark.parametrize("kind", ["text", "comment", "markdown_cell", "registry_value"])
+def test_surrogates_bidi_and_zero_width_controls_are_refused(kind, value):
+    with pytest.raises(validate.ValidationError):
+        validate.check(kind, value)
+
+
+def test_non_finite_registry_numbers_are_refused():
+    for bad in (float("nan"), float("inf"), [float("-inf")]):
+        with pytest.raises(validate.ValidationError):
+            validate.check_registry_value(bad)
+
+
+def test_markdown_cell_escape_handles_a_trailing_backslash():
+    assert validate.escape_markdown_cell("a\\") == "a\\\\"
+    assert validate.escape_markdown_cell("a\\|b") == "a\\\\\\|b"
