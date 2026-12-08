@@ -175,7 +175,7 @@ def client(migrated_dsn, tmp_path, monkeypatch):
     )
     (pkg / "helpers.py").write_text("VALUE = 1\n")  # no router: ignored
     monkeypatch.syspath_prepend(str(tmp_path))
-    c = make_client(migrated_dsn, routes_package="msm_dummy_routes")
+    c = make_client(migrated_dsn, routes_package="msm_dummy_routes", kwargs={"options": "-c role=msm_app"})
     yield c
     c.app.state.db.close()
     sys.modules.pop("msm_dummy_routes", None)
@@ -189,7 +189,8 @@ def test_a_routes_module_is_auto_included_under_v1(client):
 
 
 def test_the_real_routes_package_is_discovered():
-    assert main.discover_routers("msm_api.routes") is not None
+    paths = {r.path for router in main.discover_routers("msm_api.routes") for r in router.routes}
+    assert {"/export", "/import/initial", "/import/diff", "/hosts", "/hosts/{name}"} <= paths
 
 
 @pytest.mark.parametrize(
@@ -233,3 +234,156 @@ def test_request_counter_and_request_id(client):
     assert 'msm_http_requests_total{method="GET",route="/v1/ping",status="200"} 1.0' in metrics
     for sample in ("msm_db_up 1.0", "msm_hosts_unlocked 0.0", "msm_gaps_total 0.0"):
         assert sample in metrics
+
+
+# ---------------------------------------------------------------- B7 rework: gate (a1/a2), labels (a3),
+# metrics as msm_app (m1), error bodies (a6)
+
+APP_ROLE = {"kwargs": {"options": "-c role=msm_app"}}
+
+
+@pytest.fixture
+def real_client(migrated_dsn):
+    c = make_client(migrated_dsn, **APP_ROLE)
+    yield c
+    c.app.state.db.close()
+
+
+def test_config_has_a_documented_body_cap_default_and_override():
+    assert settings().max_body_bytes == config.DEFAULT_MAX_BODY_BYTES == 8 * 1024 * 1024
+    assert settings(MSM_API_MAX_BODY_BYTES="1024").max_body_bytes == 1024
+    for bad in ("0", "-1", "x"):
+        with pytest.raises(config.ConfigError):
+            settings(MSM_API_MAX_BODY_BYTES=bad)
+    readme = (SRC.parents[1] / "README.md").read_text(encoding="utf-8")
+    assert "MSM_API_MAX_BODY_BYTES" in readme and "8388608" in readme
+
+
+@pytest.mark.parametrize("path", ["/v1/import/initial", "/v1/import/diff", "/v1/hosts", "/v1/hosts/x"])
+def test_a_write_without_token_is_401_even_with_a_malformed_body(real_client, path):
+    method = "PUT" if path == "/v1/hosts/x" else "POST"
+    r = real_client.request(method, path, content=b"{not json", headers={"content-type": "application/json"})
+    assert r.status_code == 401 and r.headers.get("www-authenticate") == "Bearer"
+
+
+def test_the_ro_token_on_a_write_is_403_before_the_body_is_parsed(real_client):
+    r = real_client.post("/v1/import/initial", content=b"{not json", headers=bearer(RO))
+    assert r.status_code == 403
+
+
+def _gate_app(**over):
+    app = main.create_app(settings(MSM_API_MAX_BODY_BYTES="1024", **over), database=db.Database("host=x"))
+    return app
+
+
+async def _run(app, method, path, headers, chunks):
+    """Drive the ASGI app directly; returns (status, number of body chunks the app pulled)."""
+    pulled = [0]
+    sent = []
+    queue = list(chunks)
+
+    async def receive():
+        pulled[0] += 1
+        if queue:
+            body = queue.pop(0)
+            return {"type": "http.request", "body": body, "more_body": bool(queue)}
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": method,
+        "path": path,
+        "raw_path": path.encode(),
+        "query_string": b"",
+        "headers": [(k.lower().encode(), v.encode()) for k, v in headers.items()],
+        "client": ("127.0.0.1", 1),
+        "server": ("test", 80),
+        "scheme": "http",
+        "root_path": "",
+    }
+    await app(scope, receive, send)
+    start = next(m for m in sent if m["type"] == "http.response.start")
+    return start["status"], pulled[0]
+
+
+def test_an_unauthenticated_large_body_is_401_without_reading_it():
+    import asyncio
+
+    app = _gate_app()
+    chunks = [b"x" * 1000] * 50
+    status, pulled = asyncio.run(_run(app, "POST", "/v1/import/initial", {"content-length": "50000"}, chunks))
+    assert (status, pulled) == (401, 0)
+    status, pulled = asyncio.run(_run(app, "POST", "/v1/import/initial", {}, list(chunks)))
+    assert (status, pulled) == (401, 0)
+
+
+def test_a_body_over_the_cap_is_413_reading_at_most_the_cap():
+    import asyncio
+
+    app = _gate_app()
+    auth = bearer(RW)
+    chunks = [b"x" * 600] * 50
+    status, pulled = asyncio.run(
+        _run(app, "POST", "/v1/import/initial", auth | {"content-length": "30000"}, chunks)
+    )
+    assert (status, pulled) == (413, 0)
+    status, pulled = asyncio.run(_run(app, "POST", "/v1/import/initial", dict(auth), list(chunks)))  # chunked
+    assert status == 413 and pulled == 2  # 1200 bytes > 1024: stops after the second chunk
+
+
+def test_a_body_under_the_cap_reaches_the_route(real_client):
+    r = real_client.post("/v1/import/diff", json={"format": "msm-snapshot/2"}, headers=bearer(RW))
+    assert r.status_code == 422 and r.json()["error"] == "invalid-snapshot"
+
+
+def test_an_invented_method_is_counted_as_other(real_client):
+    real_client.request("FOOBAR", "/livez")
+    real_client.request("BREW", "/v1/hosts", headers=bearer(RW))
+    text = real_client.get("/metrics").text
+    assert 'method="FOOBAR"' not in text and 'method="BREW"' not in text
+    assert 'method="OTHER"' in text
+
+
+def test_metrics_as_msm_app_include_gaps_and_log_no_warning(real_client, caplog):
+    caplog.set_level(logging.WARNING)
+    text = real_client.get("/metrics").text
+    for sample in ("msm_db_up 1.0", "msm_hosts_unlocked 0.0", "msm_gaps_total 0.0"):
+        assert sample in text
+    assert "metrics query" not in caplog.text
+
+
+def test_metrics_cache_the_inventory_queries():
+    calls = []
+
+    class FakeDb:
+        def ping(self):
+            return "0004"
+
+        def connection(self):
+            calls.append(1)
+            raise db.DatabaseUnavailable("x")
+
+    now = [0.0]
+    from msm_api.metrics import Metrics
+
+    m = Metrics(FakeDb(), cache_seconds=10, clock=lambda: now[0])
+    m.render()
+    m.render()
+    assert len(calls) == 1
+    now[0] += 11
+    m.render()
+    assert len(calls) == 2
+
+
+def test_request_validation_errors_never_echo_the_input(real_client):
+    marker = "echo-marker-value-123"
+    r = real_client.post("/v1/import/initial", json=[marker], headers=bearer(RW))
+    assert r.status_code == 422
+    assert marker not in r.text and "input" not in r.json()
+    r = real_client.post("/v1/import/initial?replace=" + marker, json={}, headers=bearer(RW))
+    assert r.status_code == 422 and marker not in r.text

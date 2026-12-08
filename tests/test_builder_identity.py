@@ -234,3 +234,12 @@ def test_a_host_with_a_sudo_entry_but_no_ssh_block_keeps_the_secret_name():
     ssh = [a for a in alpha["access"] if a["protocol"] == "ssh"]
     assert ssh and ssh[0]["sudo_secret_ref"] == "MR_ALPHA_SUDO_PASSWORD"
     assert report.orphan_sudo_entries == []
+
+
+def test_an_adb_vault_cell_keeps_its_adb_row_next_to_an_ssh_sudo_row():
+    """B7:b3r - the adb row follows the vault Access cell alone, not 'no access row yet'."""
+    sudo = _sudo_with('    "MR_ZETA_SUDO_PASSWORD": ("mr-zeta-device", "192.0.2.41"),\n')
+    doc, report = _build(ssh_sudo=sudo)
+    zeta = _host(doc, "mr-zeta-device")
+    assert sorted(a["protocol"] for a in zeta["access"]) == ["adb", "ssh"]
+    assert report.orphan_sudo_entries == []

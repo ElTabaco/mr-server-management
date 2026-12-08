@@ -42,6 +42,24 @@ Design decisions: [docs/decisions.md](docs/decisions.md).
 Never export `MSM_FORBID_LIVE`, `PYTHONPATH`, `LD_LIBRARY_PATH`, `PYTHONHOME` or `PYTHONSTARTUP` in a shell:
 the test runner sets the guard env per child process only.
 
+### API environment (`python -m msm_api.main`, port 8080)
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MSM_DB_HOST` | required | PostgreSQL host |
+| `MSM_DB_PORT` | `5432` | PostgreSQL port |
+| `MSM_DB_NAME` | `msm` | database name |
+| `MSM_DB_APP_USER` | `msm_app` | least-privilege application role |
+| `MSM_DB_APP_PASSWORD` | unset | its password (from a Secret) |
+| `MSM_API_RW_TOKEN` | required | bearer token for every method (>= 32 characters) |
+| `MSM_API_RO_TOKEN` | required | bearer token for GET/HEAD only (>= 32 characters, differs from the rw token) |
+| `MSM_LOG_LEVEL` | `info` | `debug`, `info`, `warning`, `error`, `critical` |
+| `MSM_API_MAX_BODY_BYTES` | `8388608` (8 MiB) | larger request bodies get 413; checked before the body is read, after the token |
+
+`/v1/*` checks the token from the headers before any body byte is read (401/403), then the size cap (413).
+`/metrics` caches its database queries for 10 s. `/docs` (Swagger UI) loads its JS/CSS from a CDN (FastAPI
+default), so the browser that opens it needs internet access; `/openapi.json` has no such dependency.
+
 ### Local leak guard (owner machines only)
 
 `scripts/leak-guard.py` keeps real names out of this public repo. `build` creates a local denylist (0600, in a

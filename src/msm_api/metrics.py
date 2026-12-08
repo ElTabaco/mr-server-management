@@ -5,6 +5,9 @@ msm_last_backup_success_timestamp_seconds, msm_gaps_total. One registry per app 
 from __future__ import annotations
 
 import logging
+import threading
+import time
+from collections.abc import Callable
 
 import psycopg
 from prometheus_client import CollectorRegistry, Counter, Gauge, generate_latest
@@ -27,8 +30,16 @@ _QUERIES = {
 
 
 class _InventoryCollector:
-    def __init__(self, database: Database) -> None:
+    """B7:a8 - the query results are cached for `cache_seconds` (one refresh at a time), so a client polling
+    the unauthenticated /metrics cannot hold the pool."""
+
+    def __init__(self, database: Database, cache_seconds: float, clock: Callable[[], float]) -> None:
         self.db = database
+        self.cache_seconds = cache_seconds
+        self.clock = clock
+        self._lock = threading.Lock()
+        self._at = float("-inf")
+        self._rows: dict | None = None
 
     def describe(self):
         return []
@@ -41,13 +52,21 @@ class _InventoryCollector:
             log.warning("metrics query %s failed", name)
             return None
 
-    def collect(self):
+    def _fetch(self) -> dict | None:
         try:
             with self.db.connection() as conn:
                 if conn.execute("SELECT to_regclass('public.host')").fetchone()[0] is None:
-                    return
-                rows = {name: self._query(conn, name) for name in _QUERIES}
+                    return None
+                return {name: self._query(conn, name) for name in _QUERIES}
         except (DatabaseUnavailable, psycopg.Error):
+            return None
+
+    def collect(self):
+        with self._lock:
+            if self.clock() - self._at >= self.cache_seconds:
+                self._rows, self._at = self._fetch(), self.clock()
+            rows = self._rows
+        if rows is None:
             return
         if rows["hosts"] is not None:
             fam = GaugeMetricFamily("msm_hosts", "Hosts per group", labels=["group"])
@@ -67,7 +86,9 @@ class _InventoryCollector:
 
 
 class Metrics:
-    def __init__(self, database: Database) -> None:
+    def __init__(
+        self, database: Database, *, cache_seconds: float = 10.0, clock: Callable[[], float] = time.monotonic
+    ) -> None:
         self.db = database
         self.registry = CollectorRegistry(auto_describe=False)
         self.requests = Counter(
@@ -77,7 +98,7 @@ class Metrics:
             registry=self.registry,
         )
         self.db_up = Gauge("msm_db_up", "1 when the database answered the last check", registry=self.registry)
-        self.registry.register(_InventoryCollector(database))
+        self.registry.register(_InventoryCollector(database, cache_seconds, clock))
 
     def render(self) -> bytes:
         try:

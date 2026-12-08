@@ -8,8 +8,11 @@ from pathlib import Path
 import dbseed
 import factories as f
 import pytest
+from psycopg.types.json import Jsonb
 from test_api_core import RO, RW, bearer, make_client
 
+from msm_api import snapshot_io
+from msm_api.models import WRITABLE
 from msm_inventory import validate
 
 FIX = Path(__file__).resolve().parent / "fixtures" / "synthetic"
@@ -273,3 +276,221 @@ def test_put_and_patch_on_an_unknown_host_are_404(env):
     client, _ = env
     assert client.put("/v1/hosts/mr-omega-nas", json={"group": "lab"}, headers=bearer(RW)).status_code == 404
     assert client.patch("/v1/hosts/mr-omega-nas", json={"role": "x"}, headers=bearer(RW)).status_code == 404
+
+
+# ---------------------------------------------------------------- B7 rework: no data loss (h1), sources (h2),
+# artifact entries on update (h3 / B7-D1), error mapping (e1)
+
+
+def _rich_gamma(admin) -> None:
+    """gamma's interface gets dhcp/reservation, its access an attribute (as population will set them)."""
+    hid = admin.execute("SELECT id FROM host WHERE name = 'mr-gamma-nas'").fetchone()[0]
+    nic = admin.execute("SELECT id, sources FROM network_interface WHERE host_id = %s", (hid,)).fetchone()
+    src = nic[1] | {"dhcp": f.source(), "reservation": f.source()}
+    admin.execute(
+        "UPDATE network_interface SET dhcp = true, reservation = false, sources = %s WHERE id = %s",
+        (Jsonb(src), nic[0]),
+    )
+    admin.execute('UPDATE access_method SET attributes = \'{"jump": "none"}\' WHERE host_id = %s', (hid,))
+
+
+def _diff_paths(before: dict, after: dict) -> set:
+    return {d["path"] for d in snapshot_io.diff(before, after)}
+
+
+def _writable(host: dict) -> dict:
+    return {k: host[k] for k in WRITABLE}
+
+
+def test_patch_role_keeps_dhcp_reservation_and_access_attributes(env):
+    client, admin = env
+    _rich_gamma(admin)
+    before = _export(client)
+    r = client.patch("/v1/hosts/mr-gamma-nas", json={"role": "archive box"}, headers=bearer(RW))
+    assert r.status_code == 200, r.text
+    changed = _diff_paths(before, _export(client))
+    assert "$.hosts[mr-gamma-nas].role" in changed
+    assert all(
+        p == "$.hosts[mr-gamma-nas].role" or p.startswith("$.hosts[mr-gamma-nas].sources.role")
+        for p in changed
+    )
+
+
+def test_put_of_the_fetched_host_keeps_dhcp_reservation_and_access_attributes(env):
+    client, admin = env
+    _rich_gamma(admin)
+    before = _export(client)
+    body = _writable(_get(client, "mr-gamma-nas").json()) | {"role": "archive box"}
+    del body["sources"]["role"]
+    r = client.put("/v1/hosts/mr-gamma-nas", json=body, headers=bearer(RW))
+    assert r.status_code == 200, r.text
+    changed = _diff_paths(before, _export(client))
+    assert "$.hosts[mr-gamma-nas].role" in changed
+    assert all(
+        p == "$.hosts[mr-gamma-nas].role" or p.startswith("$.hosts[mr-gamma-nas].sources.role")
+        for p in changed
+    )
+
+
+def test_a_changed_value_sent_back_with_its_old_source_gets_a_new_api_source(env):
+    client, _ = env
+    old = _get(client, "mr-gamma-nas").json()
+    body = _writable(old) | {"role": "archive box"}  # the client re-sends every fetched source
+    r = client.put("/v1/hosts/mr-gamma-nas", json=body, headers=bearer(RW))
+    assert r.status_code == 200, r.text
+    src = r.json()["sources"]["role"]
+    assert src != old["sources"]["role"] and src["kind"] == "api"
+
+
+def test_interfaces_keep_their_sources_by_identity_not_position(env):
+    client, _ = env
+    a = {"ifname": "eth0", "ip": "192.0.2.31", "is_primary": True}
+    b = {"ifname": "eth1", "ip": "192.0.2.32"}
+    own = {"kind": "survey", "ref": "survey:eth1", "at": "2026-12-01T00:00:00Z"}
+    r = client.patch(
+        "/v1/hosts/mr-gamma-nas", json={"interfaces": [a, b | {"sources": {"ip": own}}]}, headers=bearer(RW)
+    )
+    assert r.status_code == 200, r.text
+    r = client.patch("/v1/hosts/mr-gamma-nas", json={"interfaces": [b, a]}, headers=bearer(RW))  # swapped
+    by_name = {n["ifname"]: n for n in r.json()["interfaces"]}
+    assert by_name["eth1"]["sources"]["ip"] == own and by_name["eth0"]["sources"]["ip"]["kind"] == "api"
+    r = client.patch("/v1/hosts/mr-gamma-nas", json={"interfaces": [b]}, headers=bearer(RW))  # first removed
+    assert r.json()["interfaces"][0]["sources"]["ip"] == own
+
+
+@pytest.mark.parametrize("method", ["put", "patch"])
+def test_changing_aliases_is_422_pointing_to_rename(env, method):
+    client, _ = env
+    before = _export(client)
+    old = _get(client, "mr-delta-server").json()
+    body = (_writable(old) if method == "put" else {}) | {"aliases": [*old["aliases"], "mr-delta-new"]}
+    r = getattr(client, method)("/v1/hosts/mr-delta-server", json=body, headers=bearer(RW))
+    assert r.status_code == 422 and r.json()["error"] == "use-rename"
+    assert "/rename" in r.json()["detail"]
+    assert _export(client) == before
+
+
+def test_put_without_aliases_keeps_them(env):
+    client, _ = env
+    old = _get(client, "mr-delta-server").json()
+    body = {k: v for k, v in _writable(old).items() if k != "aliases"}
+    r = client.put("/v1/hosts/mr-delta-server", json=body, headers=bearer(RW))
+    assert r.status_code == 200 and r.json()["aliases"] == old["aliases"]
+
+
+def _artifacts(client, name):
+    return _get(client, name).json()["artifacts"]
+
+
+def test_adding_and_removing_ssh_access_and_sudo_ref_maintains_the_artifact_entries(env):
+    client, _ = env
+    body = {"name": "mr-omega-device", "group": "lab", "aliases": ["omega-dev"], "access": []}
+    assert client.post("/v1/hosts", json=body, headers=bearer(RW)).status_code == 201
+    assert set(_artifacts(client, "mr-omega-device")) == {"lock_registry", "server_groups"}
+    ssh = {"protocol": "ssh", "port": 22}
+    r = client.patch("/v1/hosts/mr-omega-device", json={"access": [ssh]}, headers=bearer(RW))
+    assert r.status_code == 200, r.text
+    arts = r.json()["artifacts"]
+    lab_max = max(
+        h["artifacts"]["ssh_config"]["sort_order"]
+        for h in _export(client)["hosts"]
+        if h["group"] == "lab" and "ssh_config" in h["artifacts"] and h["name"] != "mr-omega-device"
+    )
+    assert arts["ssh_config"] == {
+        "sort_order": lab_max + 10,
+        "names": ["mr-omega-device", "omega-dev"],
+        "comment_before": [],
+    }
+    assert "ssh_sudo" not in arts
+    sudo = ssh | {"sudo_secret_ref": "MR_OMEGA_SUDO_PASSWORD"}
+    arts = client.patch("/v1/hosts/mr-omega-device", json={"access": [sudo]}, headers=bearer(RW)).json()[
+        "artifacts"
+    ]
+    file_max = max(
+        h["artifacts"]["ssh_sudo"]["sort_order"]
+        for h in _export(client)["hosts"]
+        if "ssh_sudo" in h["artifacts"] and h["name"] != "mr-omega-device"
+    )
+    assert arts["ssh_sudo"]["sort_order"] == file_max + 10
+    assert arts["ssh_sudo"]["names"] == ["mr-omega-device", "omega-dev"]
+    arts = client.patch("/v1/hosts/mr-omega-device", json={"access": [ssh]}, headers=bearer(RW)).json()[
+        "artifacts"
+    ]
+    assert set(arts) == {"lock_registry", "server_groups", "ssh_config"}
+    arts = client.patch("/v1/hosts/mr-omega-device", json={"access": []}, headers=bearer(RW)).json()[
+        "artifacts"
+    ]
+    assert set(arts) == {"lock_registry", "server_groups"}
+
+
+def test_a_group_change_renumbers_the_per_group_entries(env):
+    client, _ = env
+    old = _get(client, "mr-gamma-nas").json()
+    target = "media" if old["group"] != "media" else "lab"
+    hosts = [h for h in _export(client)["hosts"] if h["group"] == target]
+    expect = {
+        art: max([h["artifacts"][art]["sort_order"] for h in hosts if art in h["artifacts"]] or [0]) + 10
+        for art in ("ssh_config", "server_groups")
+        if art in old["artifacts"]
+    }
+    r = client.patch("/v1/hosts/mr-gamma-nas", json={"group": target}, headers=bearer(RW))
+    assert r.status_code == 200, r.text
+    arts = r.json()["artifacts"]
+    assert {art: arts[art]["sort_order"] for art in expect} == expect
+    for art in ("lock_registry", "ssh_sudo"):  # file-wide order: unchanged
+        if art in old["artifacts"]:
+            assert arts[art] == old["artifacts"][art]
+
+
+def test_a_unique_violation_that_is_not_about_names_is_not_name_taken(env):
+    client, _ = env
+    nics = [{"ip": "192.0.2.31", "is_primary": True}, {"ip": "192.0.2.32", "is_primary": True}]
+    r = client.patch("/v1/hosts/mr-gamma-nas", json={"interfaces": nics}, headers=bearer(RW))
+    assert r.status_code == 409 and r.json()["error"] == "db-constraint"
+    assert r.json()["constraint"] == "network_interface_one_primary"
+
+
+def test_a_db_data_error_on_a_host_write_never_echoes_the_value(env):
+    client, _ = env
+    bad = "999.999.0.1"
+    r = client.patch("/v1/hosts/mr-gamma-nas", json={"interfaces": [{"ip": bad}]}, headers=bearer(RW))
+    assert r.status_code == 422 and bad not in r.text
+
+
+@pytest.mark.parametrize("method", ["post", "put", "patch"])
+def test_a_deeply_nested_host_body_is_422_not_500(env, method):
+    client, admin = env
+    deep: list = []
+    node = deep
+    for _ in range(3000):
+        node.append([])
+        node = node[0]
+    body = (NEW_HOST if method == "post" else {"group": "media"}) | {"attributes": {"deep": deep}}
+    path = "/v1/hosts" if method == "post" else "/v1/hosts/mr-gamma-nas"
+    r = client.request(
+        method.upper(),
+        path,
+        content=json.dumps(body),
+        headers=bearer(RW) | {"content-type": "application/json"},
+    )
+    assert r.status_code in (400, 422), r.status_code
+
+
+def test_host_reads_run_in_one_read_only_repeatable_read_snapshot(env, monkeypatch):
+    """B7:a10 - list/get export several statements; one snapshot, no writes."""
+    client, _ = env
+    seen = []
+    real = snapshot_io.export
+
+    def spy(conn):
+        seen.append(
+            conn.execute(
+                "SELECT current_setting('transaction_isolation'), current_setting('transaction_read_only')"
+            ).fetchone()
+        )
+        return real(conn)
+
+    monkeypatch.setattr(snapshot_io, "export", spy)
+    assert client.get("/v1/hosts", headers=bearer(RO)).status_code == 200
+    assert client.get("/v1/hosts/mr-delta-server", headers=bearer(RO)).status_code == 200
+    assert seen == [("repeatable read", "on")] * 2

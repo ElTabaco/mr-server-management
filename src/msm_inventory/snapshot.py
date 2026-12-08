@@ -91,6 +91,86 @@ _LOCK = {
 _LLM = {"record_name": None, "revision": None}
 _HOST_TEXT = ("device_hostname", "role", "purpose_restriction", "status", "notes_link")
 
+# B7:s1 - closed key set of every object (a key outside it is an issue of kind "unknown_key"). The importer
+# builds its rows from fixed column tuples, never from these keys; the closed sets keep a document from
+# smuggling data past validation (and keep diff/round trips exact).
+HW_KEYS = ("vendor", "model", "cpu", "cpu_cores", "memory_mb", "gpu", "arch")
+OS_KEYS = ("os_name", "os_version", "kernel", "arch")
+STORAGE_KEYS = ("mount", "fs", "size_bytes", "export_rule", "purpose")
+LLM_KEYS = (
+    "model",
+    "quantization",
+    "backend",
+    "context_length",
+    "endpoint",
+    "objective",
+    "state",
+    "llm_active",
+    "workload_lock",
+    "authorized_workload",
+    "lock_owner",
+    "lock_reason",
+)
+KEYS = {
+    "top": ("format", "settings", *_TOP_LISTS),
+    "group": (
+        "name",
+        "sort_order",
+        "description",
+        "usage_rule",
+        "hard_restriction",
+        "ssh_comment",
+        "ssh_blank_after_comment",
+        "vault",
+        "attributes",
+    ),
+    "vault": ("heading", "intro", "columns"),
+    "host": ("name", *_HOST, *_HOST_LISTS, "artifacts", "attributes", "sources"),
+    "interface": (
+        "ifname",
+        "ip",
+        "mac",
+        "kind",
+        "dhcp",
+        "reservation",
+        "is_primary",
+        "ord",
+        "attributes",
+        "sources",
+    ),
+    "access": ("protocol", "port", "credential_ref", "sudo_secret_ref", "password_login", "attributes"),
+    "artifact": ("sort_order", "names", "comment_before"),
+    "lock": (*_LOCK, "extra", "extra_order"),
+    "hardware": (*HW_KEYS, "attributes", "sources"),
+    "os": (*OS_KEYS, "attributes", "sources"),
+    "storage": (*STORAGE_KEYS, "ord", "attributes", "sources"),
+    "llm": ("record_name", "sort_order", "revision", *LLM_KEYS, "checklist", "layout", "attributes"),
+    "vault_row": ("cells", "sort_order"),
+    "doc_link": ("kind", "target", "title"),
+    "event": ("kind", "ord", "detail", "at_text", "action", "task", "source"),
+    "source": ("kind", "ref", "at"),
+    "service": (
+        "name",
+        "kind",
+        "host",
+        "namespace",
+        "argo_app",
+        "lb_ip",
+        "port",
+        "protocol",
+        "endpoint_url",
+        "repo_url",
+        "status",
+        "attributes",
+        "sources",
+    ),
+    "exception": ("id", "fields", "field_order", "sort_order", "lanes"),
+    "lane": ("lane", "host", "keys"),
+    "audit": ("seq", "line", "key_order", "source", "natural_key"),
+    "artifact_text": ("artifact", "slot", "body"),
+    "entity_type": ("name", "applies_to", "description", "required_facts", "attributes"),
+}
+
 
 class Issue(NamedTuple):
     path: str
@@ -147,6 +227,12 @@ def normalize(doc: dict) -> dict:
         for i in h["interfaces"]:
             if isinstance(i, dict):
                 _fill(i, {}, (), ("attributes", "sources"))
+                for k in ("dhcp", "reservation"):  # B7:d1 - null = absent (the export omits it)
+                    if k in i and i[k] is None:
+                        del i[k]
+        for a in h["access"]:
+            if isinstance(a, dict) and a.get("attributes") in ({}, None) and "attributes" in a:
+                del a["attributes"]  # B7:d1 - empty = absent (the export omits it)
         for art in h["artifacts"].values() if isinstance(h["artifacts"], dict) else ():
             if isinstance(art, dict):
                 _fill(art, {"sort_order": None}, ("names", "comment_before"))
@@ -165,6 +251,8 @@ def normalize(doc: dict) -> dict:
     for s in out["services"]:
         if isinstance(s, dict):
             _fill(s, {"host": None}, (), ("attributes", "sources"))
+            if "repo_url" in s and s["repo_url"] is None:
+                del s["repo_url"]  # B7:d1 - null = absent (the export omits it)
     for e in out["lock_exceptions"]:
         if isinstance(e, dict):
             _fill(e, {"sort_order": None}, ("field_order", "lanes"), ("fields",))
@@ -198,6 +286,17 @@ class _Checker:
             self.add(path, kind, exc.reason)
             return False
         return True
+
+    def closed(self, path: str, obj: dict | None, keyset: str, required: tuple = ()) -> None:
+        """B7:s1 - keys outside KEYS[keyset] -> one `unknown_key` issue at PATH (the key is never echoed);
+        a missing or null REQUIRED key -> a `required` issue at its path."""
+        if not isinstance(obj, dict):
+            return
+        if any(k not in KEYS[keyset] for k in obj):
+            self.add(path, "unknown_key", f"unknown key; allowed: {', '.join(KEYS[keyset])}")
+        for k in required:
+            if obj.get(k) is None:
+                self.add(f"{path}.{k}", "required", "must be set")
 
     def mapping(self, path: str, value: object, *, nullable: bool = False) -> dict | None:
         if value is None and nullable:
@@ -258,6 +357,7 @@ class _Checker:
             s = self.mapping(sp, src)
             if s is None:
                 continue
+            self.closed(sp, s, "source")
             self.one_of(f"{sp}.kind", s.get("kind"), SOURCE_KINDS)
             self.kind(f"{sp}.ref", "text", s.get("ref"), nullable=False)
             self.kind(f"{sp}.at", "text", s.get("at"))
@@ -337,6 +437,7 @@ def _check_artifact_text(c: _Checker, path: str, t: dict) -> None:
 
 
 def _check_group(c: _Checker, path: str, g: dict) -> None:
+    c.closed(path, g, "group")
     c.kind(f"{path}.name", "group_name", g.get("name"), nullable=False)
     c.texts(path, g, ("description", "usage_rule", "hard_restriction"))
     c.lines(f"{path}.ssh_comment", g.get("ssh_comment", []), "comment")
@@ -344,6 +445,7 @@ def _check_group(c: _Checker, path: str, g: dict) -> None:
         c.add(f"{path}.ssh_blank_after_comment", "structure", "must be a boolean")
     vault = c.mapping(f"{path}.vault", g.get("vault"), nullable=True)
     if vault is not None:
+        c.closed(f"{path}.vault", vault, "vault")
         c.kind(f"{path}.vault.heading", "text", vault.get("heading"))
         c.lines(f"{path}.vault.intro", vault.get("intro", []), "text")
         c.lines(f"{path}.vault.columns", vault.get("columns", []), "markdown_cell")
@@ -351,6 +453,7 @@ def _check_group(c: _Checker, path: str, g: dict) -> None:
 
 
 def _check_host(c: _Checker, path: str, h: dict, groups: set, entity_types: set) -> None:
+    c.closed(path, h, "host")
     c.kind(f"{path}.name", "host_name", h.get("name"), nullable=False)
     et = h.get("entity_type")
     if (
@@ -369,7 +472,11 @@ def _check_host(c: _Checker, path: str, h: dict, groups: set, entity_types: set)
     for i, nic in enumerate(c.items(f"{path}.interfaces", h.get("interfaces", []))):
         p = f"{path}.interfaces[{i}]"
         nic = c.mapping(p, nic) or {}
-        c.texts(p, nic, ("ifname", "kind", "reservation"))
+        c.closed(p, nic, "interface")
+        c.texts(p, nic, ("ifname", "kind"))
+        for key in ("dhcp", "reservation"):
+            if nic.get(key) is not None and not isinstance(nic[key], bool):
+                c.add(f"{p}.{key}", "structure", "must be a boolean")
         if nic.get("ip") is not None:
             try:
                 ipaddress.ip_address(nic["ip"])
@@ -382,9 +489,11 @@ def _check_host(c: _Checker, path: str, h: dict, groups: set, entity_types: set)
     for i, acc in enumerate(c.items(f"{path}.access", h.get("access", []))):
         p = f"{path}.access[{i}]"
         acc = c.mapping(p, acc) or {}
+        c.closed(p, acc, "access")
         c.one_of(f"{p}.protocol", acc.get("protocol"), PROTOCOLS)
         c.kind(f"{p}.credential_ref", "secret_name", acc.get("credential_ref"))
         c.kind(f"{p}.sudo_secret_ref", "secret_name", acc.get("sudo_secret_ref"))
+        c.json_values(f"{p}.attributes", acc.get("attributes", {}))
     for i, opt in enumerate(c.items(f"{path}.ssh_options", h.get("ssh_options", []))):
         p = f"{path}.ssh_options[{i}]"
         if not (isinstance(opt, list) and len(opt) == 2):
@@ -400,6 +509,7 @@ def _check_host(c: _Checker, path: str, h: dict, groups: set, entity_types: set)
             c.add(f"{path}.artifacts", "artifact", "unknown artifact")
             continue
         art = c.mapping(p, art) or {}
+        c.closed(p, art, "artifact")
         c.lines(f"{p}.names", art.get("names", []), "ssh_pattern")
         c.lines(f"{p}.comment_before", art.get("comment_before", []), "comment")
         if name == "server_groups" and art.get("comment_before"):
@@ -407,6 +517,7 @@ def _check_host(c: _Checker, path: str, h: dict, groups: set, entity_types: set)
             c.add(f"{p}.comment_before", "comment", "must be empty for the server_groups artifact")
     lock = c.mapping(f"{path}.lock", h.get("lock"), nullable=True)
     if lock is not None:
+        c.closed(f"{path}.lock", lock, "lock")
         c.one_of(f"{path}.lock.state", lock.get("state"), LOCK_STATES)
         c.texts(f"{path}.lock", lock, ("unlocked_for", "unlocked_by_text", "unlocked_at"))
         c.json_values(f"{path}.lock.extra", lock.get("extra", {}), "registry_value")
@@ -414,6 +525,7 @@ def _check_host(c: _Checker, path: str, h: dict, groups: set, entity_types: set)
     for fact in ("hardware", "os"):
         obj = c.mapping(f"{path}.{fact}", h.get(fact), nullable=True)
         if obj is not None:
+            c.closed(f"{path}.{fact}", obj, fact)
             c.leaves(
                 f"{path}.{fact}", {k: x for k, x in obj.items() if k not in ("attributes", "sources")}, "text"
             )
@@ -421,21 +533,29 @@ def _check_host(c: _Checker, path: str, h: dict, groups: set, entity_types: set)
             c.sources(f"{path}.{fact}.sources", obj.get("sources", {}))
     for i, vol in enumerate(c.items(f"{path}.storage", h.get("storage", []))):
         vol = c.mapping(f"{path}.storage[{i}]", vol) or {}
+        c.closed(f"{path}.storage[{i}]", vol, "storage")
         c.leaves(f"{path}.storage[{i}]", {k: x for k, x in vol.items() if k != "sources"}, "text")
         c.sources(f"{path}.storage[{i}].sources", vol.get("sources", {}))
     llm = c.mapping(f"{path}.llm", h.get("llm"), nullable=True)
     if llm is not None:
+        c.closed(f"{path}.llm", llm, "llm")
         c.kind(f"{path}.llm.record_name", "record_name", llm.get("record_name"), nullable=False)
         _check_tags(c, f"{path}.llm", llm)
     row = c.mapping(f"{path}.vault_row", h.get("vault_row"), nullable=True)
     if row is not None:
+        c.closed(f"{path}.vault_row", row, "vault_row")
         cells = c.mapping(f"{path}.vault_row.cells", row.get("cells", {})) or {}
         for col, cell in cells.items():
             c.kind(f"{path}.vault_row.cells", "text", col, nullable=False)
             c.kind(f"{path}.vault_row.cells.{col}", "markdown_cell", cell)
-    for key in ("doc_links", "events"):
+    for key, keyset, required in (
+        ("doc_links", "doc_link", ("kind", "target")),
+        ("events", "event", ("kind",)),
+    ):
         for i, item in enumerate(c.items(f"{path}.{key}", h.get(key, []))):
-            c.leaves(f"{path}.{key}[{i}]", c.mapping(f"{path}.{key}[{i}]", item) or {}, "text")
+            obj = c.mapping(f"{path}.{key}[{i}]", item)
+            c.closed(f"{path}.{key}[{i}]", obj, keyset, required)
+            c.leaves(f"{path}.{key}[{i}]", obj or {}, "text")
     c.json_values(f"{path}.attributes", h.get("attributes", {}))
     c.sources(f"{path}.sources", h.get("sources", {}))
 
@@ -446,6 +566,7 @@ def validate(doc: object) -> list[Issue]:
     if not isinstance(doc, dict):
         c.add("$", "structure", "a snapshot must be an object")
         return c.issues
+    c.closed("$", doc, "top")
     if doc.get("format") != FORMAT:
         c.add("$.format", "format", f"must be {FORMAT}")
     settings = c.mapping("$.settings", doc.get("settings")) or {}
@@ -453,11 +574,13 @@ def validate(doc: object) -> list[Issue]:
         c.add("$.settings", "settings", "lock.default_state must be LOCKED")
     for i, t in enumerate(c.items("$.artifact_texts", doc.get("artifact_texts"))):
         if c.mapping(f"$.artifact_texts[{i}]", t) is not None:
+            c.closed(f"$.artifact_texts[{i}]", t, "artifact_text")
             _check_artifact_text(c, f"$.artifact_texts[{i}]", t)
     entity_types = set()
     for i, et in enumerate(c.items("$.entity_types", doc.get("entity_types"))):
         p = f"$.entity_types[{i}]"
         et = c.mapping(p, et) or {}
+        c.closed(p, et, "entity_type")
         if c.kind(f"{p}.name", "host_name", et.get("name"), nullable=False):
             entity_types.add(et["name"])
         c.texts(p, et, ("applies_to", "description"))
@@ -472,11 +595,14 @@ def validate(doc: object) -> list[Issue]:
                     c.add(f"$.groups[{i}].name", "unique", "duplicate group name")
                 groups.add(g["name"])
     names: set = set()
+    host_names: set = set()  # B7:i1 - services and lanes reference a host by its NAME (never an alias)
     for i, h in enumerate(c.items("$.hosts", doc.get("hosts"))):
         h = c.mapping(f"$.hosts[{i}]", h)
         if h is None:
             continue
         _check_host(c, f"$.hosts[{i}]", h, groups, entity_types)
+        if isinstance(h.get("name"), str):
+            host_names.add(h["name"])
         own = [h.get("name"), *(h.get("aliases") or [])]
         for j, n in enumerate(own):
             if isinstance(n, str) and n in names:
@@ -489,28 +615,33 @@ def validate(doc: object) -> list[Issue]:
     for i, s in enumerate(c.items("$.services", doc.get("services"))):
         p = f"$.services[{i}]"
         s = c.mapping(p, s) or {}
+        c.closed(p, s, "service", ("kind",))
         c.kind(f"{p}.name", "host_name", s.get("name"), nullable=False)
-        if s.get("host") is not None and s.get("host") not in names:
-            c.add(f"{p}.host", "reference", "unknown host")
+        if s.get("host") is not None and s.get("host") not in host_names:
+            c.add(f"{p}.host", "reference", "unknown host (a host name, not an alias)")
         c.leaves(p, {k: x for k, x in s.items() if k not in ("name", "attributes", "sources")}, "text")
         c.json_values(f"{p}.attributes", s.get("attributes", {}))
         c.sources(f"{p}.sources", s.get("sources", {}))
     for i, e in enumerate(c.items("$.lock_exceptions", doc.get("lock_exceptions"))):
         p = f"$.lock_exceptions[{i}]"
         e = c.mapping(p, e) or {}
+        c.closed(p, e, "exception")
         c.kind(f"{p}.id", "exception_id", e.get("id"), nullable=False)
         c.json_values(f"{p}.fields", e.get("fields", {}), "registry_value")
         c.lines(f"{p}.field_order", e.get("field_order", []), "attribute_key")
         for j, lane in enumerate(c.items(f"{p}.lanes", e.get("lanes", []))):
             lp = f"{p}.lanes[{j}]"
             lane = c.mapping(lp, lane) or {}
+            c.closed(lp, lane, "lane", ("keys",))
             c.kind(f"{lp}.lane", "attribute_key", lane.get("lane"), nullable=False)
-            if lane.get("host") not in names:
-                c.add(f"{lp}.host", "reference", "unknown host")
-            c.lines(f"{lp}.keys", lane.get("keys", []), "attribute_key")
+            if lane.get("host") not in host_names:
+                c.add(f"{lp}.host", "reference", "unknown host (a host name, not an alias)")
+            if lane.get("keys") is not None:
+                c.lines(f"{lp}.keys", lane["keys"], "attribute_key")
     for i, a in enumerate(c.items("$.lock_audit", doc.get("lock_audit"))):
         p = f"$.lock_audit[{i}]"
         a = c.mapping(p, a) or {}
+        c.closed(p, a, "audit")
         c.leaves(f"{p}.line", c.mapping(f"{p}.line", a.get("line", {})) or {}, "text")
         c.lines(f"{p}.key_order", a.get("key_order", []), "text")
         c.one_of(f"{p}.source", a.get("source"), AUDIT_SOURCES)

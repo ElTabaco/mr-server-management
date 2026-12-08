@@ -135,6 +135,33 @@ def test_app_cannot_create_tables_or_touch_migration_state(db):
             db.execute("DELETE FROM schema_migrations")
 
 
+def test_app_cannot_unswitch_with_the_guc_and_only_through_msm_unswitch(db):
+    """B7:a4 - msm_app can set any custom GUC, so the GUC alone must not allow true -> false."""
+    db.execute("UPDATE setting SET value = 'true' WHERE key = 'migration.switched'")
+    with as_role(db, "msm_app"):
+        with pytest.raises(errors.CheckViolation), db.transaction():
+            db.execute("SET LOCAL msm.allow_unswitch = 'on'")
+            db.execute("UPDATE setting SET value = 'false' WHERE key = 'migration.switched'")
+        with pytest.raises(errors.ObjectNotInPrerequisiteState), db.transaction():
+            db.execute("SELECT msm_import_reset()")
+        with pytest.raises(errors.InvalidParameterValue), db.transaction():
+            db.execute("SELECT msm_unswitch('  ')")
+        assert db.execute("SELECT msm_unswitch('owner: retry G12 (example)')").fetchone()[0] is True
+        assert db.execute("SELECT msm_unswitch('again')").fetchone()[0] is False
+        assert db.execute("SELECT current_setting('msm.allow_unswitch', true)").fetchone()[0] in ("", None)
+    assert db.execute("SELECT value FROM setting WHERE key = 'migration.switched'").fetchone()[0] is False
+    rows = db.execute("SELECT host_id, kind, action, detail FROM event").fetchall()
+    assert rows == [(None, "migration", "unswitch", {"authorization": "owner: retry G12 (example)"})]
+
+
+def test_app_reads_the_gaps_view_for_metrics_but_no_other_reporting_view(db):
+    """B7:m1 - msm_gaps_total is computed by the API (msm_app) from reporting.gaps."""
+    with as_role(db, "msm_app"):
+        assert db.execute("SELECT count(*) FROM reporting.gaps").fetchone()[0] == 0
+        with pytest.raises(errors.InsufficientPrivilege), db.transaction():
+            db.execute("SELECT count(*) FROM reporting.hosts")
+
+
 def test_app_cannot_write_lock_settings_even_with_the_migration_guc(db):
     with as_role(db, "msm_app"), pytest.raises(errors.CheckViolation), db.transaction():
         db.execute("SET LOCAL msm.migrating = 'on'")

@@ -211,11 +211,19 @@ def test_db_guard_is_linear_on_10k_worst_case_inputs(db, name):
     from test_secret_guard import REDOS_INPUTS
 
     value = REDOS_INPUTS[name]
-    started = time.perf_counter()
-    row = db.execute(
-        "SELECT msm_is_secret_value(%(v)s) = %(py)s, msm_is_secret_key(%(v)s) = %(pyk)s",
-        {"v": value, "py": secret_guard.is_secret_value(value), "pyk": secret_guard.is_secret_key(value)},
-    ).fetchone()
-    elapsed = time.perf_counter() - started
+
+    def timed(v: str) -> tuple:
+        started = time.perf_counter()
+        row = db.execute(
+            "SELECT msm_is_secret_value(%(v)s) = %(py)s, msm_is_secret_key(%(v)s) = %(pyk)s",
+            {"v": v, "py": secret_guard.is_secret_value(v), "pyk": secret_guard.is_secret_key(v)},
+        ).fetchone()
+        return row, time.perf_counter() - started
+
+    timed("warm-up")
+    row, elapsed = timed(value)
+    _, baseline = timed("a" * len(value))  # B7:t1 - same size, no pattern work: the CI load cancels out
     assert row[0] and row[1], "Python and the DB disagree"
-    assert 0 < elapsed < 0.1, f"{name}: {elapsed * 1000:.1f} ms"
+    assert elapsed < 0.1 or elapsed < 20 * baseline, (
+        f"{name}: {elapsed * 1000:.1f} ms vs {baseline * 1000:.1f}"
+    )

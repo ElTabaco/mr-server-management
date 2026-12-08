@@ -17,17 +17,20 @@ import uuid
 from collections.abc import Mapping
 
 from fastapi import APIRouter, Depends, FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 
 import msm_api
 from msm_api import auth, config
 from msm_api.db import Database, DatabaseUnavailable
+from msm_api.gate import RequestGate
 from msm_api.metrics import CONTENT_TYPE, Metrics
 
 __all__ = ["create_app", "discover_routers", "main"]
 
 PORT = 8080
 V1 = "/v1"
+METHODS = frozenset({"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"})
 log = logging.getLogger("msm.access")
 
 
@@ -55,6 +58,11 @@ def _route_template(request: Request) -> str:
     return path
 
 
+def _method(request: Request) -> str:
+    """Bounded method label (B7:a3): anything outside METHODS is OTHER."""
+    return request.method if request.method in METHODS else "OTHER"
+
+
 def create_app(
     settings: config.Settings, *, database: Database | None = None, routes_package: str = "msm_api.routes"
 ) -> FastAPI:
@@ -63,6 +71,8 @@ def create_app(
     app.state.settings = settings
     app.state.db = database
     app.state.metrics = metrics = Metrics(database)
+    # B7:a1/a2 - added first, so the access middleware below wraps it (its 401/403/413 are logged + counted)
+    app.add_middleware(RequestGate, settings=settings)
 
     @app.middleware("http")
     async def access(request: Request, call_next):
@@ -77,15 +87,29 @@ def create_app(
             return response
         finally:
             route = _route_template(request)
-            metrics.requests.labels(request.method, route, str(status)).inc()
+            method = _method(request)
+            metrics.requests.labels(method, route, str(status)).inc()
             log.info(
                 "%s %s %s %.1fms id=%s",
-                request.method,
+                method,
                 route,
                 status,
                 (time.perf_counter() - started) * 1000,
                 request_id,
             )
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(_request: Request, exc: RequestValidationError):
+        """B7:a6 - path, kind and message only; never the input (FastAPI's default echoes it)."""
+        issues = [
+            {
+                "path": ".".join(str(p) for p in e.get("loc", ())),
+                "kind": e.get("type"),
+                "reason": e.get("msg"),
+            }
+            for e in exc.errors()
+        ]
+        return JSONResponse({"error": "invalid-request", "issues": issues}, status_code=422)
 
     @app.exception_handler(DatabaseUnavailable)
     async def db_unavailable(_request: Request, _exc: DatabaseUnavailable):

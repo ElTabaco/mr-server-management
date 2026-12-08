@@ -51,9 +51,13 @@ BEGIN
        AND (old_key = 'migration.switched' OR new_key = 'migration.switched') THEN
         RAISE EXCEPTION 'migration.switched cannot be renamed' USING ERRCODE = 'check_violation';
     END IF;
+    -- B7:a4: true -> false needs the GUC AND a superuser as current_user, i.e. msm_unswitch() (SECURITY DEFINER,
+    -- owned by the migration superuser) or the superuser itself; msm_app can set the GUC but is no superuser.
     IF TG_OP = 'UPDATE' AND new_key = 'migration.switched' AND OLD.value = 'true'::jsonb
        AND NEW.value IS DISTINCT FROM 'true'::jsonb
-       AND coalesce(current_setting('msm.allow_unswitch', true), '') <> 'on' THEN
+       AND NOT (coalesce(current_setting('msm.allow_unswitch', true), '') = 'on'
+                AND coalesce((SELECT r.rolsuper FROM pg_catalog.pg_roles r WHERE r.rolname = current_user), false))
+    THEN
         RAISE EXCEPTION 'migration.switched true -> false needs the unswitch endpoint'
             USING ERRCODE = 'check_violation';
     END IF;
@@ -192,10 +196,37 @@ BEGIN
     RETURN n;
 END $$;
 
+-- c3-a1, B7:a4: the ONLY path from migration.switched = true back to false for msm_app (POST
+-- /v1/migration/unswitch). Runs as the owner (the migration superuser), so msm_setting_guard accepts the
+-- transition; writes the authorization verbatim as an event row (kind migration, action unswitch, host_id
+-- NULL) that msm_import_reset keeps. Blank authorization -> 22023. Returns false (no-op) when already false.
+CREATE FUNCTION msm_unswitch(p_authorization text) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+DECLARE
+    cur jsonb;
+BEGIN
+    IF p_authorization IS NULL OR btrim(p_authorization) = '' THEN
+        RAISE EXCEPTION 'authorization must not be blank' USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+    SELECT value INTO cur FROM setting WHERE key = 'migration.switched' FOR UPDATE;
+    IF cur IS DISTINCT FROM 'true'::jsonb THEN
+        RETURN false;
+    END IF;
+    PERFORM set_config('msm.allow_unswitch', 'on', true);
+    UPDATE setting SET value = 'false'::jsonb WHERE key = 'migration.switched';
+    PERFORM set_config('msm.allow_unswitch', '', true);
+    INSERT INTO event (host_id, kind, action, detail)
+        VALUES (NULL, 'migration', 'unswitch', jsonb_build_object('authorization', p_authorization));
+    RETURN true;
+END $$;
+
 -- T12: the one-time initial import (plan 1.6 Import, A1, c2-e4), usable by msm_app ONLY while
 -- migration.switched = false (SQLSTATE 55000 'migration-switched' afterwards).
 -- msm_import_reset(): `?replace=true` - delete every inventory row (lock journal included) in the caller's
 -- transaction; the entity_type catalogue, settings, schema_migrations and backup_run stay (T24B-FFIX-1).
+-- B7:g1/a11: host-less events (the unswitch record among them) are kept, and the reset itself is recorded as
+-- an event (kind migration, action import-reset, host_id NULL). Doc links of groups are deleted with their
+-- group (the snapshot carries host links only; docs/runbook: re-add group links after a replace).
 CREATE FUNCTION msm_import_reset() RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
 BEGIN
@@ -206,15 +237,18 @@ BEGIN
     DELETE FROM lock_audit;
     DELETE FROM lock_exception;
     DELETE FROM service;
-    DELETE FROM event;
+    DELETE FROM event WHERE host_id IS NOT NULL;
     DELETE FROM doc_link;
     DELETE FROM host;
     DELETE FROM host_group;
     DELETE FROM artifact_text;
+    INSERT INTO event (host_id, kind, action, detail)
+        VALUES (NULL, 'migration', 'import-reset', '{}'::jsonb);
 END $$;
 
 -- msm_import_lock(): the INITIAL lock state of a host, verbatim from the registry: LOCKED with p_seq 0, or any
--- state linked to an existing `import` journal row of this host (the host_lock guard trigger still applies).
+-- state linked to an `import` journal row of this host that is the host's LAST journal row and records an
+-- `unlock` or `import` action (B7:a5; the host_lock guard trigger still applies).
 -- Only for a host without a host_lock row. msm_lock_change stays the only path after the import.
 CREATE FUNCTION msm_import_lock(p_host_id bigint, p_state text, p_unlocked_for text, p_unlocked_by_text text,
                                 p_unlocked_at_text text, p_extra jsonb, p_extra_order text[], p_seq bigint)
@@ -229,7 +263,10 @@ BEGIN
         RAISE EXCEPTION 'host already has a lock state' USING ERRCODE = 'unique_violation';
     END IF;
     IF p_seq <> 0 AND NOT EXISTS (SELECT 1 FROM lock_audit a
-                                  WHERE a.seq = p_seq AND a.host_id = p_host_id AND a.source = 'import') THEN
+                                  WHERE a.seq = p_seq AND a.host_id = p_host_id AND a.source = 'import'
+                                    AND a.action IN ('unlock', 'import')
+                                    AND a.seq = (SELECT max(b.seq) FROM lock_audit b WHERE b.host_id = p_host_id))
+    THEN
         RAISE EXCEPTION 'initial lock state needs an import journal row of this host'
             USING ERRCODE = 'check_violation';
     END IF;
@@ -347,6 +384,7 @@ END $$;
 GRANT INSERT ON backup_run TO msm_backup;
 GRANT EXECUTE ON FUNCTION msm_single_line(text) TO msm_backup;  -- backup_run CHECKs
 
-GRANT USAGE ON SCHEMA reporting TO msm_grafana;
+GRANT USAGE ON SCHEMA reporting TO msm_grafana, msm_app;
+GRANT SELECT ON reporting.gaps TO msm_app;  -- B7:m1: msm_gaps_total on /metrics
 GRANT SELECT ON ALL TABLES IN SCHEMA reporting TO msm_grafana;
 ALTER DEFAULT PRIVILEGES IN SCHEMA reporting GRANT SELECT ON TABLES TO msm_grafana;

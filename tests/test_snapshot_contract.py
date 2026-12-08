@@ -385,3 +385,124 @@ def test_server_groups_artifact_comments_must_be_empty():
     assert "$.hosts[0].artifacts.server_groups.comment_before" in paths
     doc["hosts"][0]["artifacts"]["server_groups"]["comment_before"] = []
     assert snapshot.validate(doc) == []
+
+
+# ---------------------------------------------------------------- B7 rework: closed key sets (s1, i1, d1)
+
+SQL_KEY = "port) VALUES ($1, $2, $3, 2222) --"
+
+
+def _full() -> dict:
+    """minimal() plus one of every nested object, so every closed key set is exercised."""
+    doc = minimal()
+    h = doc["hosts"][0]
+    h["interfaces"][0].update({"dhcp": True, "reservation": False, "sources": {}})
+    h["access"][0]["attributes"] = {"jump": "none"}
+    h["hardware"] = {"cpu": "example-cpu-1", "attributes": {}, "sources": {}}
+    h["os"] = {"os_name": "example-os", "attributes": {}, "sources": {}}
+    h["storage"] = [{"mount": "/srv", "ord": 0, "attributes": {}, "sources": {}}]
+    h["doc_links"] = [{"kind": "vault", "target": "Server-Groups.md#mr-alpha", "title": "mr-alpha"}]
+    h["events"] = [{"kind": "note", "ord": 0, "detail": {}, "action": "x"}]
+    doc["services"][0]["sources"] = {}
+    return doc
+
+
+CLOSED = {
+    "top": lambda d: d,
+    "group": lambda d: d["groups"][0],
+    "group.vault": lambda d: next(g for g in d["groups"] if g["vault"])["vault"],
+    "host": lambda d: d["hosts"][0],
+    "interface": lambda d: d["hosts"][0]["interfaces"][0],
+    "access": lambda d: d["hosts"][0]["access"][0],
+    "artifact": lambda d: d["hosts"][0]["artifacts"]["ssh_config"],
+    "lock": lambda d: d["hosts"][0]["lock"],
+    "hardware": lambda d: d["hosts"][0]["hardware"],
+    "os": lambda d: d["hosts"][0]["os"],
+    "storage": lambda d: d["hosts"][0]["storage"][0],
+    "llm": lambda d: d["hosts"][0]["llm"],
+    "vault_row": lambda d: d["hosts"][0]["vault_row"],
+    "doc_link": lambda d: d["hosts"][0]["doc_links"][0],
+    "event": lambda d: d["hosts"][0]["events"][0],
+    "source": lambda d: d["hosts"][0]["sources"]["role"],
+    "service": lambda d: d["services"][0],
+    "exception": lambda d: d["lock_exceptions"][0],
+    "lane": lambda d: d["lock_exceptions"][0]["lanes"][0],
+    "audit": lambda d: d["lock_audit"][0],
+    "artifact_text": lambda d: d["artifact_texts"][0],
+    "entity_type": lambda d: d["entity_types"][0],
+}
+
+
+def test_the_full_inline_document_is_valid():
+    assert snapshot.validate(snapshot.normalize(_full())) == []
+
+
+@pytest.mark.parametrize(
+    "key", [SQL_KEY, "host_id", "created_at", "zz_extra"], ids=["sql", "host_id", "created_at", "extra"]
+)
+@pytest.mark.parametrize("where", sorted(CLOSED))
+def test_an_unknown_key_in_any_object_is_refused_without_echoing_it(where, key):
+    doc = snapshot.normalize(_full())
+    CLOSED[where](doc)[key] = 22
+    issues = snapshot.validate(doc)
+    assert any(i.kind == "unknown_key" for i in issues), issues
+    assert all(key not in i.path + i.reason for i in issues)
+
+
+@pytest.mark.parametrize(
+    ("mutate", "path"),
+    [
+        (lambda d: d["services"][0].pop("kind"), "$.services[0].kind"),
+        (lambda d: d["hosts"][0]["doc_links"][0].pop("target"), "$.hosts[0].doc_links[0].target"),
+        (lambda d: d["hosts"][0]["doc_links"][0].pop("kind"), "$.hosts[0].doc_links[0].kind"),
+        (lambda d: d["hosts"][0]["events"][0].pop("kind"), "$.hosts[0].events[0].kind"),
+        (lambda d: d["lock_exceptions"][0]["lanes"][0].pop("keys"), "$.lock_exceptions[0].lanes[0].keys"),
+        (
+            lambda d: d["lock_exceptions"][0]["lanes"][0].update(host="alpha"),
+            "$.lock_exceptions[0].lanes[0].host",
+        ),
+        (lambda d: d["services"][0].update(host="alpha"), "$.services[0].host"),
+    ],
+    ids=[
+        "service-kind",
+        "link-target",
+        "link-kind",
+        "event-kind",
+        "lane-keys",
+        "lane-alias",
+        "service-alias",
+    ],
+)
+def test_required_keys_and_host_references_by_name_only(mutate, path):
+    doc = snapshot.normalize(_full())
+    mutate(doc)
+    assert path in {i.path for i in snapshot.validate(doc)}
+
+
+def test_access_attributes_follow_the_attribute_rules():
+    doc = snapshot.normalize(_full())
+    doc["hosts"][0]["access"][0]["attributes"] = {"Bad Key": "x"}
+    assert "$.hosts[0].access[0].attributes" in {i.path for i in snapshot.validate(doc)}
+
+
+def test_normalize_drops_empty_optional_slots_like_the_export():
+    """B7:d1 - dhcp/reservation null, empty access attributes and repo_url null mean the same as absent."""
+    doc = _full()
+    nic = doc["hosts"][0]["interfaces"][0]
+    nic["dhcp"], nic["reservation"] = None, None
+    doc["hosts"][0]["access"][0]["attributes"] = {}
+    doc["services"][0]["repo_url"] = None
+    out = snapshot.normalize(doc)
+    assert (
+        "dhcp" not in out["hosts"][0]["interfaces"][0]
+        and "reservation" not in out["hosts"][0]["interfaces"][0]
+    )
+    assert "attributes" not in out["hosts"][0]["access"][0]
+    assert "repo_url" not in out["services"][0]
+
+
+@pytest.mark.parametrize("key", ["dhcp", "reservation"])
+def test_dhcp_and_reservation_are_booleans(key):
+    doc = snapshot.normalize(_full())
+    doc["hosts"][0]["interfaces"][0][key] = "yes"
+    assert f"$.hosts[0].interfaces[0].{key}" in {i.path for i in snapshot.validate(doc)}

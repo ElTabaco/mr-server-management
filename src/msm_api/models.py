@@ -31,6 +31,8 @@ class Interface(_Strict):
     ip: str | None = None
     mac: str | None = None
     kind: str | None = None
+    dhcp: bool | None = None
+    reservation: bool | None = None
     is_primary: bool = False
     ord: int | None = None
     attributes: dict = Field(default_factory=dict)
@@ -43,6 +45,7 @@ class Access(_Strict):
     credential_ref: str | None = None
     sudo_secret_ref: str | None = None
     password_login: bool = False
+    attributes: dict = Field(default_factory=dict)
 
 
 class HostWrite(_Strict):

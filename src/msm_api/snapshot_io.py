@@ -12,8 +12,12 @@ Export rules (the inverse of the import, T12):
 The result is normalized (snapshot.normalize).
 
 import_initial(conn, doc, replace=) writes a validated snapshot into an EMPTY inventory (or, with replace,
-after msm_import_reset(), refused once migration.switched = true), in the caller's transaction, with the
-msm_app grants. Lock states are taken verbatim through msm_import_lock(): LOCKED -> lock_seq 0; UNLOCKED ->
+after msm_import_reset()), in the caller's transaction, with the msm_app grants; refused (409 switched) once
+migration.switched = true. Rows are built from fixed column tuples (INSERT_COLUMNS, B7:s1), never from
+document keys. A non-null lock.lock_seq is refused (422; journal positions are not importable); a host with
+lock = null gets the default LOCKED state and is listed in `locked_by_default` (B7:i2). LOCKED hosts get no
+import audit row (export == input). Lock states are taken verbatim through msm_import_lock(): LOCKED ->
+lock_seq 0; UNLOCKED ->
 linked to the host's last journal line when that line is its `unlock`, else a new journal line
 {action: "import", host, by: "msm-import", state, task} with source `import` is appended (the only case in
 which an export differs from the imported snapshot). The entity-type catalogue is only extended.
@@ -24,6 +28,7 @@ from __future__ import annotations
 
 import datetime as dt
 
+from psycopg import sql
 from psycopg.types.json import Jsonb
 
 from msm_inventory import snapshot
@@ -292,6 +297,56 @@ NIC_COLS = ("ifname", "ip", "mac", "kind", "dhcp", "reservation", "is_primary", 
 EMPTY_BEFORE_INITIAL = ("host", "host_lock", "lock_audit")
 
 
+ACCESS_COLS = ("protocol", "port", "credential_ref", "sudo_secret_ref", "password_login")
+LINK_COLS = ("kind", "target", "title")
+EVENT_COLS = ("at_text", "kind", "action", "task", "source", "ord")
+AUDIT_COLS = (*COLUMN_KEYS.values(), "host_id", "details", "key_order", "source", "natural_key")
+# B7:s1 - the only columns the import may name, per table. Identifiers come from here (sql.Identifier), never
+# from document keys; anything else raises ValueError before a statement is built.
+INSERT_COLUMNS: dict[str, tuple[str, ...]] = {
+    "artifact_text": ("artifact", "slot", "body"),
+    "host_group": (
+        "name",
+        "description",
+        "usage_rule",
+        "hard_restriction",
+        "sort_order",
+        "ssh_comment",
+        "ssh_blank_after_comment",
+        "vault_heading",
+        "vault_intro",
+        "vault_columns",
+        "attributes",
+    ),
+    "host": ("name", "entity_type", "group_id", *HOST_TEXT, "is_container_host", "attributes", "sources"),
+    "host_alias": ("host_id", "alias", "ord"),
+    "network_interface": ("host_id", *NIC_COLS, "attributes", "sources"),
+    "access_method": ("host_id", "ord", *ACCESS_COLS, "attributes"),
+    "ssh_host_option": ("host_id", "ord", "keyword", "value"),
+    "artifact_entry": ("artifact", "host_id", "sort_order", "names", "comment_before"),
+    "vault_row": ("host_id", "cells", "sort_order"),
+    "doc_link": ("host_id", *LINK_COLS),
+    "hardware": ("host_id", *HW_COLS, "attributes", "sources"),
+    "os_info": ("host_id", *OS_COLS, "attributes", "sources"),
+    "storage_volume": ("host_id", "ord", *STORAGE_COLS, "attributes", "sources"),
+    "llm_server": (
+        "host_id",
+        "record_name",
+        "sort_order",
+        "revision",
+        *LLM_COLS,
+        "checklist",
+        "layout",
+        "attributes",
+    ),
+    "event": ("host_id", *EVENT_COLS, "detail"),
+    "service": ("name", "kind", "host_id", *SERVICE_COLS, "attributes", "sources"),
+    "lock_exception": ("id", "fields", "field_order", "sort_order"),
+    "lock_exception_lane": ("exception_id", "lane", "host_id", "keys"),
+    "lock_audit": AUDIT_COLS,
+}
+
+
 class ImportRefused(Exception):
     """The import is refused; `status` is the HTTP status, `body` the JSON answer (never a value)."""
 
@@ -302,32 +357,47 @@ class ImportRefused(Exception):
 
 
 def _insert(conn, table: str, cols: dict, returning: str | None = None):
-    """INSERT one row; dict values are jsonb, lists text[] (layout of llm_server: jsonb)."""
+    """INSERT one row; dict values are jsonb, lists text[] (layout of llm_server: jsonb). TABLE and every
+    column must be in INSERT_COLUMNS (B7:s1), else ValueError; identifiers are quoted with sql.Identifier."""
+    allowed = INSERT_COLUMNS.get(table)
+    if allowed is None:
+        raise ValueError("table is not an import table")
+    if any(k not in allowed for k in cols) or returning not in (None, "id", "seq"):
+        raise ValueError("column is not in the import allow-list of the table")
     values = [
         Jsonb(v) if isinstance(v, dict) or (isinstance(v, list) and k == "layout") else v
         for k, v in cols.items()
     ]
-    names = ", ".join(cols)
-    marks = ", ".join(["%s"] * len(cols))
-    sql = f"INSERT INTO {table} ({names}) VALUES ({marks})"  # noqa: S608 - fixed table/column names
+    query = sql.SQL("INSERT INTO {} ({}) VALUES ({})").format(
+        sql.Identifier(table),
+        sql.SQL(", ").join(map(sql.Identifier, cols)),
+        sql.SQL(", ").join(sql.Placeholder() * len(cols)),
+    )
     if returning:
-        return conn.execute(sql + f" RETURNING {returning}", values).fetchone()[0]
-    conn.execute(sql, values)
+        query = query + sql.SQL(" RETURNING {}").format(sql.Identifier(returning))
+        return conn.execute(query, values).fetchone()[0]
+    conn.execute(query, values)
     return None
 
 
 def _host_rows(conn, h: dict, hid: int) -> None:
     for i, alias in enumerate(h["aliases"]):
         _insert(conn, "host_alias", {"host_id": hid, "alias": alias, "ord": i})
+    # B7:s1 - every row is built from a fixed column tuple; server-set keys (host_id, ord) come last
     for nic in h["interfaces"]:
         cols = {k: nic[k] for k in NIC_COLS if k in nic}
         _insert(
             conn,
             "network_interface",
-            {"host_id": hid, **cols, "attributes": nic["attributes"], "sources": nic["sources"]},
+            {**cols, "attributes": nic["attributes"], "sources": nic["sources"], "host_id": hid},
         )
     for i, acc in enumerate(h["access"]):
-        _insert(conn, "access_method", {"host_id": hid, "ord": i, **acc})
+        cols = {k: acc[k] for k in ACCESS_COLS if k in acc}
+        _insert(
+            conn,
+            "access_method",
+            {**cols, "attributes": acc.get("attributes") or {}, "host_id": hid, "ord": i},
+        )
     for i, (kw, val) in enumerate(h["ssh_options"]):
         _insert(conn, "ssh_host_option", {"host_id": hid, "ord": i, "keyword": kw, "value": val})
     for art, entry in h["artifacts"].items():
@@ -348,7 +418,7 @@ def _host_rows(conn, h: dict, hid: int) -> None:
             conn, "vault_row", {"host_id": hid, "cells": row["cells"], "sort_order": row["sort_order"] or 0}
         )
     for link in h["doc_links"]:
-        _insert(conn, "doc_link", {"host_id": hid, **link})
+        _insert(conn, "doc_link", {**{k: link.get(k) for k in LINK_COLS}, "host_id": hid})
     for table, key, cols in (("hardware", "hardware", HW_COLS), ("os_info", "os", OS_COLS)):
         fact = h[key]
         if fact is not None:
@@ -388,7 +458,7 @@ def _host_rows(conn, h: dict, hid: int) -> None:
             },
         )
     for e in h["events"]:
-        cols = {k: e.get(k) for k in ("at_text", "kind", "action", "task", "source", "ord")}
+        cols = {k: e.get(k) for k in EVENT_COLS}
         _insert(
             conn,
             "event",
@@ -420,11 +490,20 @@ def _journal_line(conn, line: dict, key_order: list, source: str, nkey: str, hos
 
 def import_initial(conn, doc: dict, *, replace: bool = False, now: dt.datetime | None = None) -> dict:
     """Write the normalized, validated DOC (see module docstring); returns counts per kind."""
+    seq_issues = [
+        {"path": f"$.hosts[{i}].lock.lock_seq", "kind": "import", "reason": "lock_seq is set by the database"}
+        for i, h in enumerate(doc["hosts"])
+        if isinstance(h.get("lock"), dict) and h["lock"].get("lock_seq") is not None
+    ]
+    if seq_issues:  # B7:i2 - a journal position cannot be imported (only the files' state is)
+        raise ImportRefused(422, "invalid-snapshot", issues=seq_issues)
     conn.execute("SELECT pg_advisory_xact_lock(hashtext('msm.import'))")
-    switched = conn.execute("SELECT value FROM setting WHERE key = 'migration.switched'").fetchone()
+    switched = conn.execute("SELECT value FROM setting WHERE key = 'migration.switched' FOR SHARE").fetchone()
+    if switched is None or switched[0] is not False:  # B7:i1 - every initial import, not only replace
+        raise ImportRefused(
+            409, "switched", detail="the initial import is refused once migration.switched is true"
+        )
     if replace:
-        if switched is None or switched[0] is not False:
-            raise ImportRefused(409, "switched", detail="replace is refused once migration.switched is true")
         conn.execute("SELECT msm_import_reset()")
     else:
         for table in EMPTY_BEFORE_INITIAL:
@@ -550,11 +629,20 @@ def import_initial(conn, doc: dict, *, replace: bool = False, now: dt.datetime |
         if hid is not None:
             last[hid] = (seq, line.get("action"), a["source"])
     added = 0
+    defaulted = []
     stamp = (now or dt.datetime.now(dt.UTC)).strftime("%Y-%m-%dT%H:%M:%SZ")
     for h in doc["hosts"]:
         lock = h["lock"]
-        if lock is None:
-            continue
+        if lock is None:  # B7:i2 - no registry state: the fail-safe default (lock.default_state), reported
+            lock = {
+                "state": "LOCKED",
+                "unlocked_for": None,
+                "unlocked_by_text": None,
+                "unlocked_at": None,
+                "extra": {},
+                "extra_order": [],
+            }
+            defaulted.append(h["name"])
         hid = host_ids[h["name"]]
         seq = 0
         if lock["state"] != "LOCKED":
@@ -593,6 +681,7 @@ def import_initial(conn, doc: dict, *, replace: bool = False, now: dt.datetime |
         "lock_exceptions": len(doc["lock_exceptions"]),
         "lock_audit": len(doc["lock_audit"]),
         "import_audit_rows_added": added,
+        "locked_by_default": sorted(defaulted),
     }
 
 

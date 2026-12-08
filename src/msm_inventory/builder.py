@@ -474,7 +474,9 @@ class _Builder:
             "names": [],
             "comment_before": [],
         }
-        if not out["access"] and cells.get("Access", "").split(",")[0].strip() == "adb":
+        # B7:b3r - the adb row follows the vault Access cell alone (an ssh-sudo row may already be there)
+        adb = cells.get("Access", "").split(",")[0].strip() == "adb"
+        if adb and not any(a["protocol"] == "adb" for a in out["access"]):
             out["access"].append(
                 {
                     "protocol": "adb",

@@ -10,11 +10,22 @@
   sudo_secret_ref; sort_order = max + 10 within the group for the per-group artifacts (ssh_config,
   server_groups) and file-wide for ssh_sudo/lock_registry (the builder's order rule); comment_before [].
 - Source stamping (c2-e5): a fact value (host: device_hostname, role, purpose_restriction, status,
-  is_container_host, notes_link, attributes.<k>; interface: ifname, ip, mac, kind, attributes.<k>) that is
-  new or changed gets the client's `sources` entry, else
-  {kind: "api", ref: "api:<METHOD> <route>:<request-id>", at: now}. An unchanged value keeps its source;
-  a removed value loses it.
-- PUT replaces every writable field; PATCH merges the given top-level fields onto the current host.
+  is_container_host, notes_link, attributes.<k>; interface: ifname, ip, mac, kind, dhcp, reservation,
+  attributes.<k>) that is new or changed gets the client's `sources` entry, else
+  {kind: "api", ref: "api:<METHOD> <route>:<request-id>", at: now}. A client entry equal to the stored source
+  of a CHANGED value is stale and replaced by the api stamp (B7:h2). An unchanged value keeps its source;
+  a removed value loses it. Interfaces are matched to the stored ones by identity (ifname, else ip, else
+  mac), never by position.
+- PUT replaces every writable field; PATCH merges the given top-level fields onto the current host. Stored
+  interface dhcp/reservation and access attributes are part of the wire form and kept (B7:h1).
+- Name and aliases change only through POST /v1/hosts/{name}/rename (T14B): PUT/PATCH with different aliases
+  -> 422 use-rename; a PUT without `aliases` keeps them (B7-D1).
+- Artifact entries follow the create rule on every update (B7-D1): lock_registry and server_groups always,
+  ssh_config while an ssh access exists, ssh_sudo while an access has a sudo_secret_ref (added with names
+  [name, *aliases] and the next sort_order, removed when the condition ends); a group change re-numbers the
+  per-group entries (ssh_config, server_groups) to the new group's max + 10.
+- Errors: a unique violation of the name/alias rules -> 409 name-taken; other database errors ->
+  errors.db_error (stable body, never a value).
 """
 
 from __future__ import annotations
@@ -29,6 +40,7 @@ from psycopg.types.json import Jsonb
 from pydantic import ValidationError
 
 from msm_api import snapshot_io
+from msm_api.errors import db_error
 from msm_api.models import WRITABLE, HostCreate, HostWrite, lock_key_paths
 from msm_inventory import snapshot
 from msm_inventory.parsers.lock_audit import canonical
@@ -36,14 +48,24 @@ from msm_inventory.parsers.lock_audit import canonical
 router = APIRouter(tags=["hosts"])
 
 HOST_FACTS = ("device_hostname", "role", "purpose_restriction", "status", "is_container_host", "notes_link")
-NIC_FACTS = ("ifname", "ip", "mac", "kind")
+NIC_FACTS = ("ifname", "ip", "mac", "kind", "dhcp", "reservation")
 PER_GROUP = ("ssh_config", "server_groups")
+NAME_CONSTRAINTS = ("host_name_key", "host_alias_alias_key")
+NAME_MESSAGES = ("alias equals an existing host name", "host name equals an existing alias")
+RENAME = "name and aliases change only through POST /v1/hosts/{name}/rename"
 
 
 class _Refused(Exception):
-    def __init__(self, status: int, error: str, **extra) -> None:
+    def __init__(
+        self, status: int = 0, error: str = "", *, response: JSONResponse | None = None, **extra
+    ) -> None:
         super().__init__(error)
-        self.response = JSONResponse({"error": error, **extra}, status_code=status)
+        self.response = response or JSONResponse({"error": error, **extra}, status_code=status)
+
+
+def _too_deep() -> JSONResponse:
+    issue = {"path": "$", "kind": "structure", "reason": "nested too deep"}
+    return JSONResponse({"error": "invalid-host", "issues": [issue]}, status_code=422)
 
 
 # ------------------------------------------------------------------------------------------- read
@@ -62,9 +84,13 @@ def _resolve(conn, name: str) -> str | None:
     return row[0] if row else None
 
 
+READ_TX = "SET TRANSACTION READ ONLY, ISOLATION LEVEL REPEATABLE READ"  # B7:a10 - one consistent snapshot
+
+
 @router.get("/hosts", summary="List hosts (optional group / entity_type filter)")
 def list_hosts(request: Request, group: str | None = None, entity_type: str | None = None) -> list[dict]:
     with request.app.state.db.connection() as conn:
+        conn.execute(READ_TX)
         hosts = _hosts(conn)
     return [
         h
@@ -76,6 +102,7 @@ def list_hosts(request: Request, group: str | None = None, entity_type: str | No
 @router.get("/hosts/{name}", summary="One host by name or alias")
 def get_host(request: Request, name: str):
     with request.app.state.db.connection() as conn:
+        conn.execute(READ_TX)
         real = _resolve(conn, name)
         host = _hosts(conn).get(real) if real else None
     if host is None:
@@ -169,12 +196,33 @@ def _sources(new: dict, old: dict | None, client: dict, stamp: dict, keys: tuple
         )
     out = {}
     for k, v in facts.items():
-        if k in client:
-            out[k] = client[k]
-        elif k in old_facts and old_facts[k] == v and k in old_src:
+        unchanged = k in old_facts and old_facts[k] == v
+        if k in client and (unchanged or client[k] != old_src.get(k)):
+            out[k] = client[k]  # a new client source (or the kept one of an unchanged value)
+        elif unchanged and k in old_src:
             out[k] = old_src[k]
         else:
-            out[k] = stamp
+            out[k] = stamp  # new/changed value without a fresh source (a re-sent old source is stale, B7:h2)
+    return out
+
+
+def _nic_key(nic: dict) -> tuple | None:
+    for k in ("ifname", "ip", "mac"):
+        if nic.get(k):
+            return (k, nic[k])
+    return None
+
+
+def _match_old(new: list[dict], old: list[dict]) -> list[dict | None]:
+    """B7:h2 - the stored interface each new one replaces, matched by identity (ifname, else ip, else mac)."""
+    pool = list(old)
+    out = []
+    for nic in new:
+        key = _nic_key(nic)
+        prev = next((o for o in pool if key is not None and _nic_key(o) == key), None)
+        if prev is not None:
+            pool.remove(prev)
+        out.append(prev)
     return out
 
 
@@ -197,24 +245,27 @@ def _group_id(conn, group: str) -> int:
 
 
 def _write_rows(conn, hid: int, data: dict, old: dict | None, stamp: dict) -> None:
-    for table in ("host_alias", "network_interface", "access_method", "ssh_host_option"):
+    tables = ("network_interface", "access_method", "ssh_host_option")
+    if old is None:  # create; on update the aliases are unchanged (rename only, B7-D1)
+        for i, alias in enumerate(data["aliases"]):
+            conn.execute("INSERT INTO host_alias (host_id, alias, ord) VALUES (%s, %s, %s)", (hid, alias, i))
+    for table in tables:
         conn.execute(f"DELETE FROM {table} WHERE host_id = %s", (hid,))  # noqa: S608 - fixed table names
-    for i, alias in enumerate(data["aliases"]):
-        conn.execute("INSERT INTO host_alias (host_id, alias, ord) VALUES (%s, %s, %s)", (hid, alias, i))
-    old_nics = (old or {}).get("interfaces") or []
-    for i, nic in enumerate(data["interfaces"]):
-        prev = old_nics[i] if i < len(old_nics) else None
+    old_nics = _match_old(data["interfaces"], (old or {}).get("interfaces") or [])
+    for i, (nic, prev) in enumerate(zip(data["interfaces"], old_nics, strict=True)):
         src = _sources(nic, prev, nic["sources"], stamp, NIC_FACTS, f"$.interfaces[{i}]")
         conn.execute(
             "INSERT INTO network_interface"
-            " (host_id, ifname, ip, mac, kind, is_primary, ord, attributes, sources)"
-            " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            " (host_id, ifname, ip, mac, kind, dhcp, reservation, is_primary, ord, attributes, sources)"
+            " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
             (
                 hid,
                 nic["ifname"],
                 nic["ip"],
                 nic["mac"],
                 nic["kind"],
+                nic["dhcp"],
+                nic["reservation"],
                 nic["is_primary"],
                 nic["ord"] if nic["ord"] is not None else i,
                 Jsonb(nic["attributes"]),
@@ -224,8 +275,8 @@ def _write_rows(conn, hid: int, data: dict, old: dict | None, stamp: dict) -> No
     for i, acc in enumerate(data["access"]):
         conn.execute(
             "INSERT INTO access_method"
-            " (host_id, protocol, port, credential_ref, sudo_secret_ref, password_login, ord)"
-            " VALUES (%s, %s, %s, %s, %s, %s, %s)",
+            " (host_id, protocol, port, credential_ref, sudo_secret_ref, password_login, ord, attributes)"
+            " VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
             (
                 hid,
                 acc["protocol"],
@@ -234,6 +285,7 @@ def _write_rows(conn, hid: int, data: dict, old: dict | None, stamp: dict) -> No
                 acc["sudo_secret_ref"],
                 acc["password_login"],
                 i,
+                Jsonb(acc["attributes"]),
             ),
         )
     for i, (kw, val) in enumerate(data["ssh_options"]):
@@ -254,15 +306,41 @@ def _host_values(conn, data: dict, old: dict | None, stamp: dict) -> tuple:
     )
 
 
-def _next_order(conn, artifact: str, gid: int) -> int:
+def _next_order(conn, artifact: str, gid: int, hid: int) -> int:
+    """Max + 10 over the OTHER hosts' entries: within the group for PER_GROUP artifacts, else file-wide."""
     if artifact in PER_GROUP:
         sql = (
             "SELECT coalesce(max(e.sort_order), 0) + 10 FROM artifact_entry e JOIN host h ON h.id = e.host_id"
-            " WHERE e.artifact = %s AND h.group_id = %s"
+            " WHERE e.artifact = %s AND h.group_id = %s AND e.host_id <> %s"
         )
-        return conn.execute(sql, (artifact, gid)).fetchone()[0]
-    sql = "SELECT coalesce(max(sort_order), 0) + 10 FROM artifact_entry WHERE artifact = %s"
-    return conn.execute(sql, (artifact,)).fetchone()[0]
+        return conn.execute(sql, (artifact, gid, hid)).fetchone()[0]
+    sql = "SELECT coalesce(max(sort_order), 0) + 10 FROM artifact_entry WHERE artifact = %s AND host_id <> %s"
+    return conn.execute(sql, (artifact, hid)).fetchone()[0]
+
+
+def _sync_artifacts(conn, hid: int, name: str, data: dict, regroup: bool) -> None:
+    """The create rule on create AND update (e5, B7-D1); see the module docstring."""
+    want = {"lock_registry", "server_groups"}
+    if any(a["protocol"] == "ssh" for a in data["access"]):
+        want.add("ssh_config")
+    if any(a["sudo_secret_ref"] for a in data["access"]):
+        want.add("ssh_sudo")
+    have = {r[0] for r in conn.execute("SELECT artifact FROM artifact_entry WHERE host_id = %s", (hid,))}
+    gid = _group_id(conn, data["group"])
+    for art in sorted(have - want):
+        conn.execute("DELETE FROM artifact_entry WHERE host_id = %s AND artifact = %s", (hid, art))
+    for art in sorted(want - have):
+        names = [name, *data["aliases"]] if art in ("ssh_config", "ssh_sudo") else []
+        conn.execute(
+            "INSERT INTO artifact_entry (artifact, host_id, sort_order, names) VALUES (%s, %s, %s, %s)",
+            (art, hid, _next_order(conn, art, gid, hid), names),
+        )
+    if regroup:
+        for art in sorted(want & have & set(PER_GROUP)):
+            conn.execute(
+                "UPDATE artifact_entry SET sort_order = %s WHERE host_id = %s AND artifact = %s",
+                (_next_order(conn, art, gid, hid), hid, art),
+            )
 
 
 def _add_audit(conn, hid: int, name: str, data: dict) -> None:
@@ -299,13 +377,13 @@ def _add_audit(conn, hid: int, name: str, data: dict) -> None:
 def _db_errors(fn):
     try:
         return fn()
-    except psycopg.errors.UniqueViolation:
-        raise _Refused(409, "name-taken", detail="the name or an alias is taken") from None
-    except (psycopg.errors.IntegrityError, psycopg.errors.DataError) as exc:
+    except psycopg.errors.UniqueViolation as exc:
         diag = exc.diag
-        raise _Refused(
-            422, "db-constraint", constraint=diag.constraint_name, message=diag.message_primary
-        ) from None
+        if diag.constraint_name in NAME_CONSTRAINTS or diag.message_primary in NAME_MESSAGES:
+            raise _Refused(409, "name-taken", detail="the name or an alias is taken") from None
+        raise _Refused(response=db_error(exc)) from None
+    except (psycopg.errors.IntegrityError, psycopg.errors.DataError, psycopg.errors.RaiseException) as exc:
+        raise _Refused(response=db_error(exc)) from None
 
 
 @router.post("/hosts", status_code=201, summary="Create a host (LOCKED, e5 defaults)")
@@ -327,25 +405,15 @@ def create_host(request: Request, body: dict = Body(...)):  # noqa: B008
                     (name, *values),
                 ).fetchone()[0]
                 _write_rows(conn, hid, data, None, stamp)
-                gid = values[1]
-                arts = ["lock_registry", "server_groups"]
-                if any(a["protocol"] == "ssh" for a in data["access"]):
-                    arts.append("ssh_config")
-                if any(a["sudo_secret_ref"] for a in data["access"]):
-                    arts.append("ssh_sudo")
-                for art in arts:
-                    names = [name, *data["aliases"]] if art in ("ssh_config", "ssh_sudo") else []
-                    conn.execute(
-                        "INSERT INTO artifact_entry (artifact, host_id, sort_order, names)"
-                        " VALUES (%s, %s, %s, %s)",
-                        (art, hid, _next_order(conn, art, gid), names),
-                    )
+                _sync_artifacts(conn, hid, name, data, regroup=False)
                 _add_audit(conn, hid, name, data)
                 return _hosts(conn)[name]
 
         return _db_errors(write)
     except _Refused as exc:
         return exc.response
+    except RecursionError:  # B7:a7 - nesting deeper than the checks can walk
+        return _too_deep()
 
 
 def _update(request: Request, name: str, body: object, patch: bool):
@@ -367,16 +435,15 @@ def _update(request: Request, name: str, body: object, patch: bool):
                 if real is None:
                     raise _Refused(404, "host-not-found")
                 old = _hosts(conn)[name]
-                merged = body
+                if "aliases" in body and body["aliases"] != old["aliases"]:
+                    raise _Refused(422, "use-rename", detail=RENAME)
+                merged = {**body, "aliases": old["aliases"]}
                 if patch:
                     base = {k: old[k] for k in WRITABLE if k != "sources"}
                     base["interfaces"] = [
                         {k: v for k, v in n.items() if k != "sources"} for n in old["interfaces"]
                     ]
-                    base["access"] = [
-                        {k: v for k, v in a.items() if k != "attributes"} for a in old["access"]
-                    ]
-                    merged = base | body
+                    merged = base | merged
                 data = _parse(HostWrite, merged)
                 _check(conn, name, data)
                 conn.execute(
@@ -386,11 +453,14 @@ def _update(request: Request, name: str, body: object, patch: bool):
                     (*_host_values(conn, data, old, stamp), real[0]),
                 )
                 _write_rows(conn, real[0], data, old, stamp)
+                _sync_artifacts(conn, real[0], name, data, regroup=data["group"] != old["group"])
                 return _hosts(conn)[name]
 
         return _db_errors(write)
     except _Refused as exc:
         return exc.response
+    except RecursionError:  # B7:a7 - nesting deeper than the checks can walk
+        return _too_deep()
 
 
 @router.put("/hosts/{name}", summary="Replace the writable fields of a host")
