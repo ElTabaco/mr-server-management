@@ -1,0 +1,128 @@
+"""T07: migrations/0003_guards.sql - msm_reject_secrets() mirrors msm_inventory.secret_guard (e13)."""
+
+import itertools
+
+import factories as f
+import psycopg
+import pytest
+from psycopg import errors
+from psycopg.types.json import Jsonb
+from test_secret_guard import CORPUS, build
+
+from msm_inventory import secret_guard
+
+EXEMPT = {"backup_run", "schema_migrations"}
+_ids = itertools.count(1)
+
+
+@pytest.fixture(scope="module")
+def db(pg_server):
+    dsn = pg_server.create_db()
+    try:
+        with f.migrated(dsn) as conn:
+            yield conn
+    finally:
+        pg_server.drop_db(dsn)
+
+
+def _insert_host_attrs(conn, attrs: dict) -> None:
+    f.host(conn, f"corpus-{next(_ids)}", attributes=Jsonb(attrs))
+
+
+def _insert_exception_fields(conn, fields: dict) -> None:
+    conn.execute(
+        "INSERT INTO lock_exception (id, fields) VALUES (%s, %s)", (f"corpus-{next(_ids)}", Jsonb(fields))
+    )
+
+
+TARGETS = {"host.attributes": _insert_host_attrs, "lock_exception.fields": _insert_exception_fields}
+
+
+def _db_rejects(conn, target: str, doc: dict) -> bool:
+    try:
+        TARGETS[target](conn, doc)
+    except errors.CheckViolation as exc:
+        assert "secret-shaped value refused at $." in str(exc), str(exc)
+        return True
+    return False
+
+
+def _python_rejects(doc: dict) -> bool:
+    try:
+        secret_guard.check(doc)
+    except secret_guard.SecretRejected:
+        return True
+    return False
+
+
+def test_every_table_but_the_exempt_ones_carries_the_trigger(db):
+    tables = {r[0] for r in db.execute("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")}
+    guarded = {
+        r[0]
+        for r in db.execute(
+            "SELECT c.relname FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid"
+            " WHERE t.tgname = 'msm_reject_secrets' AND NOT t.tgisinternal"
+        )
+    }
+    assert tables >= EXEMPT
+    assert guarded == tables - EXEMPT
+
+
+@pytest.mark.parametrize("target", TARGETS)
+@pytest.mark.parametrize("recipe", CORPUS["reject_values"] + CORPUS["allow_values"], ids=lambda r: str(r))
+def test_values_are_rejected_exactly_like_secret_guard(db, target, recipe):
+    doc = {"note": build(recipe)}
+    expected = recipe in CORPUS["reject_values"]
+    assert _python_rejects(doc) is expected
+    assert _db_rejects(db, target, doc) is expected
+
+
+@pytest.mark.parametrize("target", TARGETS)
+@pytest.mark.parametrize("key", CORPUS["reject_keys"] + CORPUS["allow_keys"])
+def test_keys_are_rejected_exactly_like_secret_guard(db, target, key):
+    doc = {key: "harmless"}
+    expected = key in CORPUS["reject_keys"]
+    assert _python_rejects(doc) is expected
+    if not expected and not key.islower():
+        pytest.skip("not a valid attribute key (CHECK), unrelated to the secret rule")
+    assert _db_rejects(db, target, doc) is expected
+
+
+def test_nested_values_and_keys_are_found_and_the_path_is_named(db):
+    value = build({"gen": "b64", "n": 48})
+    with pytest.raises(errors.CheckViolation) as exc:
+        _insert_host_attrs(db, {"layout": [{"x": 1}, {"deep": value}]})
+    assert "$.attributes.layout[1].deep" in str(exc.value)
+    assert value not in str(exc.value)
+    with pytest.raises(errors.CheckViolation, match=r"\$\.fields\.nested\.db_password"):
+        _insert_exception_fields(db, {"nested": {"db_password": 1}})
+
+
+def test_plain_columns_are_guarded_too(db):
+    hid = f.host(db, f"corpus-{next(_ids)}")
+    pem = build({"gen": "pem", "type": "RSA"})
+    with pytest.raises(errors.CheckViolation, match=r"\$\.role"):
+        db.execute("UPDATE host SET role = %s WHERE id = %s", (pem, hid))
+    with pytest.raises(errors.CheckViolation, match=r"\$\.detail\.text"):
+        f.event(db, hid, kind="note", detail={"text": build({"gen": "b64", "n": 40})})
+
+
+def test_exempt_backup_run_accepts_its_digest_and_message(db):
+    db.execute(
+        "INSERT INTO backup_run (started_at, status, sha256, message) VALUES (now(), 'ok', %s, %s)",
+        ("f" * 64, build({"gen": "b64", "n": 40})),
+    )
+
+
+def test_the_core_dataset_shapes_still_pass(db):
+    hid = f.host(db, f"corpus-{next(_ids)}")
+    f.access(db, hid, protocol="ssh", sudo_secret_ref="MR_ALPHA_SUDO_PASSWORD", password_login=True)
+    f.hardware(db, hid, cpu="example-cpu-1")
+    db.execute(
+        "INSERT INTO lock_audit (ts_text, action, host_text, source, natural_key)"
+        " VALUES ('t', 'add', 'h', 'import', %s)",
+        ("d" * 64 + ":1",),
+    )
+    db.execute("INSERT INTO setting (key, value) VALUES ('ui.theme', %s)", (Jsonb({"name": "dark"}),))
+    with pytest.raises(psycopg.Error, match=r"\$\.value\.api_key"):
+        db.execute("INSERT INTO setting (key, value) VALUES ('ui.extra', %s)", (Jsonb({"api_key": "x"}),))
