@@ -9,7 +9,9 @@ columns + hardware/os_info of the LLM host + llm-history events), every imported
 natural_key = sha256(canonical JSON of the line) + ":" + n (n-th identical line) and source "import".
 Facts that only population adds later (MACs from notes, survey hardware/os/storage, prose CPU lines, the
 entity type - no source format carries one, so the import holds the builder default `server`) are NOT part of
-the import snapshot; tests of those steps read them from dataset.json.
+the import snapshot; tests of those steps read them from dataset.json. Neither is the entity-type catalogue
+(migration seed / owner) nor a service whose source is not `import:` (notes-sourced services come with
+population).
 """
 
 from __future__ import annotations
@@ -110,7 +112,7 @@ def derive(dataset: dict) -> dict:
             {"artifact": key.split(".", 1)[0], "slot": key.split(".", 1)[1], "body": "\n".join(lines)}
             for key, lines in dataset["texts"].items()
         ],
-        "entity_types": [dict(e) for e in dataset["entity_types"]],
+        "entity_types": [],  # no source format carries the catalogue (dataset.entity_types: population tests)
         "groups": [{**g, "attributes": {}} for g in dataset["groups"]],
         "hosts": [_host(dataset, h) for h in dataset["hosts"]],
         "services": [
@@ -124,6 +126,7 @@ def derive(dataset: dict) -> dict:
                 },
             }
             for s in dataset["services"]
+            if s["source"].startswith("import:")
         ],
         "lock_exceptions": [
             {

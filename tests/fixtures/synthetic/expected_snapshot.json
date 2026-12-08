@@ -36,43 +36,7 @@
    "body": "# Hosts that log in with a password instead of a key"
   }
  ],
- "entity_types": [
-  {
-   "name": "adb-device",
-   "applies_to": "host",
-   "description": "Android device reachable over ADB",
-   "required_facts": [
-    "interface.mac"
-   ]
-  },
-  {
-   "name": "device",
-   "applies_to": "host",
-   "description": "Small device",
-   "required_facts": [
-    "interface.mac"
-   ]
-  },
-  {
-   "name": "nas",
-   "applies_to": "host",
-   "description": "Network storage",
-   "required_facts": [
-    "os.kernel",
-    "storage>=1"
-   ]
-  },
-  {
-   "name": "server",
-   "applies_to": "host",
-   "description": "Server",
-   "required_facts": [
-    "hardware.cpu",
-    "os.kernel",
-    "interface.mac"
-   ]
-  }
- ],
+ "entity_types": [],
  "groups": [
   {
    "name": "cluster",
@@ -1418,7 +1382,7 @@
  ],
  "services": [
   {
-   "name": "beta-llm-endpoint",
+   "name": "mr-beta-server-llm-endpoint",
    "kind": "llm-endpoint",
    "host": "mr-beta-server",
    "namespace": null,
@@ -1427,7 +1391,7 @@
    "port": 8080,
    "protocol": "http",
    "endpoint_url": "http://192.0.2.20:8080/v1",
-   "status": "active",
+   "status": null,
    "attributes": {},
    "sources": {
     "port": {
@@ -1443,56 +1407,6 @@
     "endpoint_url": {
      "kind": "import",
      "ref": "import:llm_registry",
-     "at": "2026-01-01T00:00:00Z"
-    },
-    "status": {
-     "kind": "import",
-     "ref": "import:llm_registry",
-     "at": "2026-01-01T00:00:00Z"
-    }
-   }
-  },
-  {
-   "name": "example-api",
-   "kind": "k8s",
-   "host": null,
-   "namespace": "example",
-   "argo_app": "example-api",
-   "lb_ip": "198.51.100.10",
-   "port": 8080,
-   "protocol": "http",
-   "endpoint_url": null,
-   "status": "active",
-   "attributes": {},
-   "sources": {
-    "namespace": {
-     "kind": "notes",
-     "ref": "notes:Server-Groups.md",
-     "at": "2026-01-01T00:00:00Z"
-    },
-    "argo_app": {
-     "kind": "notes",
-     "ref": "notes:Server-Groups.md",
-     "at": "2026-01-01T00:00:00Z"
-    },
-    "lb_ip": {
-     "kind": "notes",
-     "ref": "notes:Server-Groups.md",
-     "at": "2026-01-01T00:00:00Z"
-    },
-    "port": {
-     "kind": "notes",
-     "ref": "notes:Server-Groups.md",
-     "at": "2026-01-01T00:00:00Z"
-    },
-    "protocol": {
-     "kind": "notes",
-     "ref": "notes:Server-Groups.md",
-     "at": "2026-01-01T00:00:00Z"
-    },
-    "status": {
-     "kind": "notes",
-     "ref": "notes:Server-Groups.md",
      "at": "2026-01-01T00:00:00Z"
     }
    }

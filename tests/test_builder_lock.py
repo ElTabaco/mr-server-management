@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from msm_inventory import builder
-from msm_inventory.parsers import lock_audit, lock_registry, server_groups, ssh_config, ssh_sudo
+from msm_inventory.parsers import llm_registry, lock_audit, lock_registry, server_groups, ssh_config, ssh_sudo
 
 FIX = Path(__file__).resolve().parent / "fixtures" / "synthetic"
 EXPECTED = json.loads((FIX / "expected_snapshot.json").read_text(encoding="utf-8"))
@@ -24,6 +24,7 @@ def _sources(**replace) -> builder.Sources:
         "ssh_config": _text("ssh_config"),
         "ssh_sudo": _text("ssh-sudo"),
         "server_groups": _text("Server-Groups.md"),
+        "llm_registry": _text("servers.yaml"),
     } | replace
     parsers = {
         "lock_registry": lock_registry.parse,
@@ -31,6 +32,7 @@ def _sources(**replace) -> builder.Sources:
         "ssh_config": ssh_config.parse,
         "ssh_sudo": ssh_sudo.parse,
         "server_groups": server_groups.parse,
+        "llm_registry": llm_registry.parse,
     }
     parsed = {k: (parsers[k](v) if v is not None else None) for k, v in texts.items()}
     return builder.Sources(**parsed, import_at=DATASET["import_at"])

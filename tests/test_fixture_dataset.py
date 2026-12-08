@@ -53,7 +53,7 @@ def test_counts_match_plan_1_15():
         "example-general",
     ]
     assert len(DATASET["audit"]) == 9
-    assert [s["name"] for s in DATASET["services"]] == ["example-api", "beta-llm-endpoint"]
+    assert [s["name"] for s in DATASET["services"]] == ["example-api", "mr-beta-server-llm-endpoint"]
     by_group = {}
     for h in hosts:
         by_group.setdefault(h["group"], []).append(h["name"])
@@ -156,6 +156,19 @@ def test_entity_type_is_not_an_import_fact():
     expected = json.loads((FIX / "expected_snapshot.json").read_text(encoding="utf-8"))
     assert {h["entity_type"] for h in expected["hosts"]} == {"server"}
     assert {h["entity_type"] for h in DATASET["hosts"]} == {"server", "nas", "device", "adb-device"}
+
+
+def test_only_import_facts_are_in_the_import_snapshot():
+    """FFIX for the T24B golden: the entity-type catalogue (migration seed, owner) and the notes-sourced
+    service (population, A2) are no import facts; the LLM endpoint service is named
+    `<record_name>-llm-endpoint` and has no status (servers.yaml carries URL, port and protocol only)."""
+    expected = json.loads((FIX / "expected_snapshot.json").read_text(encoding="utf-8"))
+    assert expected["entity_types"] == []
+    assert [s["name"] for s in expected["services"]] == ["mr-beta-server-llm-endpoint"]
+    svc = expected["services"][0]
+    assert svc["status"] is None and {s["ref"] for s in svc["sources"].values()} == {"import:llm_registry"}
+    beta = next(h for h in DATASET["hosts"] if h["name"] == "mr-beta-server")
+    assert svc["name"] == beta["llm"]["record_name"] + "-llm-endpoint"
 
 
 def test_lanes_follow_the_lane_rule():

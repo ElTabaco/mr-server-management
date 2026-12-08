@@ -30,16 +30,29 @@ names/aliases/IPs, the registry texts (header, exceptions comment) and audit lin
 natural_key, source "import"). An audit `host` that names no built host (name or alias) is kept as text and
 listed in Report.orphan_audit_hosts (stored with host_id NULL).
 
+Part B2 (T24B): LLM records of servers.yaml (parsers/llm_registry -> llm_record.split) attach to the host
+their key, `server.host` or `server.ssh` names (the key may be an alias, so it is no name source; a record
+naming no known host adds a host named by its key; `server.host` is the last IP source, plan 1.3): llm
+{record_name, sort_order, revision 1, llm_server columns, checklist, layout}, hardware/os_info columns and
+llm-history events, all sourced import:llm_registry. An LLM `runtime.endpoint` URL becomes the service
+`<record_name>-llm-endpoint` (kind llm-endpoint; port and protocol from the URL; no status - servers.yaml
+carries none). Artifact texts of every source (ssh_config header/defaults, ssh-sudo PASSWORD_LOGIN comment,
+servers.yaml header). Not import facts, so not built: the entity-type catalogue (migration seed / owner) and
+notes-sourced services (population, A2).
+
 Every imported value carries {kind: "import", ref: "import:<artifact>", at: Sources.import_at}.
 Partial source sets are allowed only with partial=True (diff); a full build needs every REQUIRED source.
 """
 
 from __future__ import annotations
 
+import copy
 import ipaddress
 from dataclasses import dataclass, field
+from urllib.parse import urlsplit
 
 from msm_inventory import lanes, snapshot
+from msm_inventory.parsers.llm_registry import LlmRecord, LlmRegistry
 from msm_inventory.parsers.lock_audit import AuditLine
 from msm_inventory.parsers.lock_registry import Registry, exception_record, host_lock
 from msm_inventory.parsers.server_groups import GroupSection, ServerGroups, doc_links
@@ -48,7 +61,7 @@ from msm_inventory.parsers.ssh_sudo import SshSudo
 
 __all__ = ["REQUIRED", "BuildError", "Conflict", "Report", "Sources", "build"]
 
-REQUIRED = ("lock_registry", "lock_audit", "ssh_config", "ssh_sudo", "server_groups")
+REQUIRED = ("lock_registry", "lock_audit", "ssh_config", "ssh_sudo", "llm_registry", "server_groups")
 DEFAULT_ENTITY_TYPE = "server"
 CONTAINER_HOSTNAME = "host.containers.internal"
 DERIVED_VAULT_COLUMNS = ("Host", "IP", "User")
@@ -57,6 +70,8 @@ VAULT_NOTE = "Projects/Server-Groups"
 HARD_PREFIX = "HARD: "
 ADB_PORT = 5555
 SSH_PORT = 22
+LLM_SERVICE_KIND = "llm-endpoint"
+LLM_SERVICE_SUFFIX = "-llm-endpoint"
 
 
 class BuildError(ValueError):
@@ -69,6 +84,7 @@ class Sources:
     lock_audit: list[AuditLine] | None = None
     ssh_config: SshConfig | None = None
     ssh_sudo: SshSudo | None = None
+    llm_registry: LlmRegistry | None = None
     server_groups: ServerGroups | None = None
     import_at: str = "1970-01-01T00:00:00Z"
 
@@ -100,6 +116,8 @@ class _Host:
     row: tuple | None = None  # (GroupSection, Row, index)
     reg_order: int | None = None
     reg: dict | None = None
+    llm: LlmRecord | None = None
+    llm_order: int = 0
 
 
 def _is_ipv4(value: object) -> bool:
@@ -178,6 +196,24 @@ class _Builder:
                         host.ips["server_groups"] = ip
                     host.groups["server_groups"] = group
                     n += 1
+        if self.src.llm_registry is not None:
+            for i, rec in enumerate(self.src.llm_registry.records):
+                self._attach_llm(rec, i)
+
+    def _attach_llm(self, rec: LlmRecord, i: int) -> None:
+        server = rec.record.get("server")
+        server = server if isinstance(server, dict) else {}
+        ip = server.get("host") if _is_ipv4(server.get("host")) else None
+        ssh = server.get("ssh") if isinstance(server.get("ssh"), str) else None
+        tokens = [t for t in (rec.record_name, ip, ssh) if t]
+        host = self._find(tokens)
+        if host is None:
+            host = self._add(rec.record_name, (3, i), tokens)
+        if host.llm is not None:
+            raise BuildError("two LLM records belong to one host")
+        host.llm, host.llm_order = rec, i
+        if ip is not None:
+            host.ips["llm_registry"] = ip
 
     def choose(self, host: _Host, what: str, values: dict) -> tuple[object, str | None]:
         present = {k: v for k, v in values.items() if v is not None}
@@ -233,7 +269,55 @@ class _Builder:
                 "comment_before": [],
             }
         self._vault(h, out)
+        self._llm(h, out)
         return out
+
+    def _llm(self, h: _Host, out: dict) -> None:
+        out["llm"], out["hardware"], out["os"], out["events"] = None, None, None, []
+        if h.llm is None:
+            return
+        parts = copy.deepcopy(h.llm.parts)
+        out["llm"] = {
+            "record_name": h.llm.record_name,
+            "sort_order": (h.llm_order + 1) * 10,
+            "revision": 1,
+            **parts["columns"]["llm_server"],
+            "checklist": parts["checklist"],
+            "layout": parts["layout"],
+        }
+        for table, key in (("hardware", "hardware"), ("os_info", "os")):
+            cols = parts["columns"][table]
+            if cols:
+                sources = {c: self.source("llm_registry") for c in cols}
+                out[key] = {**cols, "attributes": {}, "sources": sources}
+        out["events"] = [{**e, "source": "import:llm_registry"} for e in parts["events"]]
+
+    def service(self, host: dict) -> dict | None:
+        llm = host.get("llm")
+        url = llm.get("endpoint") if llm else None
+        if not isinstance(url, str):
+            return None
+        try:
+            parts = urlsplit(url)
+            port = parts.port
+        except ValueError:
+            parts, port = None, None
+        svc = {
+            "name": llm["record_name"] + LLM_SERVICE_SUFFIX,
+            "kind": LLM_SERVICE_KIND,
+            "host": host["name"],
+            "namespace": None,
+            "argo_app": None,
+            "lb_ip": None,
+            "port": port,
+            "protocol": (parts.scheme or None) if parts else None,
+            "endpoint_url": url,
+            "status": None,
+            "attributes": {},
+        }
+        facts = ("port", "protocol", "endpoint_url")
+        svc["sources"] = {k: self.source("llm_registry") for k in facts if svc[k] is not None}
+        return svc
 
     def _lock(self, h: _Host) -> dict | None:
         reg = self.src.lock_registry
@@ -392,15 +476,23 @@ def _lock_audit(lines: list[AuditLine] | None, hosts: list[dict], report: Report
     return out
 
 
-def _registry_texts(reg: Registry | None) -> list[dict]:
-    if reg is None:
-        return []
-    slots = (("header", reg.header), ("exceptions_comment", reg.exceptions_comment))
-    return [
-        {"artifact": "lock_registry", "slot": slot, "body": "\n".join(lines)}
-        for slot, lines in slots
-        if lines
-    ]
+def _artifact_texts(src: Sources) -> list[dict]:
+    slots: list[tuple[str, str, list[str]]] = []
+    if src.lock_registry is not None:
+        slots += [
+            ("lock_registry", "header", src.lock_registry.header),
+            ("lock_registry", "exceptions_comment", src.lock_registry.exceptions_comment),
+        ]
+    if src.ssh_config is not None:
+        slots += [
+            ("ssh_config", "header", src.ssh_config.header),
+            ("ssh_config", "defaults", src.ssh_config.defaults),
+        ]
+    if src.ssh_sudo is not None:
+        slots.append(("ssh_sudo", "password_login_comment", src.ssh_sudo.password_login_comment))
+    if src.llm_registry is not None:
+        slots.append(("llm_registry", "header", src.llm_registry.header))
+    return [{"artifact": a, "slot": slot, "body": "\n".join(lines)} for a, slot, lines in slots if lines]
 
 
 def build(sources: Sources, *, partial: bool = False) -> tuple[dict, Report]:
@@ -416,9 +508,11 @@ def build(sources: Sources, *, partial: bool = False) -> tuple[dict, Report]:
     doc = {
         "format": snapshot.FORMAT,
         "settings": {"lock.default_state": "LOCKED"},
-        "artifact_texts": _registry_texts(reg),
+        "artifact_texts": _artifact_texts(sources),
+        "entity_types": [],
         "groups": b.groups(),
         "hosts": hosts,
+        "services": [svc for svc in map(b.service, hosts) if svc is not None],
         "lock_exceptions": _lock_exceptions(reg, hosts),
         "lock_audit": _lock_audit(sources.lock_audit, hosts, b.report),
     }

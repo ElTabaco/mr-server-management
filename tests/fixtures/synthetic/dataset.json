@@ -1091,7 +1091,7 @@
    "source": "notes:Server-Groups.md"
   },
   {
-   "name": "beta-llm-endpoint",
+   "name": "mr-beta-server-llm-endpoint",
    "kind": "llm-endpoint",
    "host": "mr-beta-server",
    "namespace": null,
@@ -1100,7 +1100,7 @@
    "port": 8080,
    "protocol": "http",
    "endpoint_url": "http://192.0.2.20:8080/v1",
-   "status": "active",
+   "status": null,
    "source": "import:llm_registry"
   }
  ],
