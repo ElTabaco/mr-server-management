@@ -205,11 +205,11 @@ def _sudo_with(line: str) -> str:
 
 
 def test_an_ssh_sudo_entry_matching_no_host_is_reported():
-    sudo = _sudo_with('    "MR_GHOST_SUDO_PASSWORD": ("mr-ghost-server", "mr-ghost"),\n')
+    sudo = _sudo_with('    "MR_OMEGA_SUDO_PASSWORD": ("mr-omega-server", "mr-omega"),\n')
     doc, report = _build(ssh_sudo=sudo)
-    assert report.orphan_sudo_entries == ["mr-ghost-server"]
+    assert report.orphan_sudo_entries == ["mr-omega-server"]
     assert all(
-        h["artifacts"].get("ssh_sudo", {}).get("names", [None])[0] != "mr-ghost-server" for h in doc["hosts"]
+        h["artifacts"].get("ssh_sudo", {}).get("names", [None])[0] != "mr-omega-server" for h in doc["hosts"]
     )
 
 
