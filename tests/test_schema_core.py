@@ -301,3 +301,46 @@ def test_db_single_line_refuses_bidi_and_zero_width_like_validate(rules_db, valu
     assert rules_db.execute("SELECT msm_single_line(%s)", (value,)).fetchone()[0] is False
     with pytest.raises(validate.ValidationError):
         validate.check_text(value)
+
+
+# ---------------------------------------------------------------- B3:r2 sources of unchanged values
+
+
+def test_update_that_drops_the_source_of_a_still_set_value_is_rejected(db):
+    hid = f.host(db, "mr-alpha-server")
+    f.hardware(db, hid, cpu="example-cpu-1", memory_mb=4096, attributes={"rack": "a1"})
+    with pytest.raises(errors.CheckViolation, match="missing source for ") as exc:
+        db.execute("UPDATE hardware SET sources = '{}' WHERE host_id = %s", (hid,))
+    assert exc.value.sqlstate == "23514"
+    with pytest.raises(errors.CheckViolation, match="missing source for attributes.rack"):
+        db.execute("UPDATE hardware SET sources = sources - 'attributes.rack' WHERE host_id = %s", (hid,))
+    with pytest.raises(errors.CheckViolation, match="missing source for memory_mb"):
+        db.execute("UPDATE hardware SET sources = sources - 'memory_mb' WHERE host_id = %s", (hid,))
+    with pytest.raises(errors.CheckViolation, match="missing source for cpu"):
+        db.execute("UPDATE hardware SET sources = sources - 'cpu' WHERE host_id = %s", (hid,))
+
+
+def test_orphan_source_keys_are_rejected_on_insert_and_update(db):
+    hid = f.host(db, "mr-alpha-server")
+    with pytest.raises(errors.CheckViolation, match="orphan source for gpu"):
+        db.execute(
+            "INSERT INTO hardware (host_id, cpu, sources) VALUES (%s, 'c', %s)",
+            (hid, json.dumps(f.stamp(["cpu", "gpu"]))),
+        )
+    with pytest.raises(errors.CheckViolation, match="orphan source for no_such_column"):
+        db.execute(
+            "INSERT INTO hardware (host_id, cpu, sources) VALUES (%s, 'c', %s)",
+            (hid, json.dumps(f.stamp(["cpu", "no_such_column"]))),
+        )
+    f.hardware(db, hid, cpu="example-cpu-1")
+    with pytest.raises(errors.CheckViolation, match="orphan source for attributes.rack"):
+        db.execute(
+            "UPDATE hardware SET sources = sources || %s WHERE host_id = %s",
+            (json.dumps(f.stamp(["attributes.rack"])), hid),
+        )
+
+
+def test_renaming_an_entity_type_cascades_into_services_without_a_new_source(db):
+    f.service(db, "example-api", kind="k8s-app", namespace="example", port=8080)
+    db.execute("UPDATE entity_type SET name = 'k8s-application' WHERE name = 'k8s-app'")
+    assert db.execute("SELECT kind, sources ? 'kind' FROM service").fetchone() == ("k8s-application", False)

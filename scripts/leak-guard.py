@@ -683,13 +683,14 @@ def load_denylist(path: str) -> Matcher:
     if len(m) == 0:
         raise DenylistError("denylist is empty or blank")
     seal = _seal_path(p)
-    if seal.is_file():
-        try:
-            recorded = json.loads(seal.read_text(encoding="utf-8"))
-        except ValueError:
-            raise DenylistError("denylist seal unreadable; re-run build or seal") from None
-        if recorded.get("sha256") != hashlib.sha256(data).hexdigest():
-            raise DenylistError("denylist changed since its seal; re-run build or seal")
+    if not seal.is_file():  # B3:r8: a deleted seal must not switch the integrity check off
+        raise DenylistError("denylist seal missing; re-run build or seal")
+    try:
+        recorded = json.loads(seal.read_text(encoding="utf-8"))
+    except ValueError:
+        raise DenylistError("denylist seal unreadable; re-run build or seal") from None
+    if not isinstance(recorded, dict) or recorded.get("sha256") != hashlib.sha256(data).hexdigest():
+        raise DenylistError("denylist changed since its seal; re-run build or seal")
     return m
 
 

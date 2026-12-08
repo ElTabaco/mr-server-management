@@ -3,9 +3,12 @@
 import contextlib
 
 import factories as f
+import psycopg
 import pytest
-from psycopg import errors
+from psycopg import errors, sql
 from psycopg.types.json import Jsonb
+
+from msm_api import migrate
 
 VIEWS = {
     "hosts",
@@ -47,7 +50,7 @@ def _sample(conn):
     hid = f.host(conn, "mr-alpha-server", group_id=gid)
     f.alias(conn, hid, "mr-alpha")
     f.interface(conn, hid, ip="192.0.2.10", mac="00:00:5e:00:53:10", is_primary=True)
-    conn.execute("INSERT INTO host_lock (host_id, state) VALUES (%s, 'LOCKED')", (hid,))
+    conn.execute("INSERT INTO host_lock (host_id) VALUES (%s)", (hid,))  # state defaults to LOCKED
     return hid
 
 
@@ -231,3 +234,447 @@ def test_gaps_list_missing_required_facts(db):
     f.storage(db, hid, mount="/srv")
     gaps = {r[0] for r in db.execute("SELECT fact FROM reporting.gaps WHERE host = 'mr-alpha-server'")}
     assert "hardware.cpu" not in gaps and "storage>=1" not in gaps and "os.kernel" in gaps
+
+
+# ---------------------------------------------------------------- B3:r1 mentions cover every text place
+
+# Columns msm_find_mentions never scans (kept identical to EXCLUDED in 0004): checksums, natural keys and
+# closed enumerations - none of them can hold a host name.
+EXCLUDED = {
+    "schema_migrations.version",
+    "schema_migrations.checksum",
+    "lock_audit.natural_key",
+    "backup_run.sha256",
+    "backup_run.status",
+    "access_method.protocol",
+    "artifact_entry.artifact",
+    "artifact_text.artifact",
+    "artifact_text.slot",
+    "entity_type.applies_to",
+    "entity_type.required_facts",
+    "host_lock.state",
+    "lock_audit.source",
+    "ssh_host_option.keyword",
+}
+# Scanned, but a dashed host name cannot be stored there (their own CHECK rule); the test proves the CHECK.
+UNPLANTABLE = {
+    "setting.key",
+    "lock_exception_lane.lane",
+    "access_method.credential_ref",
+    "access_method.sudo_secret_ref",
+}
+FACT_TABLES = set(f.NON_FACT)
+SCANNED_TYPES = ("text", "character varying", "jsonb", "json", "inet", "cidr")
+
+
+def _text_columns(conn):
+    rows = conn.execute(
+        "SELECT table_name, column_name, data_type, udt_name FROM information_schema.columns c"
+        " JOIN information_schema.tables t USING (table_schema, table_name)"
+        " WHERE c.table_schema = 'public' AND t.table_type = 'BASE TABLE'"
+        "   AND (data_type = ANY(%s)"
+        "        OR (data_type = 'ARRAY' AND udt_name IN ('_text', '_varchar', '_inet')))",
+        (list(SCANNED_TYPES),),
+    ).fetchall()
+    return {f"{t}.{c}": (dt, udt) for t, c, dt, udt in rows}
+
+
+def _seed_every_table(conn):
+    gid = f.group(conn, "cluster")
+    other = f.host(conn, "mr-beta-server", group_id=gid, role="node")
+    f.alias(conn, other, "mr-beta")
+    f.interface(conn, other, ip="192.0.2.20", mac="00:00:5e:00:53:20", is_primary=True)
+    f.access(conn, other, protocol="ssh", sudo_secret_ref="MR_BETA_SUDO_PASSWORD")
+    f.ssh_option(conn, other, "HostName", "192.0.2.20")
+    f.artifact_entry(conn, other, "ssh_config", ["mr-beta-server"], comment_before=["# beta"])
+    conn.execute(
+        "INSERT INTO artifact_text (artifact, slot, body) VALUES ('ssh_config', 'header', %s)", (["# h"],)
+    )
+    conn.execute("INSERT INTO vault_row (host_id, cells) VALUES (%s, %s)", (other, Jsonb({"Access": "ssh"})))
+    conn.execute(
+        "INSERT INTO doc_link (host_id, kind, target, title) VALUES (%s, 'vault', 'Projects/x.md', 't')",
+        (other,),
+    )
+    f.hardware(conn, other, cpu="example-cpu-1")
+    f.os_info(conn, other, kernel="6.1.0")
+    f.storage(conn, other, mount="/srv", purpose="data")
+    f.service(
+        conn, "example-api", host_id=other, endpoint_url="http://192.0.2.20:8080/", lb_ip="198.51.100.20"
+    )
+    f.event(conn, other, kind="note", task="example-task")
+    conn.execute("INSERT INTO host_lock (host_id) VALUES (%s)", (other,))
+    conn.execute(
+        "INSERT INTO lock_exception (id, fields, field_order) VALUES ('example-review', %s, %s)",
+        (Jsonb({"purpose": "x"}), ["purpose"]),
+    )
+    conn.execute(
+        "INSERT INTO lock_exception_lane (exception_id, lane, host_id, keys)"
+        " VALUES ('example-review', 'main', %s, %s)",
+        (other, ["purpose"]),
+    )
+    conn.execute(
+        "INSERT INTO lock_audit (ts_text, action, host_id, host_text, source, natural_key)"
+        " VALUES ('t', 'add', %s, 'mr-beta-server', 'import', %s)",
+        (other, "b" * 64 + ":1"),
+    )
+    conn.execute(
+        "INSERT INTO llm_server (host_id, record_name, model) VALUES (%s, 'mr-beta-server', 'm')", (other,)
+    )
+    conn.execute("INSERT INTO backup_run (started_at, status, file_name) VALUES (now(), 'ok', 'msm.dump')")
+    conn.execute("INSERT INTO setting (key, value) VALUES ('ui.note', '\"x\"')")
+    return other
+
+
+def _candidates(name, dt, udt):
+    if dt in ("inet", "cidr") or udt == "_inet":
+        return []
+    if dt == "ARRAY":
+        return [[f"see {name}.local here"], [name]]
+    if dt in ("jsonb", "json"):
+        return [{"note": f"{name}.lan"}, [name], {name: True}]
+    return [f"http://{name}.lan:8080/", name]
+
+
+def _plant(conn, tbl, col, value, dt="text"):
+    """UPDATE one existing row of TBL so COL holds VALUE (restamps sources on fact tables)."""
+    where = {"setting": "WHERE key = 'ui.note'", "entity_type": "WHERE name = 'device'"}.get(tbl, "")
+    target = sql.SQL("ctid = (SELECT ctid FROM {} {} LIMIT 1)").format(sql.Identifier(tbl), sql.SQL(where))
+    sets = [sql.SQL("{} = %s").format(sql.Identifier(col))]
+    params = [Jsonb(value) if dt in ("jsonb", "json") else value]
+    if tbl in FACT_TABLES and col != "sources" and col not in f.NON_FACT[tbl]:
+        sets.append(sql.SQL("sources = sources || %s"))
+        params.append(
+            Jsonb({("attributes.note" if col == "attributes" else col): f.source(ref="test:plant")})
+        )
+    conn.execute(
+        sql.SQL("UPDATE {} SET {} WHERE {}").format(sql.Identifier(tbl), sql.SQL(", ").join(sets), target),
+        params,
+    )
+
+
+def _plant_through_cascading_parent(conn, tbl, col, value):
+    """A foreign-key column with ON UPDATE CASCADE gets VALUE by renaming the parent row it points to."""
+    fk = conn.execute(
+        "SELECT pc.relname, pa.attname FROM pg_constraint con"
+        " JOIN pg_class c ON c.oid = con.conrelid"
+        " JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = con.conkey[1]"
+        " JOIN pg_class pc ON pc.oid = con.confrelid"
+        " JOIN pg_attribute pa ON pa.attrelid = pc.oid AND pa.attnum = con.confkey[1]"
+        " WHERE con.contype = 'f' AND con.confupdtype = 'c' AND c.relname = %s AND a.attname = %s",
+        (tbl, col),
+    ).fetchone()
+    if fk is None:
+        return False
+    parent, pcol = fk
+    conn.execute(
+        sql.SQL("UPDATE {} SET {} = %s WHERE {} = (SELECT {} FROM {} LIMIT 1)").format(
+            sql.Identifier(parent),
+            sql.Identifier(pcol),
+            sql.Identifier(pcol),
+            sql.Identifier(col),
+            sql.Identifier(tbl),
+        ),
+        (value,),
+    )
+    return True
+
+
+def _found(conn, term):
+    return {(r[0], r[2]) for r in conn.execute("SELECT * FROM msm_find_mentions(%s)", (term,))}
+
+
+def test_mention_columns_are_every_text_column_except_the_explicit_exclusions(db):
+    cols = set(_text_columns(db))
+    scanned = {f"{r[0]}.{r[1]}" for r in db.execute("SELECT tbl, col FROM msm_mention_columns()")}
+    assert cols >= EXCLUDED, "stale exclusion"
+    assert scanned == cols - EXCLUDED
+
+
+def test_find_mentions_reports_a_name_planted_in_every_scanned_column(db):
+    _seed_every_table(db)
+    name = PLANTED
+    ip = "198.51.100." + "77"
+    cols = _text_columns(db)
+    missed, unplanted = [], []
+    for key in sorted(set(cols) - EXCLUDED):
+        tbl, col = key.split(".")
+        dt, udt = cols[key]
+        with db.transaction(force_rollback=True):
+            term = name
+            if dt in ("inet", "cidr") or udt == "_inet":
+                term = ip
+                _plant(db, tbl, col, [ip] if dt == "ARRAY" else ip, dt)
+            elif col == "sources":
+                db.execute(
+                    sql.SQL(
+                        "UPDATE {} SET sources = coalesce((SELECT jsonb_object_agg(k, v || %s)"
+                        " FROM jsonb_each(sources) e(k, v)), %s) WHERE ctid = (SELECT ctid FROM {} LIMIT 1)"
+                    ).format(sql.Identifier(tbl), sql.Identifier(tbl)),
+                    (Jsonb({"ref": f"notes:{name}.md"}), Jsonb({"role": f.source(ref=f"notes:{name}.md")})),
+                )
+            elif tbl == "host_lock" and col.startswith("unlocked_"):
+                hid = db.execute("SELECT host_id FROM host_lock LIMIT 1").fetchone()[0]
+                vals = {"unlocked_for": "t", "unlocked_by_text": "o", "unlocked_at_text": "2026"} | {
+                    col: name
+                }
+                db.execute(
+                    "SELECT * FROM msm_lock_change(%s, 'UNLOCKED', %s, %s, %s, %s)",
+                    (
+                        hid,
+                        vals["unlocked_for"],
+                        vals["unlocked_by_text"],
+                        vals["unlocked_at_text"],
+                        Jsonb(
+                            {
+                                "ts_text": "t",
+                                "action": "unlock",
+                                "source": "api",
+                                "natural_key": "c" * 64 + ":1",
+                            }
+                        ),
+                    ),
+                )
+            else:
+                ok = False
+                for value in _candidates(name, dt, udt):
+                    try:
+                        with db.transaction():
+                            _plant(db, tbl, col, value, dt)
+                        ok = True
+                        break
+                    except (
+                        errors.CheckViolation,
+                        errors.DatatypeMismatch,
+                        errors.InvalidTextRepresentation,
+                        errors.UniqueViolation,
+                        errors.ForeignKeyViolation,
+                    ):
+                        continue
+                if not ok:
+                    ok = _plant_through_cascading_parent(db, tbl, col, name)
+                if not ok:
+                    unplanted.append(key)
+                    continue
+            if (tbl, col) not in _found(db, term):
+                missed.append(key)
+    assert missed == []
+    assert sorted(unplanted) == sorted(UNPLANTABLE), unplanted
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "http://{n}.lan:8080/",
+        "see {n}.local.",
+        "HostName {n}.example.org",
+        "user@{n}",
+        "{n}:22",
+        "({n})",
+        "{n}.",
+        '"{n}"',
+    ],
+)
+def test_find_mentions_matches_fqdn_and_url_forms(db, text):
+    gid = f.group(db, "cluster")
+    db.execute("UPDATE host_group SET description = %s WHERE id = %s", (text.format(n=PLANTED), gid))
+    assert ("host_group", "description") in _found(db, PLANTED)
+
+
+@pytest.mark.parametrize("text", ["{n}-2", "x{n}", "{n}_x", "a.{n}"])
+def test_find_mentions_does_not_match_inside_longer_names(db, text):
+    gid = f.group(db, "cluster")
+    db.execute("UPDATE host_group SET description = %s WHERE id = %s", (text.format(n=PLANTED), gid))
+    assert ("host_group", "description") not in _found(db, PLANTED)
+
+
+def test_find_mentions_keeps_the_ip_rule_strict(db):
+    gid = f.group(db, "cluster")
+    db.execute(
+        "UPDATE host_group SET description = 'at 192.0.2.10:8080 and 192.0.2.1.' WHERE id = %s", (gid,)
+    )
+    assert ("host_group", "description") in _found(db, "192.0.2.10")
+    assert ("host_group", "description") in _found(db, "192.0.2.1")
+    db.execute("UPDATE host_group SET description = 'at 192.0.2.10 only' WHERE id = %s", (gid,))
+    assert ("host_group", "description") not in _found(db, "192.0.2.1")
+
+
+def test_find_mentions_returns_the_owning_host_id(db):
+    hid = _sample(db)
+    rows = db.execute("SELECT tbl, owner_host_id FROM msm_find_mentions('mr-alpha')").fetchall()
+    assert ("host_alias", hid) in rows
+
+
+# ---------------------------------------------------------------- B3:r3 lock state only via msm_lock_change
+
+
+def _audit_line(nk="d", **extra):
+    return Jsonb(
+        {
+            "ts_text": "2026-01-01T00:00:00Z",
+            "action": "unlock",
+            "source": "api",
+            "natural_key": nk * 64 + ":1",
+        }
+        | extra
+    )
+
+
+def test_app_cannot_change_lock_state_directly(db):
+    hid = _sample(db)
+    with as_role(db, "msm_app"):
+        with pytest.raises(errors.InsufficientPrivilege):
+            db.execute(
+                "UPDATE host_lock SET state = 'UNLOCKED', unlocked_for = 't', unlocked_by_text = 'o',"
+                " unlocked_at_text = 'x' WHERE host_id = %s",
+                (hid,),
+            )
+        with pytest.raises(errors.InsufficientPrivilege):
+            db.execute("UPDATE host_lock SET lock_seq = 99 WHERE host_id = %s", (hid,))
+        with pytest.raises(errors.InsufficientPrivilege):
+            db.execute("DELETE FROM host_lock WHERE host_id = %s", (hid,))
+        with pytest.raises(errors.InsufficientPrivilege):
+            db.execute("INSERT INTO host_lock (host_id, state) VALUES (%s, 'UNLOCKED')", (hid,))
+        db.execute(
+            "UPDATE host_lock SET extra = '{\"note\": \"x\"}', extra_order = '{note}' WHERE host_id = %s",
+            (hid,),
+        )
+    assert db.execute("SELECT state, lock_seq FROM host_lock WHERE host_id = %s", (hid,)).fetchone() == (
+        "LOCKED",
+        0,
+    )
+
+
+def test_lock_change_function_writes_the_audit_row_and_the_new_seq(db):
+    hid = _sample(db)
+    with as_role(db, "msm_app"):
+        state, seq = db.execute(
+            "SELECT * FROM msm_lock_change(%s, 'UNLOCKED', 'example-task', 'owner', '2026-01-01', %s)",
+            (hid, _audit_line(task="example-task", host_text="mr-alpha-server")),
+        ).fetchone()
+        assert state == "UNLOCKED"
+        row = db.execute(
+            "SELECT host_id, action, task, source FROM lock_audit WHERE seq = %s", (seq,)
+        ).fetchone()
+        assert row == (hid, "unlock", "example-task", "api")
+        state2, seq2 = db.execute(
+            "SELECT * FROM msm_lock_change(%s, 'LOCKED', NULL, NULL, NULL, %s)",
+            (hid, _audit_line("e", action="relock")),
+        ).fetchone()
+    assert state2 == "LOCKED" and seq2 > seq
+    assert db.execute("SELECT state, lock_seq FROM host_lock WHERE host_id = %s", (hid,)).fetchone() == (
+        "LOCKED",
+        seq2,
+    )
+
+
+def test_lock_change_function_refuses_bad_audit_input(db):
+    hid = _sample(db)
+    with as_role(db, "msm_app"):
+        for bad in (_audit_line(seq=5), _audit_line(host_id=1), _audit_line(nope=1), Jsonb([1])):
+            with pytest.raises(psycopg.Error), db.transaction():
+                db.execute("SELECT * FROM msm_lock_change(%s, 'LOCKED', NULL, NULL, NULL, %s)", (hid, bad))
+        with pytest.raises(psycopg.Error, match="host-not-found"), db.transaction():
+            db.execute(
+                "SELECT * FROM msm_lock_change(%s, 'LOCKED', NULL, NULL, NULL, %s)",
+                (hid + 999, _audit_line()),
+            )
+    assert db.execute("SELECT count(*) FROM lock_audit").fetchone() == (0,)
+
+
+def test_lock_state_change_without_an_audit_row_is_refused_even_for_the_owner(db):
+    hid = _sample(db)
+    with pytest.raises(errors.CheckViolation, match="audit"):
+        db.execute(
+            "UPDATE host_lock SET state = 'UNLOCKED', unlocked_for = 't', unlocked_by_text = 'o',"
+            " unlocked_at_text = 'x', lock_seq = lock_seq + 1 WHERE host_id = %s",
+            (hid,),
+        )
+    with pytest.raises(errors.CheckViolation, match="lock_seq"):
+        db.execute("UPDATE host_lock SET lock_seq = -1 + lock_seq WHERE host_id = %s", (hid,))
+
+
+# ---------------------------------------------------------------- B3:r4 least privilege
+
+
+def test_app_cannot_reset_sequences_edit_audit_or_forge_backups(db):
+    hid = _sample(db)
+    db.execute(
+        "INSERT INTO lock_audit (ts_text, action, host_id, host_text, source, natural_key)"
+        " VALUES ('t', 'add', %s, 'mr-alpha-server', 'import', %s)",
+        (hid, "f" * 64 + ":1"),
+    )
+    db.execute("INSERT INTO backup_run (started_at, status) VALUES (now(), 'ok')")
+    with as_role(db, "msm_app"):
+        with pytest.raises(errors.InsufficientPrivilege):
+            db.execute("SELECT setval('lock_audit_seq_seq', 1)")
+        with pytest.raises(errors.InsufficientPrivilege):
+            db.execute("UPDATE lock_audit SET task = 'x'")
+        with pytest.raises(errors.InsufficientPrivilege):
+            db.execute("DELETE FROM lock_audit")
+        for stmt in (
+            "INSERT INTO backup_run (started_at, status) VALUES (now(), 'ok')",
+            "UPDATE backup_run SET status = 'failed'",
+            "DELETE FROM backup_run",
+        ):
+            with pytest.raises(errors.InsufficientPrivilege):
+                db.execute(stmt)
+        assert db.execute("SELECT count(*) FROM backup_run").fetchone() == (1,)
+        db.execute(
+            "INSERT INTO lock_audit (ts_text, action, host_text, source, natural_key)"
+            " VALUES ('t', 'add', 'x', 'local', %s)",
+            ("0" * 64 + ":1",),
+        )
+
+
+@pytest.mark.parametrize("role", ["msm_app", "msm_grafana"])
+def test_roles_cannot_create_temp_tables(db, role):
+    with as_role(db, role):
+        db.execute("SET default_transaction_read_only = off")
+        with pytest.raises(errors.InsufficientPrivilege):
+            db.execute("CREATE TEMP TABLE t_probe (id int)")
+        db.execute("RESET default_transaction_read_only")
+
+
+def test_audit_purge_deletes_only_orphaned_rows_naming_a_deleted_host(db):
+    hid = _sample(db)
+    gone = f.host(db, "mr-delta-server")
+    for i, (h, text) in enumerate(
+        [(hid, "mr-alpha-server"), (gone, "mr-delta-server"), (None, "mr-gamma-server")]
+    ):
+        db.execute(
+            "INSERT INTO lock_audit (ts_text, action, host_id, host_text, source, natural_key)"
+            " VALUES ('t', 'add', %s, %s, 'import', %s)",
+            (h, text, str(i) * 64 + ":1"),
+        )
+    with as_role(db, "msm_app"):
+        with pytest.raises(psycopg.Error, match="still exists"), db.transaction():
+            db.execute("SELECT msm_purge_audit_mentions(%s)", (["mr-delta-server"],))
+        db.execute("DELETE FROM host WHERE id = %s", (gone,))
+        assert db.execute("SELECT msm_purge_audit_mentions(%s)", (["mr-delta-server"],)).fetchone() == (1,)
+    left = sorted(r[0] for r in db.execute("SELECT host_text FROM lock_audit"))
+    assert left == ["mr-alpha-server", "mr-gamma-server"]
+
+
+# ---------------------------------------------------------------- B3:r5 role attributes reset on every run
+
+
+def test_every_migration_run_resets_elevated_role_attributes(db):
+    db.execute("ALTER ROLE msm_app SUPERUSER CREATEDB CREATEROLE REPLICATION BYPASSRLS")
+    db.execute("GRANT pg_write_all_data TO msm_grafana")
+    try:
+        assert migrate.apply(db, f.MIGRATIONS) == []
+        rows = db.execute(
+            "SELECT rolname, rolsuper, rolcreatedb, rolcreaterole, rolreplication, rolbypassrls, rolcanlogin"
+            " FROM pg_roles WHERE rolname = ANY(%s)",
+            (list(ROLES),),
+        ).fetchall()
+        assert all(r[1:6] == (False,) * 5 and r[6] is True for r in rows), rows
+        members = db.execute(
+            "SELECT r.rolname, g.rolname FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.member"
+            " JOIN pg_roles g ON g.oid = m.roleid WHERE r.rolname = ANY(%s)",
+            (list(ROLES),),
+        ).fetchall()
+        assert sorted(members) == [("msm_backup", "pg_read_all_data")]
+    finally:
+        db.execute("ALTER ROLE msm_app NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS")
+        db.execute("REVOKE pg_write_all_data FROM msm_grafana")

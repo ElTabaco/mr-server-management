@@ -4,10 +4,16 @@
 -- re-run). They are created LOGIN without a password: no password login is possible until the migrate runner
 -- (msm_api.migrate) sets a SCRAM verifier; pg_hba never trusts them. Superuser msm_admin (migrate initContainer,
 -- restore runbook) is provisioned by the chart, not here.
---   msm_app      DML on public tables + sequences (not schema_migrations), EXECUTE on the public functions
---                (incl. msm_find_mentions), no CREATE.
+--   msm_app      DML on public tables, EXECUTE on the public functions (incl. msm_find_mentions), no CREATE,
+--                no TEMP; least privilege (B3:r4): sequences USAGE+SELECT only (no setval), lock_audit SELECT+INSERT
+--                (rows of deleted hosts go through msm_purge_audit_mentions), backup_run SELECT only, host_lock
+--                SELECT + INSERT(host_id, extra, extra_order) + UPDATE(extra, extra_order) - lock state changes
+--                only through msm_lock_change (0002, B3:r3), schema_migrations SELECT only.
 --   msm_backup   pg_read_all_data + INSERT on backup_run only.
 --   msm_grafana  USAGE on reporting + SELECT on its views only; read-only transactions, 5 s statement timeout.
+-- TEMP on this database is revoked from PUBLIC. Role attributes are forced to NOSUPERUSER NOCREATEDB NOCREATEROLE
+-- NOREPLICATION NOBYPASSRLS here AND by the migrate runner on every run (B3:r5), which also drops any role
+-- membership other than msm_backup -> pg_read_all_data (a role created by hand or by a chart is corrected).
 
 DO $$
 DECLARE
@@ -17,6 +23,7 @@ BEGIN
         IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = r) THEN
             EXECUTE format('CREATE ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD NULL', r);
         END IF;
+        EXECUTE format('ALTER ROLE %I NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS', r);
     END LOOP;
 END $$;
 
@@ -54,72 +61,117 @@ BEGIN
 END $$;
 
 -- ------------------------------------------------------------------------------------------- mentions
--- Every row that names TERM (host name, alias or IP), case-insensitive, as a whole token: the characters
--- around it are not [a-z0-9_-] (a '.' counts as a boundary only when no letter/digit follows, so 192.0.2.1
--- does not match 192.0.2.10 and mr-alpha does not match mr-alpha-server).
--- kind: structured (a value that identifies a host), free_text (prose), history (audit/events, never rewritten).
+-- msm_mention_pattern(term): case-insensitive whole-token regex. Leading boundary: start or a character outside
+-- [a-z0-9_.-]. Trailing boundary: for a host name, end or a character outside [a-z0-9_-] - so a '.' after the name
+-- matches, i.e. FQDN forms <name>.lan, <name>.local, <name>.<any domain> and a sentence-ending '.' (B3:r1); for an
+-- IPv4 term a '.' counts only when no letter/digit follows (192.0.2.1 never matches 192.0.2.10); an IPv6 term
+-- (contains ':') also treats ':' as part of the token. mr-alpha never matches mr-alpha-server.
+CREATE FUNCTION msm_mention_pattern(term text) RETURNS text
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE
+    RETURN CASE WHEN btrim(term) ~ ':' THEN '(^|[^a-z0-9_.:-])' ELSE '(^|[^a-z0-9_.-])' END
+        || regexp_replace(btrim(term), '([^a-zA-Z0-9])', '\\\1', 'g')
+        || CASE WHEN btrim(term) ~ '^[0-9.]+$' THEN '($|[^a-z0-9_.-]|\.($|[^a-z0-9]))'
+                WHEN btrim(term) ~ ':' THEN '($|[^a-z0-9_.:-]|\.($|[^a-z0-9]))'
+                ELSE '($|[^a-z0-9_-])' END;
+
+-- Every column msm_find_mentions scans, derived from information_schema (B3:r1): each text, varchar, text[],
+-- json(b), inet/cidr (and inet[]) column of every public base table, so a new column is covered without editing
+-- this file. Explicit exclusions (EXCLUDED in tests/test_roles_reporting.py): checksums, natural keys, closed
+-- enumerations and the SSH keyword allowlist, none of which can hold a host name. kind: 'structured' (a value that identifies a host),
+-- 'history' (event, lock_audit: never rewritten), else 'free_text'.
+CREATE FUNCTION msm_mention_columns()
+    RETURNS TABLE (tbl text, col text, kind text, val_expr text)
+    LANGUAGE sql STABLE SET search_path = public, pg_temp
+    BEGIN ATOMIC
+        SELECT c.table_name::text, c.column_name::text,
+               CASE WHEN c.table_name IN ('event', 'lock_audit') THEN 'history'
+                    WHEN (c.table_name || '.' || c.column_name) = ANY (ARRAY[
+                        'host.name', 'host.device_hostname', 'host_alias.alias', 'network_interface.ip',
+                        'artifact_entry.names', 'ssh_host_option.value', 'service.endpoint_url', 'service.lb_ip',
+                        'lock_exception.id', 'lock_exception.fields', 'lock_exception_lane.keys',
+                        'llm_server.record_name', 'llm_server.endpoint', 'access_method.credential_ref',
+                        'access_method.sudo_secret_ref']) THEN 'structured'
+                    ELSE 'free_text' END,
+               CASE WHEN c.data_type IN ('inet', 'cidr') THEN format('host(%I)', c.column_name)
+                    WHEN c.data_type = 'ARRAY' AND c.udt_name = '_inet'
+                        THEN format('(SELECT string_agg(host(x), E''\n'') FROM unnest(%I) AS u(x))', c.column_name)
+                    WHEN c.data_type = 'ARRAY' THEN format('array_to_string(%I, E''\n'')', c.column_name)
+                    WHEN c.data_type IN ('jsonb', 'json') THEN format('%I::text', c.column_name)
+                    ELSE format('%I', c.column_name) END
+        FROM information_schema.columns c
+        JOIN information_schema.tables t ON t.table_schema = c.table_schema AND t.table_name = c.table_name
+        WHERE c.table_schema = 'public' AND t.table_type = 'BASE TABLE'
+          AND (c.data_type IN ('text', 'character varying', 'jsonb', 'json', 'inet', 'cidr')
+               OR (c.data_type = 'ARRAY' AND c.udt_name IN ('_text', '_varchar', '_inet')))
+          AND NOT (c.table_name || '.' || c.column_name) = ANY (ARRAY[
+              'schema_migrations.version', 'schema_migrations.checksum', 'lock_audit.natural_key',
+              'backup_run.sha256', 'backup_run.status', 'access_method.protocol', 'artifact_entry.artifact',
+              'artifact_text.artifact', 'artifact_text.slot', 'entity_type.applies_to', 'entity_type.required_facts',
+              'host_lock.state', 'lock_audit.source', 'ssh_host_option.keyword'])
+        ORDER BY 1, 2;
+    END;
+
+-- Every row that names TERM (host name, alias or IP; msm_mention_pattern) in any scanned column.
+-- row_ref: the row's id, else seq, else its primary key values joined with ':'. owner_host_id: the host the row
+-- belongs to (host.id, else the row's host_id, else NULL) so a caller can drop the host's own rows.
 CREATE FUNCTION msm_find_mentions(term text)
-    RETURNS TABLE (tbl text, row_ref text, field text, kind text)
-    LANGUAGE plpgsql STABLE AS $$
+    RETURNS TABLE (tbl text, row_ref text, field text, kind text, owner_host_id bigint)
+    LANGUAGE plpgsql STABLE SET search_path = public, pg_temp AS $$
 DECLARE
     pat text;
+    c record;
+    ref_expr text;
+    owner_expr text;
 BEGIN
     IF term IS NULL OR btrim(term) = '' THEN
         RAISE EXCEPTION 'term must not be blank' USING ERRCODE = 'invalid_parameter_value';
     END IF;
-    pat := '(^|[^a-z0-9_.-])' || regexp_replace(btrim(term), '([^a-zA-Z0-9])', '\\\1', 'g')
-        || '($|[^a-z0-9_.-]|\.($|[^a-z0-9]))';
-    RETURN QUERY
-    WITH cand (tbl, row_ref, field, kind, val) AS (
-        SELECT 'host', id::text, 'name', 'structured', name FROM host
-        UNION ALL SELECT 'host', id::text, 'device_hostname', 'structured', device_hostname FROM host
-        UNION ALL SELECT 'host', id::text, 'role', 'free_text', role FROM host
-        UNION ALL SELECT 'host', id::text, 'purpose_restriction', 'free_text', purpose_restriction FROM host
-        UNION ALL SELECT 'host', id::text, 'status', 'free_text', status FROM host
-        UNION ALL SELECT 'host', id::text, 'notes_link', 'free_text', notes_link FROM host
-        UNION ALL SELECT 'host', id::text, 'attributes', 'free_text', attributes::text FROM host
-        UNION ALL SELECT 'host_alias', id::text, 'alias', 'structured', alias FROM host_alias
-        UNION ALL SELECT 'network_interface', id::text, 'ip', 'structured', host(ip) FROM network_interface
-        UNION ALL SELECT 'artifact_entry', artifact || ':' || host_id, 'names', 'structured',
-            array_to_string(names, ' ') FROM artifact_entry
-        UNION ALL SELECT 'artifact_entry', artifact || ':' || host_id, 'comment_before', 'free_text',
-            array_to_string(comment_before, E'\n') FROM artifact_entry
-        UNION ALL SELECT 'artifact_text', artifact || '.' || slot, 'body', 'free_text',
-            array_to_string(body, E'\n') FROM artifact_text
-        UNION ALL SELECT 'ssh_host_option', id::text, 'value', 'structured', value FROM ssh_host_option
-        UNION ALL SELECT 'host_group', id::text, 'description', 'free_text', description FROM host_group
-        UNION ALL SELECT 'host_group', id::text, 'usage_rule', 'free_text', usage_rule FROM host_group
-        UNION ALL SELECT 'host_group', id::text, 'hard_restriction', 'free_text', hard_restriction FROM host_group
-        UNION ALL SELECT 'host_group', id::text, 'vault_heading', 'free_text', vault_heading FROM host_group
-        UNION ALL SELECT 'host_group', id::text, 'ssh_comment', 'free_text',
-            array_to_string(ssh_comment, E'\n') FROM host_group
-        UNION ALL SELECT 'host_group', id::text, 'vault_intro', 'free_text',
-            array_to_string(vault_intro, E'\n') FROM host_group
-        UNION ALL SELECT 'vault_row', host_id::text, 'cells', 'free_text', cells::text FROM vault_row
-        UNION ALL SELECT 'doc_link', id::text, 'target', 'free_text', target FROM doc_link
-        UNION ALL SELECT 'doc_link', id::text, 'title', 'free_text', title FROM doc_link
-        UNION ALL SELECT 'storage_volume', id::text, 'export_rule', 'free_text', export_rule FROM storage_volume
-        UNION ALL SELECT 'storage_volume', id::text, 'purpose', 'free_text', purpose FROM storage_volume
-        UNION ALL SELECT 'service', id::text, 'endpoint_url', 'structured', endpoint_url FROM service
-        UNION ALL SELECT 'service', id::text, 'lb_ip', 'structured', host(lb_ip) FROM service
-        UNION ALL SELECT 'service', id::text, 'attributes', 'free_text', attributes::text FROM service
-        UNION ALL SELECT 'host_lock', host_id::text, 'unlocked_for', 'free_text', unlocked_for FROM host_lock
-        UNION ALL SELECT 'host_lock', host_id::text, 'unlocked_by_text', 'free_text', unlocked_by_text FROM host_lock
-        UNION ALL SELECT 'host_lock', host_id::text, 'extra', 'free_text', extra::text FROM host_lock
-        UNION ALL SELECT 'lock_exception', id, 'fields', 'structured', fields::text FROM lock_exception
-        UNION ALL SELECT 'llm_server', host_id::text, 'record_name', 'structured', record_name FROM llm_server
-        UNION ALL SELECT 'llm_server', host_id::text, 'endpoint', 'structured', endpoint FROM llm_server
-        UNION ALL SELECT 'llm_server', host_id::text, 'layout', 'free_text', layout::text FROM llm_server
-        UNION ALL SELECT 'llm_server', host_id::text, 'attributes', 'free_text', attributes::text FROM llm_server
-        UNION ALL SELECT 'event', id::text, 'detail', 'history', detail::text FROM event
-        UNION ALL SELECT 'lock_audit', seq::text, 'host_text', 'history', host_text FROM lock_audit
-        UNION ALL SELECT 'lock_audit', seq::text, 'task', 'history', task FROM lock_audit
-        UNION ALL SELECT 'lock_audit', seq::text, 'authorization_text', 'history', authorization_text FROM lock_audit
-        UNION ALL SELECT 'lock_audit', seq::text, 'details', 'history', details::text FROM lock_audit
-    )
-    SELECT c.tbl, c.row_ref, c.field, c.kind FROM cand AS c
-    WHERE c.val IS NOT NULL AND c.val ~* pat
-    ORDER BY c.tbl, c.row_ref, c.field;
+    pat := msm_mention_pattern(term);
+    FOR c IN SELECT * FROM msm_mention_columns() LOOP
+        SELECT CASE
+                 WHEN bool_or(a.attname = 'id') THEN 'id::text'
+                 WHEN bool_or(a.attname = 'seq') THEN 'seq::text'
+                 ELSE (SELECT string_agg(format('%I::text', pa.attname), ' || '':'' || ' ORDER BY k.ord)
+                       FROM pg_index i
+                       CROSS JOIN LATERAL unnest(i.indkey) WITH ORDINALITY AS k(attnum, ord)
+                       JOIN pg_attribute pa ON pa.attrelid = i.indrelid AND pa.attnum = k.attnum
+                       WHERE i.indrelid = format('public.%I', c.tbl)::regclass AND i.indisprimary)
+               END,
+               CASE WHEN c.tbl = 'host' THEN 'id'
+                    WHEN bool_or(a.attname = 'host_id') THEN 'host_id'
+                    ELSE 'NULL::bigint' END
+          INTO ref_expr, owner_expr
+          FROM pg_attribute a
+          WHERE a.attrelid = format('public.%I', c.tbl)::regclass AND a.attnum > 0 AND NOT a.attisdropped;
+        RETURN QUERY EXECUTE format(
+            'SELECT %L::text, (%s)::text, %L::text, %L::text, %s FROM public.%I WHERE (%s) ~* $1',
+            c.tbl, coalesce(ref_expr, 'NULL'), c.col, c.kind, owner_expr, c.tbl, c.val_expr)
+            USING pat;
+    END LOOP;
+END $$;
+
+-- Hard-delete path for audit history (plan 1.6 Delete, D11, B3:r4): deletes lock_audit rows with host_id NULL
+-- whose host_text names one of TERMS. Refuses while a term is still the name or alias of a host (the host must be
+-- deleted first, in the same transaction). msm_app has no DELETE on lock_audit; this is its only way.
+CREATE FUNCTION msm_purge_audit_mentions(terms text[]) RETURNS bigint
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+DECLARE
+    n bigint;
+BEGIN
+    IF terms IS NULL OR cardinality(terms) = 0
+       OR EXISTS (SELECT 1 FROM unnest(terms) AS t(x) WHERE x IS NULL OR btrim(x) = '') THEN
+        RAISE EXCEPTION 'terms must be non-blank' USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+    IF EXISTS (SELECT 1 FROM unnest(terms) AS t(x)
+               WHERE EXISTS (SELECT 1 FROM host h WHERE lower(h.name) = lower(btrim(t.x)))
+                  OR EXISTS (SELECT 1 FROM host_alias ha WHERE lower(ha.alias) = lower(btrim(t.x)))) THEN
+        RAISE EXCEPTION 'a term still exists as a host name or alias' USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+    DELETE FROM lock_audit a
+        WHERE a.host_id IS NULL
+          AND EXISTS (SELECT 1 FROM unnest(terms) AS t(x) WHERE a.host_text ~* msm_mention_pattern(t.x));
+    GET DIAGNOSTICS n = ROW_COUNT;
+    RETURN n;
 END $$;
 
 -- ------------------------------------------------------------------------------------------- reporting
@@ -212,11 +264,20 @@ ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
 GRANT USAGE ON SCHEMA public TO msm_app, msm_backup;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO msm_app;
 REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON schema_migrations FROM msm_app;
-GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO msm_app;
+REVOKE UPDATE, DELETE, TRUNCATE ON lock_audit FROM msm_app;
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON backup_run FROM msm_app;
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON host_lock FROM msm_app;
+GRANT INSERT (host_id, extra, extra_order), UPDATE (extra, extra_order) ON host_lock TO msm_app;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO msm_app;
 GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO msm_app;
 ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO msm_app;
-ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO msm_app;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO msm_app;
 ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO msm_app;
+
+DO $$
+BEGIN
+    EXECUTE format('REVOKE TEMPORARY ON DATABASE %I FROM PUBLIC', current_database());
+END $$;
 
 GRANT INSERT ON backup_run TO msm_backup;
 GRANT EXECUTE ON FUNCTION msm_single_line(text) TO msm_backup;  -- backup_run CHECKs

@@ -32,3 +32,26 @@ paths of the owner's NAS exports and secret names are deliberately not recorded 
 - **Hashed locks.** `requirements/*.lock` pin every transitive dependency with hashes (`--require-hashes`).
 - **Leak guard scope.** Owner-specific names are never put in the public CI script (that would publish them);
   the local denylist + hooks cover them, CI covers generic private-address and naming patterns only.
+
+## Engineering decisions (B3 rework)
+
+- **App roles are LOGIN without a password.** 0004 creates `msm_app`, `msm_grafana`, `msm_backup` as
+  `LOGIN PASSWORD NULL` (not `NOLOGIN`): no login is possible until the migrate runner sets a SCRAM verifier,
+  and pg_hba never trusts them. The runner forces `NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION
+  NOBYPASSRLS` and drops every role membership except `msm_backup` -> `pg_read_all_data` on EVERY run, so a
+  role that existed before (created by hand or by a chart) is corrected too.
+- **Lock state has a DB barrier.** `host_lock.state`, `unlocked_*` and `lock_seq` change only through
+  `msm_lock_change()` (SECURITY DEFINER), which writes the `lock_audit` row and sets `lock_seq` to its `seq` in
+  the same transaction. `msm_app` may insert a LOCKED row and edit `extra`/`extra_order` only; a trigger refuses
+  any state or `lock_seq` change without an audit row of that host, for every writer.
+- **Audit history is append-only for the app.** `msm_app` has SELECT + INSERT on `lock_audit`; rows of a
+  deleted host (`host_id` NULL) are removed only by `msm_purge_audit_mentions(terms)`, which refuses while a
+  term is still a host name or alias. Sequences are USAGE + SELECT only (no `setval`), `backup_run` is
+  read-only for the app, and TEMP on the database is revoked from PUBLIC.
+- **Mentions are catalog-driven.** `msm_find_mentions` scans every text, varchar, text[], json(b) and inet
+  column of every public table (`msm_mention_columns()` reads information_schema), minus an explicit list of
+  checksums, natural keys and closed enumerations. A host name also matches in FQDN form (`<name>.lan`,
+  `<name>.<domain>`); IPv4 terms keep the strict rule (192.0.2.1 never matches 192.0.2.10).
+- **Provenance is complete.** Every set fact needs a source on INSERT and UPDATE (an UPDATE cannot drop it),
+  and a source key without a set fact is refused. `service.kind` is a classification, not a fact, so renaming
+  an entity type cascades into services.

@@ -53,7 +53,7 @@ CREATE TRIGGER msm_setting_guard BEFORE INSERT OR UPDATE OR DELETE ON setting
 
 CREATE TABLE host_lock (
     host_id bigint PRIMARY KEY REFERENCES host (id) ON DELETE CASCADE,
-    state text NOT NULL CHECK (state IN ('LOCKED', 'UNLOCKED')),
+    state text NOT NULL DEFAULT 'LOCKED' CHECK (state IN ('LOCKED', 'UNLOCKED')),
     unlocked_for text CHECK (msm_single_line(unlocked_for)),
     unlocked_by_text text CHECK (msm_single_line(unlocked_by_text)),
     unlocked_at_text text CHECK (msm_single_line(unlocked_at_text)),
@@ -110,6 +110,82 @@ CREATE TABLE lock_audit (
     created_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX lock_audit_host_idx ON lock_audit (host_id);
+
+-- Lock state changes (B3:r3). host_lock state/unlocked_*/lock_seq change ONLY together with a lock_audit row:
+-- msm_lock_change() inserts the audit row and moves host_lock to the new state with lock_seq = that row's seq,
+-- in the caller's transaction. msm_app has no INSERT/UPDATE privilege on those columns (0004), so the function
+-- (SECURITY DEFINER, pinned search_path) is its only path. The guard trigger below holds for every writer:
+-- lock_seq never decreases and never moves without an audit row of this host carrying the new seq; a state
+-- change needs a new lock_seq; an inserted row is LOCKED with lock_seq 0 unless such an audit row exists.
+CREATE FUNCTION msm_host_lock_guard() RETURNS trigger
+    LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'UPDATE' THEN
+        IF NEW.host_id IS DISTINCT FROM OLD.host_id THEN
+            RAISE EXCEPTION 'host_lock.host_id cannot change' USING ERRCODE = 'check_violation';
+        END IF;
+        IF NEW.lock_seq < OLD.lock_seq THEN
+            RAISE EXCEPTION 'lock_seq must not decrease' USING ERRCODE = 'check_violation';
+        END IF;
+        IF (NEW.state, NEW.unlocked_for, NEW.unlocked_by_text, NEW.unlocked_at_text)
+               IS DISTINCT FROM (OLD.state, OLD.unlocked_for, OLD.unlocked_by_text, OLD.unlocked_at_text)
+           AND NEW.lock_seq = OLD.lock_seq THEN
+            RAISE EXCEPTION 'a lock state change needs a new lock_seq (audit row)' USING ERRCODE = 'check_violation';
+        END IF;
+        IF NEW.lock_seq = OLD.lock_seq THEN
+            RETURN NEW;
+        END IF;
+    ELSIF NEW.state = 'LOCKED' AND NEW.lock_seq = 0 THEN
+        RETURN NEW;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM lock_audit a WHERE a.seq = NEW.lock_seq AND a.host_id = NEW.host_id) THEN
+        RAISE EXCEPTION 'lock state change without a lock_audit row of this host at lock_seq'
+            USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+END $$;
+
+CREATE TRIGGER msm_host_lock_guard BEFORE INSERT OR UPDATE ON host_lock
+    FOR EACH ROW EXECUTE FUNCTION msm_host_lock_guard();
+
+-- p_audit: the lock_audit columns of the line (ts_text, action, host_text, by_user, task, authorization_text,
+-- previous_state, previous_task, exception_id, details, key_order, source, natural_key); seq, host_id and
+-- created_at are set here (any other key -> 22023). Unknown host -> P0002 'host-not-found'.
+CREATE FUNCTION msm_lock_change(p_host_id bigint, p_state text, p_unlocked_for text, p_unlocked_by_text text,
+                                p_unlocked_at_text text, p_audit jsonb)
+    RETURNS TABLE (state text, lock_seq bigint)
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+DECLARE
+    a lock_audit;
+    new_seq bigint;
+BEGIN
+    IF jsonb_typeof(p_audit) IS DISTINCT FROM 'object' THEN
+        RAISE EXCEPTION 'audit line must be a JSON object' USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+    IF EXISTS (SELECT 1 FROM jsonb_object_keys(p_audit) AS k(key) WHERE NOT k.key = ANY (ARRAY[
+            'ts_text', 'action', 'host_text', 'by_user', 'task', 'authorization_text', 'previous_state',
+            'previous_task', 'exception_id', 'details', 'key_order', 'source', 'natural_key'])) THEN
+        RAISE EXCEPTION 'audit line has a key that is not a settable lock_audit column'
+            USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+    PERFORM 1 FROM host h WHERE h.id = p_host_id FOR KEY SHARE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'host-not-found' USING ERRCODE = 'no_data_found';
+    END IF;
+    a := jsonb_populate_record(NULL::lock_audit, p_audit);
+    INSERT INTO host_lock AS hl (host_id) VALUES (p_host_id) ON CONFLICT (host_id) DO NOTHING;
+    PERFORM 1 FROM host_lock hl WHERE hl.host_id = p_host_id FOR UPDATE;
+    INSERT INTO lock_audit (ts_text, action, host_id, host_text, by_user, task, authorization_text, previous_state,
+                            previous_task, exception_id, details, key_order, source, natural_key)
+        VALUES (a.ts_text, a.action, p_host_id, a.host_text, a.by_user, a.task, a.authorization_text,
+                a.previous_state, a.previous_task, a.exception_id, coalesce(a.details, '{}'),
+                coalesce(a.key_order, '{}'), a.source, a.natural_key)
+        RETURNING seq INTO new_seq;
+    UPDATE host_lock hl SET state = p_state, unlocked_for = p_unlocked_for, unlocked_by_text = p_unlocked_by_text,
+                            unlocked_at_text = p_unlocked_at_text, lock_seq = new_seq
+        WHERE hl.host_id = p_host_id;
+    RETURN QUERY SELECT hl.state, hl.lock_seq FROM host_lock hl WHERE hl.host_id = p_host_id;
+END $$;
 
 -- ------------------------------------------------------------------------------------------- LLM, backup
 

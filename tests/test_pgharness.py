@@ -106,6 +106,26 @@ def test_dsn_passwords_move_into_a_private_passfile(tmp_path):
     assert not os.path.exists(passfile)
 
 
+def test_raw_dsn_never_renders_through_resolve_mode_or_start_server(monkeypatch):
+    # B3:r8 (B1:a4 residual): the raw MSM_TEST_DSN travels as a redacting str, so a failing frame of
+    # resolve_mode()/start_server()/Server() shows a placeholder, never the password.
+    raw = conninfo.make_conninfo(host="db.example.invalid", user="ci", dbname="postgres", password=_PW)
+    mode, value = pgharness.resolve_mode({"MSM_TEST_DSN": raw})
+    assert mode == "dsn" and value == raw
+    assert "s3cr" not in repr(value) and "s3cr" not in saferepr(value)
+    seen = {}
+
+    class Boom(pgharness.Server):
+        def __init__(self, admin_dsn, cluster=None):
+            seen["arg"] = admin_dsn
+            raise RuntimeError("boom")
+
+    monkeypatch.setattr(pgharness, "Server", Boom)
+    with pytest.raises(RuntimeError):
+        pgharness.start_server(mode, value)
+    assert "s3cr" not in repr(seen["arg"])
+
+
 def test_dsn_without_password_is_kept_as_is():
     server = pgharness.Server("host=/tmp/s port=5432 user=u dbname=postgres")
     assert "passfile" not in server.admin_dsn

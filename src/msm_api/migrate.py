@@ -198,6 +198,7 @@ def apply(
                     f"{str(exc).splitlines()[0] if str(exc) else ''}"
                 ) from None
             done.append(version)
+        _reset_role_attributes(conn)
         if verifiers:
             with conn.transaction():
                 conn.execute("SET LOCAL log_statement = 'none'")
@@ -214,6 +215,39 @@ def apply(
     finally:
         with contextlib.suppress(psycopg.Error):  # never mask the original error (m3)
             conn.execute("SELECT pg_advisory_unlock(%s)", (ADVISORY_LOCK,))
+
+
+# B3:r5: memberships the app roles may hold; everything else is revoked on every run.
+ALLOWED_MEMBERSHIPS = frozenset({("msm_backup", "pg_read_all_data")})
+
+
+def _reset_role_attributes(conn) -> None:
+    """Every run: force the app roles to NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS and
+    drop role memberships outside ALLOWED_MEMBERSHIPS (a role created by hand or by a chart is corrected).
+    LOGIN and passwords are left as they are (roles are created LOGIN PASSWORD NULL; docs/decisions.md)."""
+    with conn.transaction():
+        for role in sorted(ROLE_PASSWORD_ENV):
+            if not conn.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (role,)).fetchone():
+                continue
+            conn.execute(
+                sql.SQL("ALTER ROLE {} NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS").format(
+                    sql.Identifier(role)
+                )
+            )
+            granted = conn.execute(
+                "SELECT g.rolname, gr.rolname FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.member"
+                " JOIN pg_roles g ON g.oid = m.roleid JOIN pg_roles gr ON gr.oid = m.grantor"
+                " WHERE r.rolname = %s ORDER BY 1, 2",
+                (role,),
+            ).fetchall()
+            for group, grantor in granted:
+                if (role, group) in ALLOWED_MEMBERSHIPS:
+                    continue
+                conn.execute(
+                    sql.SQL("REVOKE {} FROM {} GRANTED BY {}").format(
+                        sql.Identifier(group), sql.Identifier(role), sql.Identifier(grantor)
+                    )
+                )
 
 
 def wait_for_db[T](

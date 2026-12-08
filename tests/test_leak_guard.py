@@ -243,6 +243,7 @@ def hooked_repo(lg, tmp_path):
     denylist.parent.mkdir()
     denylist.write_text(f"{PLANTED}\n{PLANTED_ALIAS}\n", encoding="utf-8")
     os.chmod(denylist, 0o600)
+    assert lg.main(["seal", "--denylist", str(denylist)]) == 0
     assert lg.main(["install-hooks", "--repo", str(repo), "--denylist", str(denylist)]) == 0
     (repo / "README.md").write_text("start\n", encoding="utf-8")
     _run(["git", "add", "README.md"], repo, env)
@@ -378,6 +379,10 @@ def _check_repo(tmp_path: Path, name: str, content: str):
         # B1:a5 CGNAT and link-local
         "addr " + "100.64" + ".1.2\n",
         "addr " + "169.254" + ".10.1\n",
+        # B3:r8 IPv6 unique local addresses (the fc00 /7 block)
+        "addr " + "fd12:3456" + ":789a::1\n",
+        "net " + "fc00" + "::/7\n",
+        "addr [" + "fdab:cd" + "::42]:8080\n",
     ],
 )
 def test_check_no_real_values_detects_planted_value(tmp_path, content):
@@ -394,6 +399,7 @@ def test_check_no_real_values_allows_synthetic_and_placeholders(tmp_path):
         "MR_ALPHA_SUDO_PASSWORD MR_DELTA_SSH_PASSWORD EXAMPLE_SUDO_PASSWORD\n"
         "mr-alpha-server mr-gamma-nas mr-epsilon-device mr-omega-device mr-server-management node-a node-b\n"
         "uvicorn==0.56.0 version 110.0.0.1x 100.63.1.1 100.128.0.1\n"
+        "doc 2001:db8::1 fe80::1 sha fdc0ffee feed: fd0 abcfd00::1\n"
         "MR_ALPHA_SUDO_PASSWORD,MR_BETA_SSH_PASSWORD (EXAMPLE_SSH_PASSWORD)\n"
     )
     res = _check_repo(tmp_path, "ok.md", content)
@@ -488,6 +494,16 @@ def test_build_tightens_the_out_dir_and_seals_the_count(lg, tmp_path):
 def test_scan_fails_closed_when_a_sealed_denylist_changed(lg, tmp_path, capsys):
     out = tmp_path / "d" / "denylist.txt"
     assert lg.main(["build", "--from", *_write_sources(tmp_path / "src"), "--out", str(out)]) == 0
+    out.write_text(out.read_text(encoding="utf-8").splitlines()[0] + "\n", encoding="utf-8")
+    capsys.readouterr()
+    assert lg.main(["scan", "--denylist", str(out), "--tree", "--repo", str(tmp_path)]) == 2
+    assert "seal" in capsys.readouterr().err
+
+
+def test_scan_fails_closed_when_the_seal_is_missing(lg, tmp_path, capsys):
+    out = tmp_path / "d" / "denylist.txt"
+    assert lg.main(["build", "--from", *_write_sources(tmp_path / "src"), "--out", str(out)]) == 0
+    (tmp_path / "d" / "denylist.txt.seal").unlink()
     out.write_text(out.read_text(encoding="utf-8").splitlines()[0] + "\n", encoding="utf-8")
     capsys.readouterr()
     assert lg.main(["scan", "--denylist", str(out), "--tree", "--repo", str(tmp_path)]) == 2

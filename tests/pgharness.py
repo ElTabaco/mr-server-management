@@ -24,13 +24,23 @@ DEV_POSTGRES = REPO / "scripts" / "dev-postgres.sh"
 _CHILD_KEEP = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "TMPDIR")
 
 
+class RedactedDSN(str):
+    """A DSN that renders as a placeholder (B3:r8): pytest shows arguments and locals of failing frames, so
+    the raw MSM_TEST_DSN (it may carry a password) travels through resolve_mode()/start_server() like this."""
+
+    def __repr__(self) -> str:
+        return "<dsn redacted>"
+
+    __str__ = str.__str__
+
+
 class NoPostgres(RuntimeError):
     """Neither MSM_TEST_DSN nor PG_BIN is set (and MSM_ALLOW_NO_PG is not 1)."""
 
 
 def resolve_mode(env: Mapping[str, str]) -> tuple[str, str | None]:
     if env.get("MSM_TEST_DSN"):
-        return "dsn", env["MSM_TEST_DSN"]
+        return "dsn", RedactedDSN(env["MSM_TEST_DSN"])
     if env.get("PG_BIN"):
         return "temp", env["PG_BIN"]
     if env.get("MSM_ALLOW_NO_PG") == "1":
@@ -166,8 +176,9 @@ class Server:
         params = conninfo.conninfo_to_dict(admin_dsn)
         password = params.pop("password", None)
         if password is None:
-            self.admin_dsn = admin_dsn
+            self.admin_dsn = str.__str__(admin_dsn)
             return
+        password = RedactedDSN(password)
         self._passdir = tempfile.mkdtemp(prefix="msmpass-")
         passfile = Path(self._passdir) / "pgpass"
         fields = [str(params.get(k) or "*") for k in ("host", "port")] + ["*", str(params.get("user") or "*")]
@@ -201,7 +212,7 @@ class Server:
 
 def start_server(mode: str, value: str | None) -> Server:
     if mode == "dsn" and value:
-        return Server(value)
+        return Server(RedactedDSN(value))
     if mode == "temp" and value:
         cluster = TempCluster(value)
         try:

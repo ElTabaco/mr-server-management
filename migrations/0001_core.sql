@@ -139,11 +139,13 @@ BEGIN
     RETURN NEW;
 END $$;
 
--- Provenance (plan 1.2, A2, c2-e5). TG_ARGV = the table's NON-fact columns (besides created_at, updated_at,
--- sources, attributes). INSERT: every non-null fact column and every attributes key needs a sources entry.
--- UPDATE: for every column/attribute key whose value IS DISTINCT FROM OLD, NEW.sources->k must be present
--- AND distinct from OLD.sources->k (a re-stamped `at` counts); else 23514 'stale source for <k>'.
--- A value removed (NULL / attribute key dropped) loses its source key automatically.
+-- Provenance (plan 1.2, A2, c2-e5, B3:r2). TG_ARGV = the table's NON-fact columns (besides created_at,
+-- updated_at, sources, attributes). INSERT and UPDATE: every non-null fact column and every attributes key needs
+-- a sources entry ('missing source for <k>'; so an UPDATE cannot drop the source of a value that is still set),
+-- and every sources key must name a set fact ('orphan source for <k>'). UPDATE: for every column/attribute key
+-- whose value IS DISTINCT FROM OLD, NEW.sources->k must also be distinct from OLD.sources->k (a re-stamped `at`
+-- counts); else 'stale source for <k>'. All SQLSTATE 23514. A value removed (NULL / attribute key dropped)
+-- loses its source key automatically.
 CREATE FUNCTION msm_require_sources() RETURNS trigger
     LANGUAGE plpgsql AS $$
 DECLARE
@@ -172,14 +174,16 @@ BEGIN
     FOR k IN SELECT key FROM jsonb_object_keys(old_facts) AS t(key) WHERE NOT facts ? key LOOP
         srcs := srcs - k;
     END LOOP;
+    FOR k IN SELECT key FROM jsonb_object_keys(srcs) AS t(key) WHERE NOT facts ? key ORDER BY key LOOP
+        RAISE EXCEPTION 'orphan source for %', k USING ERRCODE = 'check_violation';
+    END LOOP;
     FOR k IN SELECT key FROM jsonb_object_keys(facts) AS t(key) ORDER BY key LOOP
-        IF TG_OP = 'INSERT' OR (facts -> k) IS DISTINCT FROM (old_facts -> k) THEN
-            IF NOT srcs ? k THEN
-                RAISE EXCEPTION 'missing source for %', k USING ERRCODE = 'check_violation';
-            END IF;
-            IF TG_OP = 'UPDATE' AND (srcs -> k) IS NOT DISTINCT FROM (old_srcs -> k) THEN
-                RAISE EXCEPTION 'stale source for %', k USING ERRCODE = 'check_violation';
-            END IF;
+        IF NOT srcs ? k THEN
+            RAISE EXCEPTION 'missing source for %', k USING ERRCODE = 'check_violation';
+        END IF;
+        IF TG_OP = 'UPDATE' AND (facts -> k) IS DISTINCT FROM (old_facts -> k)
+           AND (srcs -> k) IS NOT DISTINCT FROM (old_srcs -> k) THEN
+            RAISE EXCEPTION 'stale source for %', k USING ERRCODE = 'check_violation';
         END IF;
     END LOOP;
     NEW.sources := srcs;
@@ -448,5 +452,7 @@ CREATE TRIGGER msm_require_sources BEFORE INSERT OR UPDATE ON network_interface
     FOR EACH ROW EXECUTE FUNCTION msm_require_sources('id', 'host_id', 'is_primary', 'ord');
 CREATE TRIGGER msm_require_sources BEFORE INSERT OR UPDATE ON storage_volume
     FOR EACH ROW EXECUTE FUNCTION msm_require_sources('id', 'host_id', 'ord');
+-- service.kind is a classification (FK to entity_type ON UPDATE CASCADE), not a fact: a renamed entity type
+-- must cascade without a new source (B3 rework).
 CREATE TRIGGER msm_require_sources BEFORE INSERT OR UPDATE ON service
-    FOR EACH ROW EXECUTE FUNCTION msm_require_sources('id', 'name');
+    FOR EACH ROW EXECUTE FUNCTION msm_require_sources('id', 'name', 'kind');

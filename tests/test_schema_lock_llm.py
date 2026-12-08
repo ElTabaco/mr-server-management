@@ -46,17 +46,22 @@ def test_locked_iff_unlocked_fields_are_null(db):
         db.execute("INSERT INTO host_lock (host_id, state) VALUES (%s, 'UNLOCKED')", (hid,))
     with pytest.raises(errors.CheckViolation):
         db.execute("INSERT INTO host_lock (host_id, state) VALUES (%s, 'OPEN')", (hid,))
-    db.execute(
-        "INSERT INTO host_lock (host_id, state, unlocked_for, unlocked_by_text, unlocked_at_text)"
-        " VALUES (%s, 'UNLOCKED', 'example-task', 'owner', '2026-01-01T00:00:00Z')",
-        (hid,),
-    )
-    db.execute(
-        "UPDATE host_lock SET state = 'LOCKED', unlocked_for = NULL, unlocked_by_text = NULL,"
-        " unlocked_at_text = NULL, lock_seq = lock_seq + 1 WHERE host_id = %s",
-        (hid,),
-    )
-    assert db.execute("SELECT state, lock_seq FROM host_lock").fetchone() == ("LOCKED", 1)
+    line = {"ts_text": "2026-01-01T00:00:00Z", "action": "unlock", "source": "api", "natural_key": NK}
+    with pytest.raises(errors.CheckViolation):  # LOCKED must not carry unlocked_* fields
+        db.execute(
+            "SELECT * FROM msm_lock_change(%s, 'LOCKED', 'example-task', NULL, NULL, %s)", (hid, Jsonb(line))
+        )
+    state, seq = db.execute(
+        "SELECT * FROM msm_lock_change(%s, 'UNLOCKED', 'example-task', 'owner', '2026-01-01T00:00:00Z', %s)",
+        (hid, Jsonb(line)),
+    ).fetchone()
+    assert state == "UNLOCKED"
+    relock = line | {"action": "relock", "natural_key": "b" * 64 + ":1"}
+    state, seq2 = db.execute(
+        "SELECT * FROM msm_lock_change(%s, 'LOCKED', NULL, NULL, NULL, %s)", (hid, Jsonb(relock))
+    ).fetchone()
+    assert (state, seq2 > seq) == ("LOCKED", True)
+    assert db.execute("SELECT state, lock_seq FROM host_lock").fetchone() == ("LOCKED", seq2)
 
 
 # ---------------------------------------------------------------- cascades
