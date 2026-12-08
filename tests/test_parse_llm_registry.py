@@ -1,0 +1,142 @@
+"""T21: servers.yaml parser - PyYAML safe_load -> yamltags.to_tagged -> llm_record.split (plan 1.6, c2-a1).
+
+Expectations come from tests/fixtures/synthetic/dataset.json / expected_snapshot.json (c2-a2).
+"""
+
+import ast
+import builtins
+import json
+from pathlib import Path
+
+import pytest
+
+from msm_inventory import llm_record
+from msm_inventory.parsers import ParseError, llm_registry
+
+ROOT = Path(__file__).resolve().parent.parent
+FIX = Path(__file__).resolve().parent / "fixtures" / "synthetic"
+DATASET = json.loads((FIX / "dataset.json").read_text(encoding="utf-8"))
+EXPECTED = json.loads((FIX / "expected_snapshot.json").read_text(encoding="utf-8"))
+TEXT = (FIX / "servers.yaml").read_text(encoding="utf-8")
+LLM_HOSTS = sorted((h for h in DATASET["hosts"] if h["llm"]), key=lambda h: h["llm"]["sort_order"])
+EXPECTED_BY_RECORD = {h["llm"]["record_name"]: h for h in EXPECTED["hosts"] if h["llm"]}
+
+
+def _replace(old: str, new: str) -> str:
+    assert old in TEXT
+    return TEXT.replace(old, new, 1)
+
+
+def test_header_slot_and_record_order():
+    reg = llm_registry.parse(TEXT)
+    assert reg.header == DATASET["texts"]["llm_registry.header"]
+    assert [r.record_name for r in reg.records] == [h["llm"]["record_name"] for h in LLM_HOSTS]
+
+
+def test_parsed_tagged_records_equal_the_dataset_records():
+    reg = llm_registry.parse(TEXT)
+    for rec, host in zip(reg.records, LLM_HOSTS, strict=True):
+        assert rec.record == host["llm"]["record"]
+        assert json.dumps(rec.record) == json.dumps(host["llm"]["record"])  # key order too
+
+
+def test_unquoted_date_arrives_as_a_date_tag():
+    beta = next(
+        r for r in llm_registry.parse(TEXT).records if r.record_name == LLM_HOSTS[0]["llm"]["record_name"]
+    )
+    assert beta.record["last_verified"] == {"$yaml": "date", "v": "2026-01-15"}
+
+
+def test_split_output_equals_the_expected_snapshot_llm_entries():
+    for rec in llm_registry.parse(TEXT).records:
+        want = EXPECTED_BY_RECORD[rec.record_name]
+        parts = rec.parts
+        assert parts == llm_record.split(rec.record)
+        llm = dict(want["llm"])
+        for key in ("record_name", "sort_order", "revision"):
+            llm.pop(key)
+        assert parts["checklist"] == llm.pop("checklist")
+        assert parts["layout"] == llm.pop("layout")
+        assert parts["columns"]["llm_server"] == llm
+        for table, key in (("hardware", "hardware"), ("os_info", "os")):
+            facts = {k: v for k, v in (want[key] or {}).items() if k not in ("attributes", "sources")}
+            assert parts["columns"][table] == facts
+        assert parts["events"] == [{k: v for k, v in e.items() if k != "source"} for e in want["events"]]
+
+
+def test_missing_pyyaml_names_the_requirements_file(monkeypatch):
+    real_import = builtins.__import__
+
+    def no_yaml(name, *args, **kwargs):
+        if name == "yaml" or name.startswith("yaml."):
+            raise ImportError("No module named 'yaml'")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", no_yaml)
+    with pytest.raises(llm_registry.YamlUnavailable, match=r"requirements/cli-yaml\.txt"):
+        llm_registry.parse(TEXT)
+
+
+def test_module_imports_pyyaml_lazily_only():
+    tree = ast.parse(
+        (ROOT / "src" / "msm_inventory" / "parsers" / "llm_registry.py").read_text(encoding="utf-8")
+    )
+    top_level = [n for n in tree.body if isinstance(n, ast.Import | ast.ImportFrom)]
+    names = {a.name for n in top_level for a in n.names} | {
+        n.module for n in top_level if isinstance(n, ast.ImportFrom)
+    }
+    assert "yaml" not in names
+
+
+def test_no_split_or_rebuild_implementation_outside_llm_record():
+    offenders = []
+    for path in (ROOT / "src").rglob("*.py"):
+        if path.name == "llm_record.py":
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef) and node.name in ("split", "rebuild"):
+                offenders.append(f"{path.relative_to(ROOT)}:{node.lineno}")
+            if isinstance(node, ast.Name) and node.id in ("COLUMN_MAP", "CHECKLIST_REF", "EVENTS_REF"):
+                offenders.append(f"{path.relative_to(ROOT)}:{node.lineno}")
+    assert offenders == []
+
+
+# ---------------------------------------------------------------- fail closed
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("servers:\n", "hosts:\n"),  # wrong root key
+        ("servers:\n", "servers:\nextra: 1\n"),  # a second root key would be lost
+        (
+            "      context: 32768\n",
+            "      context: 32768\n      context: 1\n",
+        ),  # duplicate key (safe_load keeps last)
+        ("    state: serving\n", "    state: [unclosed\n"),  # invalid YAML
+        ("    state: serving\n", "    state: !!python/object:os.system x\n"),  # unsafe tag
+        ("    state: serving\n", "    # a comment that a regeneration would drop\n    state: serving\n"),
+        ("  mr-beta-server:\n", "  Bad Name:\n"),  # record name rule
+        ("    state: serving\n", "    state: !!binary aGVsbG8=\n"),  # bytes have no wire form
+        ("    state: serving\n", "    $ref: x\n    state: serving\n"),  # reserved key
+    ],
+)
+def test_bad_documents_raise_parse_error(old, new):
+    with pytest.raises(ParseError) as exc:
+        llm_registry.parse(_replace(old, new))
+    assert exc.value.line_no >= 1
+
+
+def test_record_that_is_not_a_mapping_fails_closed_with_its_line():
+    text = TEXT.replace("  delta-server:\n", "  delta-server: 5\n  other-server:\n", 1)
+    with pytest.raises(ParseError) as exc:
+        llm_registry.parse(text)
+    assert exc.value.line_no == text.split("\n").index("  delta-server: 5") + 1
+
+
+def test_parse_error_never_echoes_the_value():
+    planted = "zz-planted-yaml-value"
+    with pytest.raises(ParseError) as exc:
+        llm_registry.parse(_replace("    state: serving\n", f"    state: [{planted}\n"))
+    assert planted not in str(exc.value)
