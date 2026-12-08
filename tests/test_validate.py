@@ -204,3 +204,19 @@ def test_the_llm_registry_header_may_end_with_blank_lines_only():
             validate.check_artifact_text("llm_registry", "header", lines)
     with pytest.raises(validate.ValidationError):
         validate.check_artifact_text("lock_registry", "header", ["# a", ""])
+
+
+# ---------------------------------------------------------------- B11-D1 (TFIX): note cap
+
+
+def test_note_text_takes_up_to_16384_characters_and_text_keeps_2000():
+    assert validate.NOTE_MAX == 16384 and validate.TEXT_MAX == 2000
+    note = ("note text " * 2000)[:16384]
+    assert validate.check_note(note) == note
+    with pytest.raises(validate.ValidationError) as info:
+        validate.check_note(note + "x")
+    assert "16384" in info.value.reason
+    with pytest.raises(validate.ValidationError):
+        validate.check_note("line one\nline two")
+    with pytest.raises(validate.ValidationError):
+        validate.check_text("t" * 2001)

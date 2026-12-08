@@ -205,7 +205,13 @@ def test_servers_yaml_style():
     assert "    last_verified: 2026-01-15\n" in src  # unquoted date scalar
     assert "      failures: none\n" in src and "      failures: []\n" in src
     assert src.count("    - at: ") == 3
-    assert all(len(line) <= 100 for line in lines)
+    # server-registry.py's own dump (width 100: PyYAML folds long quoted text at the first space past the
+    # width, so a folded line may be longer, and a continuation line may start with '#', B11-D1)
+    import yaml
+
+    dumped = yaml.safe_dump(yaml.safe_load(src), sort_keys=False, default_flow_style=False, width=100)
+    assert src == "\n".join(header) + "\n" + dumped
+    assert any(line.lstrip().startswith("#") for line in lines[len(header) :])
     assert "{" not in src  # block style only (default_flow_style=False) except the empty list
 
 

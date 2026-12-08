@@ -10,8 +10,9 @@ Keys (all optional, unknown keys refused):
   token_helper      absolute path of hermes_secrets.py (no default); run as `<python> HELPER get <name>`
   pre_switch_dir    absolute dir of the pre-switch copy (no default; written at G14, c3-a1)
 URL:   env SERVER_MANAGEMENT_API_URL > api_url; none -> ConfigError (exit 2).
-Token: env SERVER_MANAGEMENT_API_TOKEN > token_helper; none / failing helper -> ConfigError (exit 2). The
-token is never printed, logged or put into an error message.
+Token: env SERVER_MANAGEMENT_API_TOKEN > token_helper; none / failing helper / a token that is not printable
+ASCII without whitespace (B11:c1) -> ConfigError (exit 2). The token is never printed, logged or put into an
+error message.
 """
 
 from __future__ import annotations
@@ -107,12 +108,25 @@ def api_url(cfg: Config, environ: Mapping[str, str]) -> str:
     raise ConfigError(f"no API URL: set {ENV_URL} or api_url in the {ENV_CONFIG} file")
 
 
+TOKEN_MAX = 4096
+
+
+def _check_token(token: str, source: str) -> str:
+    """B11:c1: printable ASCII without whitespace only - http.client refuses a header with a control
+    character in a ValueError that quotes the whole header. The message names the source, never the value."""
+    if len(token) > TOKEN_MAX or not all("\x21" <= ch <= "\x7e" for ch in token):
+        raise ConfigError(
+            f"the API token from {source} must be printable ASCII without whitespace or control characters"
+        )
+    return token
+
+
 def api_token(cfg: Config, environ: Mapping[str, str]) -> str:
     token = environ.get(ENV_TOKEN)
     if token:
-        return token
+        return _check_token(token, ENV_TOKEN)
     if cfg.token_helper:
-        return _from_helper(cfg.token_helper)
+        return _check_token(_from_helper(cfg.token_helper), "the token helper")
     raise ConfigError(f"no API token source: set {ENV_TOKEN} or token_helper in the {ENV_CONFIG} file")
 
 

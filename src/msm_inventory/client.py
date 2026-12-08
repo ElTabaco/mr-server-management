@@ -3,11 +3,14 @@
 Client(url, token, timeout=5): JSON requests to <url>/v1<path> with `Authorization: Bearer <token>`. No proxy
 (the token never travels through one) and no redirects (a 3xx is an ApiError, so the token is never re-sent to
 another place). Connection refused / DNS / timeout -> Offline. HTTP >= 400 -> ApiError(status, error) where
-error is the answer's `error` / `detail` string (never the request, never the token).
+error is the answer's `error` / `detail` string (never the request, never the token). A request that cannot
+be built or sent (ValueError / http.client.HTTPException, e.g. a header value with a control character) ->
+ApiError(0, ...) naming only the exception type, with no chained exception (B11:c1).
 """
 
 from __future__ import annotations
 
+import http.client
 import json
 import urllib.error
 import urllib.parse
@@ -74,6 +77,9 @@ class Client:
             raise ApiError(exc.code, _error_text(parsed), parsed) from None
         except (urllib.error.URLError, ConnectionError, TimeoutError) as exc:
             raise Offline(type(exc).__name__) from None
+        except (ValueError, http.client.HTTPException) as exc:
+            # B11:c1: http.client quotes the whole header (the token) in a ValueError - drop the text
+            raise ApiError(0, f"the request could not be sent ({type(exc).__name__})") from None
         try:
             return json.loads(raw) if raw else None
         except ValueError:

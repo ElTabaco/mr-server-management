@@ -16,6 +16,7 @@ __all__ = [
     "KINDS",
     "NAME_RE",
     "SSH_OPTION_KEYWORDS",
+    "NOTE_MAX",
     "TEXT_MAX",
     "ValidationError",
     "check",
@@ -33,6 +34,7 @@ __all__ = [
     "check_ssh_keyword",
     "check_ssh_option",
     "check_ssh_pattern",
+    "check_note",
     "check_text",
     "escape_markdown_cell",
 ]
@@ -53,6 +55,7 @@ FORBIDDEN_CHARS_RE = re.compile(
     "[\x00-\x1f\x7f-\x9f\u061c\u180e\u2028\u2029\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff]"
 )
 TEXT_MAX = 2000
+NOTE_MAX = 16384  # B11-D1: free-text note leaves of an LLM record (identifiers and owner texts keep TEXT_MAX)
 
 
 class ValidationError(ValueError):
@@ -223,10 +226,10 @@ def check_registry_key(value: object, where: str) -> str:
     return s
 
 
-def _single_line(kind: str, value: object) -> str:
+def _single_line(kind: str, value: object, limit: int = TEXT_MAX) -> str:
     s = _string(kind, value)
-    if len(s) > TEXT_MAX:
-        raise ValidationError(kind, f"longer than {TEXT_MAX} characters")
+    if len(s) > limit:
+        raise ValidationError(kind, f"longer than {limit} characters")
     if FORBIDDEN_CHARS_RE.search(s):
         raise ValidationError(kind, "contains a control character or a line/paragraph separator")
     try:
@@ -239,6 +242,12 @@ def _single_line(kind: str, value: object) -> str:
 def check_text(value: object) -> str:
     """Single-line text (owner texts, notes): no C0/C1/DEL, no U+2028/2029, <= 2000 chars."""
     return _single_line("text", value)
+
+
+def check_note(value: object) -> str:
+    """Single-line free-text note (B11-D1: string leaves of an LLM record such as history details): the rules
+    of check_text with the cap NOTE_MAX (16384). Not a KINDS entry: only the LLM record paths use it."""
+    return _single_line("note", value, NOTE_MAX)
 
 
 def check_comment(value: object) -> str:

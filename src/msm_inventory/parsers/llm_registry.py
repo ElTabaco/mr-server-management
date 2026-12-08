@@ -11,7 +11,8 @@ width=100)`): the header slot = the leading comment lines plus the blank lines r
 live file has one blank line before `servers:`); the document root is a mapping with the single
 key `servers` whose value maps record_name -> record. Fail closed (ParseError with a line number, never a
 value): invalid YAML or an unsafe tag, a duplicate mapping key anywhere (safe_load would silently keep the
-last one), another root key, a comment line after the header (a regeneration would drop it), a bad record
+last one), another root key, a comment line after the header (a regeneration would drop it; a line that
+continues a folded multi-line scalar is text even when it starts with '#', B11:g1/B11-D1), a bad record
 name, a record that is not a mapping, a YAML-only value without a wire form (TagError) or a reserved key
 (RecordError).
 
@@ -68,6 +69,20 @@ def _yaml():
 def _mark_line(exc: Exception) -> int:
     mark = getattr(exc, "problem_mark", None) or getattr(exc, "context_mark", None)
     return mark.line + 1 if mark is not None else 1
+
+
+def _scalar_continuation_lines(yaml, text: str) -> set[int]:
+    """1-based numbers of the lines that continue a multi-line scalar (B11:g1/B11-D1): safe_dump folds a long
+    quoted string at a space, so a continuation line may start with '#' - that is text, not a comment. A
+    scanner error gives the empty set (every '#' line then counts as a comment; the YAML error follows)."""
+    inside: set[int] = set()
+    try:
+        for token in yaml.scan(text, Loader=yaml.SafeLoader):
+            if isinstance(token, yaml.ScalarToken) and token.end_mark.line > token.start_mark.line:
+                inside.update(range(token.start_mark.line + 2, token.end_mark.line + 2))
+    except yaml.YAMLError:
+        return set()
+    return inside
 
 
 def _check_events(yaml, text: str) -> None:
@@ -143,6 +158,7 @@ def parse(text: str) -> LlmRegistry:
     reg = LlmRegistry()
     lines = text.split("\n")
     in_header, in_blank = True, False
+    hash_lines = []
     for line_no, line in enumerate(lines, 1):
         if in_header and not in_blank and line.startswith("#"):
             reg.header.append(line)
@@ -153,7 +169,12 @@ def parse(text: str) -> LlmRegistry:
             continue
         in_header = False
         if line.lstrip().startswith("#"):
-            raise ParseError(line_no, "comment line after the header (a regeneration would drop it)")
+            hash_lines.append(line_no)
+    if hash_lines:
+        inside = _scalar_continuation_lines(yaml, text)
+        comment = next((n for n in hash_lines if n not in inside), None)
+        if comment is not None:
+            raise ParseError(comment, "comment line after the header (a regeneration would drop it)")
     _check_events(yaml, text)
     root_node, data = _load(yaml, text)
     if root_node is None or not isinstance(root_node, yaml.MappingNode) or not isinstance(data, dict):

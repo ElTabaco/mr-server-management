@@ -281,7 +281,7 @@ class _Checker:
         if value is None and nullable:
             return True
         try:
-            v.check(kind, value)
+            v.check_note(value) if kind == "note" else v.check(kind, value)
         except v.ValidationError as exc:
             self.add(path, kind, exc.reason)
             return False
@@ -563,7 +563,10 @@ def _check_host(c: _Checker, path: str, h: dict, groups: set, entity_types: set)
         for i, item in enumerate(c.items(f"{path}.{key}", h.get(key, []))):
             obj = c.mapping(f"{path}.{key}[{i}]", item)
             c.closed(f"{path}.{key}[{i}]", obj, keyset, required)
-            c.leaves(f"{path}.{key}[{i}]", obj or {}, "text")
+            obj = obj or {}
+            c.leaves(f"{path}.{key}[{i}]", {k: x for k, x in obj.items() if k != "detail"}, "text")
+            if "detail" in obj:  # B11-D1: event details (llm-history notes) take up to NOTE_MAX characters
+                c.leaves(f"{path}.{key}[{i}].detail", obj["detail"], "note")
     c.json_values(f"{path}.attributes", h.get("attributes", {}))
     c.sources(f"{path}.sources", h.get("sources", {}))
 

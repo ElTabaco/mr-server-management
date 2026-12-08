@@ -2,7 +2,8 @@
 export [--out FILE], mentions TERM.
 
 list / get / export read the snapshot (GET /v1/export) - offline they use the cache with a STALE notice
-(exit 0). get takes a name or an alias; unknown -> exit 1. export --out writes atomically (never a live path).
+(exit 0); export --out refuses a STALE snapshot (exit 4) unless --allow-stale (B11:c2).
+get takes a name or an alias; unknown -> exit 1. export --out writes atomically (never a live path).
 mentions asks GET /v1/mentions (rw token; it needs the API, offline -> exit 4).
 """
 
@@ -28,6 +29,7 @@ def register(subparsers) -> None:
     p.set_defaults(func=cmd_get)
     p = subparsers.add_parser("export", help="the whole inventory (msm-snapshot/2)")
     p.add_argument("--out", help="write to this file instead of stdout")
+    p.add_argument("--allow-stale", action="store_true", help="--out may write the offline cache (STALE)")
     p.set_defaults(func=cmd_export)
     p = subparsers.add_parser("mentions", help="every record naming a host or a term (rw token)")
     p.add_argument("term")
@@ -108,7 +110,7 @@ def _table(rows: list[dict]) -> list[str]:
 
 
 def cmd_list(ctx, args) -> int:
-    rows = _rows(ctx.snapshot(), args.what, args.group)
+    rows = _rows(ctx.snapshot(allow_stale=True), args.what, args.group)
     if args.json:
         ctx.print(json.dumps(rows, ensure_ascii=False, indent=2))
     else:
@@ -118,7 +120,7 @@ def cmd_list(ctx, args) -> int:
 
 
 def cmd_get(ctx, args) -> int:
-    doc = ctx.snapshot()
+    doc = ctx.snapshot(allow_stale=True)
     host = next(
         (
             h
@@ -134,10 +136,12 @@ def cmd_get(ctx, args) -> int:
 
 
 def cmd_export(ctx, args) -> int:
-    text = json.dumps(ctx.snapshot(), ensure_ascii=False, indent=2) + "\n"
+    text = json.dumps(ctx.snapshot(allow_stale=True), ensure_ascii=False, indent=2) + "\n"
     if args.out is None:
         ctx.out.write(text)
         return 0
+    if ctx.stale and not args.allow_stale:  # B11:c2: a file keeps no STALE notice
+        return ctx.fail("offline: not writing a STALE snapshot to --out (add --allow-stale)", 4)
     status = atomic.write(args.out, text, state_dir=ctx.config.state_dir, artifact="export", backup=False)
     print(f"export: {status}", file=ctx.err)
     return 0

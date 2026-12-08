@@ -520,3 +520,25 @@ def test_registry_words_are_reported_as_lock_extra_and_exception_keys(key):
     paths = {(i.path, i.kind) for i in snapshot.validate(doc)}
     assert (f"$.hosts[0].lock.extra.{key}", "registry_key") in paths
     assert (f"$.lock_exceptions[0].fields.{key}", "registry_key") in paths
+
+
+# ---------------------------------------------------------------- B11-D1 (TFIX): long event details
+
+
+def test_event_details_take_notes_up_to_16384_and_other_texts_keep_2000():
+    import copy as _copy
+
+    from msm_inventory import snapshot as _snapshot
+
+    fix = REPO / "tests" / "fixtures" / "synthetic" / "expected_snapshot.json"
+    doc = _copy.deepcopy(json.loads(fix.read_text(encoding="utf-8")))
+    host = next(h for h in doc["hosts"] if h["events"])
+    note = ("note text " * 2000)[:16384]
+    host["events"][0]["detail"] = {"path": "history.changes", "item": {"detail": note}}
+    assert _snapshot.validate(doc) == []
+    host["events"][0]["detail"]["item"]["detail"] = note + "x"
+    issues = _snapshot.validate(doc)
+    assert [i.kind for i in issues] == ["note"] and "16384" in issues[0].reason
+    host["events"][0]["detail"]["item"]["detail"] = "short"
+    host["events"][0]["action"] = ("act " * 600)[:2001]
+    assert [i.kind for i in _snapshot.validate(doc)] == ["text"]

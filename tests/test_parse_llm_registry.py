@@ -206,3 +206,68 @@ def test_blank_lines_after_the_header_are_part_of_the_header_slot():
 def test_a_comment_after_the_blank_line_is_refused():
     with pytest.raises(ParseError):
         llm_registry.parse("# a\n\n# b\nservers: {}\n")
+
+
+# ---------------------------------------------------------------- B11:g1 / B11-D1 (TFIX): folded '#' lines
+
+
+def _hash_words(offset: int) -> str:
+    """A long single-line note whose words start with '#' - safe_dump folds it (width 100)."""
+    words = " ".join(f"merged PR #{n} and issue #{n + 1}" for n in range(30))
+    return "lead " * (offset // 5) + "x" * (offset % 5) + " " + words
+
+
+def _folded_hash_docs():
+    import yaml
+
+    out = []
+    for offset in range(0, 110):
+        record = {
+            "history": {"changes": [{"at": "2026-01-01", "action": "note", "detail": _hash_words(offset)}]}
+        }
+        text = yaml.safe_dump({"servers": {"omega-box": record}}, sort_keys=False, width=100)
+        if any(line.lstrip().startswith("#") for line in text.split("\n")):
+            out.append((offset, text))
+    return out
+
+
+def test_a_folded_scalar_line_starting_with_hash_is_no_comment():
+    docs = _folded_hash_docs()
+    assert len(docs) >= 10  # the fold really puts '#' first on a continuation line
+    for offset, text in docs:
+        reg = llm_registry.parse(text)
+        detail = reg.records[0].record["history"]["changes"][0]["detail"]
+        assert detail == _hash_words(offset), offset
+
+
+def test_a_real_indented_comment_is_still_refused():
+    text = "servers:\n  omega-box:\n    # a comment that a regeneration would drop\n    state: idle\n"
+    with pytest.raises(ParseError) as info:
+        llm_registry.parse(text)
+    assert info.value.line_no == 3
+
+
+def test_a_comment_line_after_a_folded_scalar_is_still_refused():
+    _offset, text = _folded_hash_docs()[0]
+    text = text.replace("servers:\n", "servers:\n# trailing note\n", 1)
+    with pytest.raises(ParseError):
+        llm_registry.parse(text)
+
+
+def test_the_fixture_carries_a_folded_hash_line_and_a_long_note():
+    lines = TEXT.split("\n")
+    header = DATASET["texts"]["llm_registry.header"]
+    assert any(line.lstrip().startswith("#") for line in lines[len(header) :])
+    reg = llm_registry.parse(TEXT)
+
+    def strings(value):
+        if isinstance(value, str):
+            yield value
+        elif isinstance(value, dict):
+            for item in value.values():
+                yield from strings(item)
+        elif isinstance(value, list):
+            for item in value:
+                yield from strings(item)
+
+    assert max(len(s) for r in reg.records for s in strings(r.record)) > 2000

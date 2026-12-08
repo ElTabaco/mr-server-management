@@ -155,3 +155,40 @@ def test_write_is_atomic_and_refusals_change_nothing(tmp_path):
     with pytest.raises(RenderError):
         write_llm_registry(target, bad, state_dir=state)
     assert target.read_text(encoding="utf-8") == GOLDEN
+
+
+# ---------------------------------------------------------------- B11:g1 / B11-D1 (TFIX)
+
+
+def _with_detail(detail: str) -> dict:
+    snap = _snap()
+    host = next(h for h in snap["hosts"] if h["name"] == "mr-beta-server")
+    host["events"][0]["detail"]["item"]["detail"] = detail
+    return snap
+
+
+@pytest.mark.parametrize("offset", range(0, 110, 3))
+def test_a_long_note_with_hash_words_renders_at_every_offset(offset):
+    lead = "lead " * (offset // 5) + "y" * (offset % 5)  # no 33+ alnum run (secret shape)
+    detail = lead + " " + " ".join(f"merged PR #{n} for #{n + 7}" for n in range(40))
+    text = render_llm_registry(_with_detail(detail))
+    reg = parser.parse(text)
+    assert reg.records[0].record["history"]["changes"][0]["detail"] == detail
+    assert render_llm_registry(_with_detail(detail)) == text
+
+
+def test_a_note_up_to_16384_characters_renders_and_longer_is_refused():
+    words = ("lorem ipsum dolor #7 " * 1000)[:16384]
+    text = render_llm_registry(_with_detail(words))
+    assert parser.parse(text).records[0].record["history"]["changes"][0]["detail"] == words
+    with pytest.raises(RenderError) as info:
+        render_llm_registry(_with_detail(words + "z"))
+    assert "16384" in str(info.value) and "lorem" not in str(info.value)
+
+
+def test_a_key_keeps_the_tight_text_cap():
+    snap = _snap()
+    llm = _llm(snap)
+    llm["layout"].append(["k" * 2001, "value"])
+    with pytest.raises(RenderError):
+        render_llm_registry(snap)

@@ -11,7 +11,8 @@ llm-history events, layout, checklist) and turned into YAML types by yamltags.to
 as an unquoted date).
 Before rendering (any refusal -> RenderError, message without a value): record_name follows the name rule; the
 header slot holds comment lines only; every mapping key and string leaf of the record is single-line text
-(validate.check_text); secret_guard finds nothing; tags are well formed. After rendering the text is re-parsed
+(validate.check_text for keys, validate.check_note - cap 16384, B11-D1 - for string leaves); secret_guard
+finds nothing; tags are well formed. After rendering the text is re-parsed
 with parsers/llm_registry (safe_load -> to_tagged): header, record names, order and every record must equal
 the input. write_llm_registry(target, snapshot, state_dir=..., live=False) -> atomic.write ('written' |
 'unchanged'). PyYAML is imported lazily by the parser (YamlUnavailable names requirements/cli-yaml.txt).
@@ -80,7 +81,7 @@ def _parts(host: dict) -> dict:
 def _check_strings(value: object, path: str) -> None:
     if isinstance(value, str):
         try:
-            v.check_text(value)
+            v.check_note(value)  # B11-D1: string leaves are notes (16384); keys keep the text cap
         except v.ValidationError as exc:
             raise RenderError(f"{path}: {exc.reason}") from None
     elif isinstance(value, dict):

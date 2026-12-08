@@ -221,3 +221,185 @@ def test_a_dummy_commands_module_is_auto_registered(tmp_path, monkeypatch, capsy
     assert rc == 0 and capsys.readouterr().out == "hello omega\n"
     names = cli.command_names(packages=("msm_inventory.commands", "omega_cmds"))
     assert {"list", "get", "export", "mentions", "hello"} <= set(names)
+
+
+# ---------------------------------------------------------------- B11 rework: c1 token hygiene
+
+
+BAD_TOKENS = [
+    "omega-tok-" + "a" * 30 + "\r",  # CRLF env file
+    "omega-tok-" + "b" * 20 + "\n" + "c" * 12,  # inner LF
+    "omega-tok-" + "d" * 20 + "\r" + "e" * 12,  # inner CR
+    "omega-tok-" + "f" * 30 + "\u20ac",  # not latin-1
+    "omega-tok-" + "g" * 20 + " " + "h" * 12,  # whitespace
+]
+
+
+def _no_token_part(res, token):
+    for part in (token, token.strip(), *[p for p in token.replace("\r", "\n").split() if len(p) > 6]):
+        assert part not in res.stdout and part not in res.stderr
+
+
+@pytest.mark.parametrize("token", BAD_TOKENS, ids=["cr", "lf", "inner-cr", "non-latin1", "space"])
+def test_an_env_token_with_a_control_character_is_a_clean_exit_2(tmp_path, token):
+    res = run_cli(tmp_path, ["list", "hosts"], env=_env(dead_url(), token))
+    assert res.returncode == 2, res.stderr
+    assert "token" in res.stderr.lower() and "Traceback" not in res.stderr
+    _no_token_part(res, token)
+
+
+@pytest.mark.parametrize("token", BAD_TOKENS[1:], ids=["lf", "inner-cr", "non-latin1", "space"])
+def test_a_helper_token_with_a_control_character_is_a_clean_exit_2(tmp_path, token):
+    helper = tmp_path / "helper.py"
+    helper.write_text(f"import sys\nsys.stdout.write({token!r})\n", encoding="utf-8")
+    res = run_cli(
+        tmp_path,
+        ["list", "groups"],
+        env={"SERVER_MANAGEMENT_API_URL": dead_url()},
+        config={"token_helper": str(helper)},
+    )
+    assert res.returncode == 2, res.stderr
+    assert "Traceback" not in res.stderr
+    _no_token_part(res, token)
+
+
+def test_a_request_that_cannot_be_built_never_carries_the_token():
+    from msm_inventory import client
+
+    token = "omega-tok-" + "z" * 30 + "\r\n"
+    c = client.Client(dead_url(), token)
+    with pytest.raises(client.ApiError) as info:
+        c.get("/export")
+    text = str(info.value) + repr(info.value) + repr(info.value.body)
+    assert "z" * 30 not in text
+    assert info.value.__cause__ is None and info.value.__suppress_context__
+
+
+def _dummy_package(tmp_path, monkeypatch, name, body):
+    pkg = tmp_path / name
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "cmd.py").write_text(textwrap.dedent(body), encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(sys.modules, name, raising=False)
+    monkeypatch.delitem(sys.modules, f"{name}.cmd", raising=False)
+    return ("msm_inventory.commands", name)
+
+
+def test_an_unexpected_exception_prints_only_its_type(tmp_path, monkeypatch, capsys):
+    secret = "omega-" + "s" * 30
+    packages = _dummy_package(
+        tmp_path,
+        monkeypatch,
+        "omega_boom",
+        f"""\
+        def register(subparsers):
+            p = subparsers.add_parser("boom")
+            p.set_defaults(func=run)
+
+
+        def run(ctx, args):
+            raise RuntimeError({secret!r})
+        """,
+    )
+    rc = cli.main(["boom"], packages=packages, environ={})
+    captured = capsys.readouterr()
+    assert rc == 1
+    assert "RuntimeError" in captured.err and secret not in captured.err + captured.out
+    assert "Traceback" not in captured.err
+
+
+# ---------------------------------------------------------------- B11 rework: c2 stale signal
+
+
+def _cache_config(tmp_path):
+    from msm_inventory import offline
+
+    state = tmp_path / "state"
+    offline.save(str(state), EXPECTED)
+    cfg = tmp_path / "config.json"
+    cfg.write_text(json.dumps({"state_dir": str(state)}), encoding="utf-8")
+    return {"MSM_CONFIG": str(cfg), **_env(dead_url(), RO)}
+
+
+def test_a_command_that_does_not_opt_in_never_gets_the_cache(tmp_path, monkeypatch, capsys):
+    packages = _dummy_package(
+        tmp_path,
+        monkeypatch,
+        "omega_writer",
+        """\
+        def register(subparsers):
+            p = subparsers.add_parser("touch-all")
+            p.set_defaults(func=run)
+
+
+        def run(ctx, args):
+            ctx.snapshot()
+            print("used a snapshot")
+            return 0
+        """,
+    )
+    environ = _cache_config(tmp_path)
+    rc = cli.main(["touch-all"], packages=packages, environ=environ)
+    captured = capsys.readouterr()
+    assert rc == 4 and "used a snapshot" not in captured.out
+    assert "offline" in captured.err.lower()
+
+
+def test_ctx_stale_tells_a_command_the_snapshot_came_from_the_cache(tmp_path, capsys):
+    import io
+
+    environ = _cache_config(tmp_path)
+    ctx = cli.Context(config.load(environ), environ, io.StringIO(), io.StringIO())
+    assert ctx.stale is False
+    doc = ctx.snapshot(allow_stale=True)
+    assert doc["format"] == "msm-snapshot/2" and ctx.stale is True
+    assert "STALE" in ctx.err.getvalue()
+
+
+def test_export_out_refuses_a_stale_snapshot_unless_allowed(api, tmp_path):
+    url, _ = api
+    assert run_cli(tmp_path, ["list", "hosts"], env=_env(url, RO)).returncode == 0  # fills the cache
+    out = tmp_path / "out" / "snap.json"
+    out.parent.mkdir()
+    dead = dead_url()
+    res = run_cli(tmp_path, ["export", "--out", str(out)], env=_env(dead, RO))
+    assert res.returncode == 4 and "STALE" in res.stderr and not out.exists()
+    res = run_cli(tmp_path, ["export", "--out", str(out), "--allow-stale"], env=_env(dead, RO))
+    assert res.returncode == 0, res.stderr
+    assert "STALE" in res.stderr and json.loads(out.read_text(encoding="utf-8"))["format"] == "msm-snapshot/2"
+
+
+# ---------------------------------------------------------------- B11 rework: c3 exit mapping
+
+
+def test_export_out_onto_a_live_path_is_exit_97_and_the_file_is_untouched(api, tmp_path):
+    url, _ = api
+    target = tmp_path / "live" / "registry.yaml"
+    target.parent.mkdir()
+    target.write_text("untouched\n", encoding="utf-8")
+    env = {**_env(url, RO), "MSM_EXTRA_LIVE_PATHS": str(target)}
+    res = run_cli(tmp_path, ["export", "--out", str(target)], env=env)
+    assert res.returncode == 97, res.stderr
+    assert "Traceback" not in res.stderr
+    assert target.read_text(encoding="utf-8") == "untouched\n"
+
+
+def test_a_failed_cache_save_is_only_a_warning(api, tmp_path):
+    url, _ = api
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / "cache").write_text("not a directory\n", encoding="utf-8")
+    res = run_cli(tmp_path, ["list", "hosts", "--json"], env=_env(url, RO))
+    assert res.returncode == 0, res.stderr
+    assert sorted(r["name"] for r in json.loads(res.stdout)) == HOSTS
+    assert "cache" in res.stderr.lower() and "Traceback" not in res.stderr
+
+
+def test_a_malformed_cache_is_an_error_without_traceback(tmp_path):
+    cache = tmp_path / "state" / "cache" / "snapshot.json"
+    cache.parent.mkdir(parents=True)
+    cache.write_text(json.dumps({"hosts": [{"no-name": 1}]}), encoding="utf-8")
+    res = run_cli(tmp_path, ["list", "hosts"], env=_env(dead_url(), RO))
+    assert res.returncode == 1, res.stderr
+    assert "Traceback" not in res.stderr

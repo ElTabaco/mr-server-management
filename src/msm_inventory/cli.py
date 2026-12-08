@@ -4,7 +4,12 @@ Every module of the command packages (default: msm_inventory.commands; a module 
 is skipped) is imported and its register(subparsers) called; a command sets `func(ctx, args) -> exit code`.
 Exit codes: 0 ok, 1 drift/gaps/error/hand-edit, 2 usage/config, 3 refused/locked/mentions, 4 offline,
 97 live-path guard. Context gives the commands the config, a lazily built API client (URL and token resolved
-only when a command talks to the API) and snapshot() (GET /v1/export; offline -> the cache with STALE).
+only when a command talks to the API) and snapshot(allow_stale=False) (GET /v1/export). Only a command that
+opts in (allow_stale=True: the read commands) gets the offline cache, announced with STALE on stderr and
+ctx.stale = True; every other caller (generate, lock, sync, ...) gets exit 4 offline (B11:c2). A failed cache
+save is a warning, never a failed read.
+Error mapping of main(): ConfigError 2, Offline 4, ApiError 1, LiveWriteBlocked 97, AtomicWriteError / OSError
+1; any other exception 1 with only its type printed (never its text: it may carry a token, B11:c1/c3).
 """
 
 from __future__ import annotations
@@ -16,13 +21,14 @@ import pkgutil
 import sys
 from collections.abc import Iterable, Mapping, Sequence
 
+from msm_inventory import atomic, config, offline, safety
 from msm_inventory import client as api_client
-from msm_inventory import config, offline
 
 __all__ = ["EXIT_ERROR", "EXIT_OFFLINE", "EXIT_OK", "EXIT_REFUSED", "EXIT_USAGE", "Context", "build_parser"]
 __all__ += ["command_names", "main"]
 
 EXIT_OK, EXIT_ERROR, EXIT_USAGE, EXIT_REFUSED, EXIT_OFFLINE = 0, 1, 2, 3, 4
+EXIT_LIVE = safety.EXIT_CODE  # 97
 DEFAULT_PACKAGES = ("msm_inventory.commands",)
 
 
@@ -36,6 +42,7 @@ class Context:
         self.out = out or sys.stdout
         self.err = err or sys.stderr
         self._client: api_client.Client | None = None
+        self.stale = False
 
     def client(self) -> api_client.Client:
         if self._client is None:
@@ -44,19 +51,30 @@ class Context:
             self._client = api_client.Client(url, token)
         return self._client
 
-    def snapshot(self) -> dict:
-        """The inventory (GET /v1/export); on success it refreshes the cache, offline it is read from it."""
+    def snapshot(self, *, allow_stale: bool = False) -> dict:
+        """The inventory (GET /v1/export); on success it refreshes the cache. Offline: with allow_stale the
+        cache (STALE notice, self.stale = True), else Offline (exit 4) - a write or generate path never
+        works on old data (B11:c2)."""
         c = self.client()
         try:
             doc = c.get("/export")
         except api_client.Offline:
+            if not allow_stale:
+                raise
             cached = offline.load(self.config.state_dir)
             if cached is None:
                 raise OfflineNoCache from None
             print(offline.stale_notice(cached[1]), file=self.err)
+            self.stale = True
             return cached[0]
+        self.stale = False
         if self.config.state_dir and isinstance(doc, dict):
-            offline.save(self.config.state_dir, doc)
+            try:
+                offline.save(self.config.state_dir, doc)
+            except (OSError, atomic.AtomicWriteError) as exc:
+                if isinstance(exc, safety.LiveWriteBlocked):
+                    raise
+                print(f"inventory: warning: offline cache not saved ({type(exc).__name__})", file=self.err)
         return doc
 
     def print(self, text: str = "") -> None:
@@ -115,6 +133,18 @@ def main(
         return EXIT_OFFLINE
     except api_client.ApiError as exc:
         print(f"inventory: API error: {exc}", file=err)
+        return EXIT_ERROR
+    except safety.LiveWriteBlocked:
+        print("inventory: refused: the live-path guard blocked a write (exit 97)", file=err)
+        return EXIT_LIVE
+    except atomic.AtomicWriteError as exc:
+        print(f"inventory: write refused: {exc}", file=err)
+        return EXIT_ERROR
+    except OSError as exc:
+        print(f"inventory: I/O error ({type(exc).__name__})", file=err)
+        return EXIT_ERROR
+    except Exception as exc:  # noqa: BLE001 - last resort: the type only, never the text (B11:c1)
+        print(f"inventory: unexpected error ({type(exc).__name__})", file=err)
         return EXIT_ERROR
 
 
