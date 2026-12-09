@@ -11,7 +11,9 @@ Each group's table is ONE generated block, in the marker form of the T58B fixtur
     <!-- msm:end group=<g> -->
 
 Cells: Host = host name, IP = primary interface IP, User = the ssh option User, other columns =
-vault_row.cells; a missing value renders as "-". Every cell is check_markdown_cell'ed (single line, no
+vault_row.cells; a missing value renders as "-". IP and User carry their vault note (P2-D5, msm_inventory.
+vault_notes): vault_row.cells['IP' / 'User'] holds the verbatim text after the value, rendered as
+'<value> <note>' ('- <note>' without a value). Every cell is check_markdown_cell'ed (single line, no
 `<!--` / `-->`) and escaped (backslash doubled, `|` -> `\\|`).
 
 render_server_groups(snapshot, text, overwrite=False) -> Rendered(text, appended, removed, unmanaged):
@@ -19,6 +21,9 @@ render_server_groups(snapshot, text, overwrite=False) -> Rendered(text, appended
   table or old block; lines outside the replaced ranges stay byte-identical;
 - an old block whose body no longer matches its marker hash is a hand edit -> HandEditError (unless
   overwrite);
+- a legacy table (no markers) of a known group whose columns or rows differ from the database rows ->
+  HandEditError (unless overwrite; B12-F4): the conversion never drops vault text silently, and a block whose
+  two marker lines were removed is checked the same way;
 - a DB group without a section -> a new section (heading, blank, intro, blank, block, blank) after the last
   group section (`appended`); a block of a group the DB no longer has is removed (`removed`; heading and
   prose stay); a legacy table of an unknown group is left alone (`unmanaged`);
@@ -35,7 +40,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 
-from msm_inventory import atomic
+from msm_inventory import atomic, vault_notes
 from msm_inventory import validate as v
 from msm_inventory.generators import RenderError
 from msm_inventory.parsers import server_groups as parser
@@ -116,11 +121,12 @@ def _rows(snapshot: dict, name: str, columns: list[str]) -> list[dict]:
     rows = []
     for h in members:
         cells = dict((h.get("vault_row") or {}).get("cells") or {})
-        cells |= {
-            "Host": h["name"],
+        values = {
             "IP": _ip(h),
             "User": next((val for key, val in h.get("ssh_options") or [] if key == "User"), None),
         }
+        cells |= {col: vault_notes.join_cell(values[col], cells.get(col)) for col in vault_notes.NOTE_COLUMNS}
+        cells["Host"] = h["name"]
         rows.append({c: MISSING if cells.get(c) in (None, "") else cells[c] for c in columns})
     return rows
 
@@ -195,6 +201,8 @@ def render_server_groups(snapshot: dict, text: str, *, overwrite: bool = False) 
                 raise HandEditError(f"hand-edited generated block of group {name}")
         else:
             name = by_heading.get(section.heading)
+            if name in want and not overwrite and _legacy_differs(section, want[name]):
+                raise HandEditError(f"legacy table of group {name} differs from the database rows")
         start, stop = _section_range(section)
         if name in want:
             if name in placed:
@@ -236,6 +244,12 @@ def render_server_groups(snapshot: dict, text: str, *, overwrite: bool = False) 
     result.text = _join(lines, newline_at_end or not lines)
     _verify(old, _parse(result.text, "output does not re-parse"), want, result, emptied)
     return result
+
+
+def _legacy_differs(section: parser.GroupSection, want: tuple) -> bool:
+    """B12-F4: a legacy table is replaced only when it holds exactly the database rows (columns + cells)."""
+    _heading, _intro, columns, rows, _block_lines = want
+    return section.columns != columns or [r.cells for r in section.rows] != rows
 
 
 def _verify(

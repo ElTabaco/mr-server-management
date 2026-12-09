@@ -240,7 +240,9 @@ def test_vault_tables_rows_and_prose():
     assert len(rows) == 7
     assert sum(1 for line in legacy.split("\n") if line.startswith("| Host |")) == 5
     for h in DATASET["hosts"]:
-        assert f"| {h['name']} | {h['ip']} |" in legacy
+        cells = h["vault_row"]["cells"]
+        ip = h["ip"] + (" " + cells["IP"] if "IP" in cells else "")  # P2-D5: a note follows the value
+        assert f"| {h['name']} | {ip} |" in legacy
         assert "\n".join(h["vault_prose"]) in legacy
     assert "- **CPU:** example-cpu-1" in legacy
 

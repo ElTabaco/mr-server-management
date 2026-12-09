@@ -27,11 +27,11 @@ Example cluster nodes.
 
 Example compute nodes.
 
-<!-- msm:begin group=compute sha256=10ad6aa578fe32291172791bf44bb225d680dd4b6ba649a05281952459efdfd2 -->
+<!-- msm:begin group=compute sha256=9ca98e2eed6e954490c90fe830cefc852abe97bb0864009b2206f0eae0b2449a -->
 | Host | IP | User | Access | Role/Status |
 |---|---|---|---|---|
 | mr-beta-server | 192.0.2.20 | svcuser | ssh key, sudo | LLM inference, active |
-| mr-delta-server | 192.0.2.21 | svcuser | password | LLM fallback, idle |
+| mr-delta-server | 192.0.2.21 (DHCP, hostname `delta-box`) | svcuser (example administrators) | password | LLM fallback, idle |
 <!-- msm:end group=compute -->
 
 ### mr-beta-server
@@ -46,11 +46,11 @@ Example compute nodes.
 
 Example media devices. HARD: media only.
 
-<!-- msm:begin group=media sha256=f20f473c151273429031c8be67d9d1d31b680d30333ae9374190c68152e59ed3 -->
+<!-- msm:begin group=media sha256=cda6234cb1dc8059e464a03fea629c294169fd34d6eb9f0970b03ab97cdd7e58 -->
 | Host | IP | User | Access | Role/Status |
 |---|---|---|---|---|
-| mr-epsilon-device | 192.0.2.40 | svcuser | ssh key, sudo | media player |
-| mr-zeta-device | 192.0.2.41 | - | adb | media stick |
+| mr-epsilon-device | 192.0.2.40 (wlx1 Wi-Fi, DHCP, hostname `epsilon-box`) | svcuser | ssh key, sudo | media player |
+| mr-zeta-device | 192.0.2.41 (eth0) | - (ADB, no user) | ADB key `/opt/example/adb/example-key`, port 5555 (example) | media stick |
 <!-- msm:end group=media -->
 
 ### mr-epsilon-device
@@ -65,10 +65,10 @@ Example media devices. HARD: media only.
 
 Example lab hosts.
 
-<!-- msm:begin group=lab sha256=63e46a44b95bdede357ed2334963ba17b72c538e783e046a86e2e3e9617d5632 -->
+<!-- msm:begin group=lab sha256=ff39e7c640f4238d1add8a8bd2facf1cc197703922bd731fa1cf7b0c625b2299 -->
 | Host | IP | User | Access | Role/Status |
 |---|---|---|---|---|
-| mr-eta-device | 192.0.2.50 | svcuser | ssh key, sudo | lab container host |
+| mr-eta-device | 192.0.2.50 (wlan7, hostname `eta-box`) = eta-box, lab container host | svcuser | ssh key, sudo | lab container host |
 <!-- msm:end group=lab -->
 
 ### mr-eta-device

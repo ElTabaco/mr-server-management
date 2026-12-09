@@ -161,8 +161,10 @@ required).
 **OWNER go.** `migration.switched` stays false until step 8. Any failure in steps 3-8 -> [Unswitch](#unswitch) ->
 report -> the owner decides on the G12/G13/G14 retry.
 
-1. Freeze check: under the lock flock, `inventory diff --from-files <the live 5>` - the only drift allowed is the
-   G13 exception; anything else -> STOP (owner: re-run G12 with `--replace` + G13, or abort).
+1. Freeze check: under the lock flock, `inventory diff --from-files <the live 5>` -> exit 0 with ZERO drift lines
+   (the G13 exception is already in both); any drift -> STOP (owner: re-run G12 with `--replace` + G13, or abort).
+   A database imported before P2-D5 lacks the vault IP/User notes and shows drift on those `vault_row` cells:
+   re-run G12 with `--replace` + G13 using a CLI that has P2-D5, then repeat this check.
 2. Config C (`/opt/data/server-management/config.json`): `allow_live_write: false`, the 5 paths, `state_dir`,
    `token_helper`, `pre_switch_dir`.
 3. `hermes/install.py --pre-switch-copy /opt/data/server-management/pre-switch/<UTC> --config C --server-lock
@@ -171,8 +173,12 @@ report -> the owner decides on the G12/G13/G14 retry.
 4. `hermes/install.py --prefix <P> --config C --lib <L> --pre-switch <DIR>`: run it with the BASE interpreter
    (B17:n2) and install `requirements/cli-yaml.lock` into the install root's venv as the installer prints; core
    copy before the atomic wrapper replace; `check` codes compared.
-5. `allow_live_write: true`; `inventory generate all --live --adopt`: registry diff = only the new exception,
-   the other files identical, Server-Groups as approved.
+5. Before the live write: `inventory generate server-groups --out-dir <0700 tmp>` with a copy of the live
+   Server-Groups.md as the template must be byte-identical to `convert_legacy(<live file>)`, i.e. its diff to the
+   live file is exactly the 8 marker lines (one begin/end pair per group) and the 4 separator rows normalized to
+   `|---|`, no other line (a legacy table that differs from the database is refused, B12-F4 - never pass
+   `--overwrite-hand-edits` here). Then `allow_live_write: true`; `inventory generate all --live --adopt`:
+   registry diff = only the new exception, the other files identical, Server-Groups = that checked output.
 6. The no-agent cron job `msm-lock-sync` (`inventory lock sync`, every 15 min); its id -> `DIR/cron-id`.
 7. Verify: `server-lock check` exit codes per host unchanged; `ssh -G <alias>` shows `proxycommand /bin/false`
    for LOCKED hosts; `server-registry.py list` via the API.

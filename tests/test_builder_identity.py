@@ -141,10 +141,14 @@ def test_a_second_ssh_block_for_one_host_is_refused_not_merged():
 
 
 def test_two_vault_rows_sharing_an_ip_stay_two_hosts_and_are_reported():
-    row = "| mr-zeta-device | 192.0.2.41 | - | adb | media stick |\n"
+    row = next(
+        line for line in _text("Server-Groups.md").split("\n") if line.startswith("| mr-zeta-device |")
+    )
+    row += "\n"
     sg = _text("Server-Groups.md").replace(
         row, row + "| mr-omega-device | 192.0.2.41 | - | adb | spare stick |\n"
     )
+    assert sg != _text("Server-Groups.md")
     doc, report = _build(server_groups=sg, lock_registry="", ssh_config="", ssh_sudo="", llm_registry="")
     assert {"mr-zeta-device", "mr-omega-device"} <= set(_names(doc))
     assert _host(doc, "mr-zeta-device")["vault_row"]["cells"]["Role/Status"] == "media stick"

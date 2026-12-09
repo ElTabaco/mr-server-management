@@ -28,7 +28,7 @@ are stored as `*_text` next to the parsed value.
 | `ssh_host_option` | host_id, ord, keyword (allow-list; never ProxyCommand, LocalCommand, Match, Include, RemoteCommand, PermitLocalCommand), value (checked per keyword) |
 | `artifact_entry` | PK(artifact in ssh_config / ssh_sudo / lock_registry / server_groups, host_id), sort_order, names[] (SSH Host patterns, ssh-sudo tuple), comment_before[] |
 | `artifact_text` | PK(artifact, slot): `ssh_config.header`, `ssh_config.defaults`, `lock_registry.header`, `lock_registry.exceptions_comment`, `ssh_sudo.password_login_comment`, `llm_registry.header`; the SSH guard is a constant of the generator, never a slot |
-| `vault_row` | host_id PK, cells jsonb (non-derivable cells: Access, Role/Status), sort_order |
+| `vault_row` | host_id PK, cells jsonb (non-derivable cells: Access, Role/Status; `IP` / `User` = only the verbatim note after the derived value, P2-D5), sort_order |
 | `doc_link` | host_id or group_id, kind, target, title |
 | `hardware`, `os_info` | host_id PK + typed columns + attributes + sources |
 | `storage_volume` | host_id, mount, fs, size, export_rule, purpose, sources |
@@ -78,7 +78,7 @@ only (a conflict is reported, the first source wins, the owner reviews the repor
 |---|---|---|
 | host.name | registry `name` -> SSH Host pattern -> vault Host cell -> servers.yaml key / `server.host` | all 5 artifacts |
 | host_alias | registry `aliases` (order); SSH / ssh-sudo pattern lists in `artifact_entry.names` | registry, SSH config, ssh-sudo |
-| primary interface ip | registry `ip` -> SSH `HostName` (an IP) -> vault IP cell -> servers.yaml `server.host` | registry, SSH config, ssh-sudo tuple, vault block |
+| primary interface ip | registry `ip` -> SSH `HostName` (an IP) -> vault IP cell (its value, also when a note follows) -> servers.yaml `server.host` | registry, SSH config, ssh-sudo tuple, vault block |
 | host group | registry `group` -> SSH group block -> vault section | registry, SSH config, vault block |
 | ssh_host_option | SSH config only | SSH config; vault User cell |
 | access sudo_secret_ref, password_login | ssh-sudo only (dict key, `PASSWORD_LOGIN`) | ssh-sudo |
@@ -89,7 +89,7 @@ only (a conflict is reported, the first source wins, the owner reviews the repor
 | llm_server, hardware/os of LLM hosts, LLM history events | servers.yaml (layout `$ref` leaves) | servers.yaml |
 | hardware / os / storage / interfaces of other hosts | notes proposals, survey ingest (A2), each with sources | reports, Grafana, gaps |
 | host_group texts | SSH group comments; vault heading / intro | SSH config; vault (new sections only) |
-| vault_row cells | vault table | the group's vault block |
+| vault_row cells | vault table (IP / User: the note after the value) | the group's vault block |
 | service | servers.yaml endpoints (`<record_name>-llm-endpoint`, kind `llm-endpoint`, status null - T24B-FFIX-3), exception URLs, notes proposals, survey | reports, Grafana |
 
 Import rules decided from the real file structure (T23-FFIX-2): role = the vault `Role/Status` or `Role` cell (a
@@ -97,6 +97,18 @@ table with only `Status`, or without such a column, gives null); every `### <hos
 of the group, full heading text as title) is a vault doc link; the group usage rule = the first SSH group comment
 line after the description that does not start with `HARD: `, taken as written (a placeholder such as "no hosts
 yet" becomes the rule; the owner edits it after import).
+
+Vault cell notes (P2-D5, real data is the contract): a vault IP or User cell is `<value>` or `<value> <note>`
+(`-` = no value), e.g. `<ip> (<ifname>)`, `<ip> (DHCP, hostname `x`)`, `<ip> (...) = <text>`, `<user> (<note>)`,
+`- (<note>)`. The value is the derived fact (the IP takes part in the IP precedence and the cross-check like a
+plain IP cell; an IP value that is neither `-` nor an IPv4 address refuses the import); the note - everything
+after the first space, byte for byte - is stored as `vault_row.cells['IP' / 'User']`. The generator renders
+`<db value> <note>` (`- <note>` when the database has no value), so import -> render gives the legacy cells
+back for every row, and the note follows a later change of the value. An Access cell whose first word is `adb`
+(any case; the real form is `ADB key ...`) gives the adb access row (port 5555). Before the switch the vault file
+still holds legacy tables: rendering replaces a legacy table of a known group only when its columns and rows
+equal the database rows, otherwise it is refused like a hand-edited block until `--overwrite-hand-edits`
+(B12-F4) - a lossy database can never drop vault text silently.
 
 ## Provenance (A2)
 

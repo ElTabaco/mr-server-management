@@ -28,7 +28,7 @@ Example compute nodes.
 | Host | IP | User | Access | Role/Status |
 |---|---|---|---|---|
 | mr-beta-server | 192.0.2.20 | svcuser | ssh key, sudo | LLM inference, active |
-| mr-delta-server | 192.0.2.21 | svcuser | password | LLM fallback, idle |
+| mr-delta-server | 192.0.2.21 (DHCP, hostname `delta-box`) | svcuser (example administrators) | password | LLM fallback, idle |
 
 ### mr-beta-server
 
@@ -44,8 +44,8 @@ Example media devices. HARD: media only.
 
 | Host | IP | User | Access | Role/Status |
 |---|---|---|---|---|
-| mr-epsilon-device | 192.0.2.40 | svcuser | ssh key, sudo | media player |
-| mr-zeta-device | 192.0.2.41 | - | adb | media stick |
+| mr-epsilon-device | 192.0.2.40 (wlx1 Wi-Fi, DHCP, hostname `epsilon-box`) | svcuser | ssh key, sudo | media player |
+| mr-zeta-device | 192.0.2.41 (eth0) | - (ADB, no user) | ADB key `/opt/example/adb/example-key`, port 5555 (example) | media stick |
 
 ### mr-epsilon-device
 
@@ -61,7 +61,7 @@ Example lab hosts.
 
 | Host | IP | User | Access | Role/Status |
 |---|---|---|---|---|
-| mr-eta-device | 192.0.2.50 | svcuser | ssh key, sudo | lab container host |
+| mr-eta-device | 192.0.2.50 (wlan7, hostname `eta-box`) = eta-box, lab container host | svcuser | ssh key, sudo | lab container host |
 
 ### mr-eta-device
 
