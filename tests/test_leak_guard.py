@@ -157,7 +157,16 @@ def test_build_allowlist_keeps_dictionary_and_synthetic_names(lg, tmp_path):
     out = tmp_path / "denylist.txt"
     lg.main(["build", "--from", *_write_sources(tmp_path / "src"), "--out", str(out)])
     terms = set(out.read_text(encoding="utf-8").splitlines())
-    for allowed in ("node-a", "node-b", "development", "locked", "svcuser", "example-review", "owner", "node"):
+    for allowed in (
+        "node-a",
+        "node-b",
+        "development",
+        "locked",
+        "svcuser",
+        "example-review",
+        "owner",
+        "node",
+    ):
         assert allowed not in terms, allowed
     assert not any("guard block comment" in t for t in terms)
 
