@@ -35,10 +35,12 @@ complete_purge (rule 10 steps 4-7; B11:b1, B10:n1): under the flock, audit.log i
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
 import re
+import time
 import urllib.parse
 from collections.abc import Iterable
 
@@ -51,6 +53,7 @@ __all__ += ["local_mentions", "push_audit", "sync"]
 
 CURSOR = "audit-cursor.json"
 PENDING = "pending-purge.json"
+PENDING_RENAME = "pending-rename.json"  # B14:h2: {old, new, aliases} of a rename whose answer may be lost
 PLACEHOLDER = "removed-host"
 PUSH_BATCH = 1000
 KNOWN_BATCH = 5000
@@ -363,16 +366,39 @@ def _read_pending(ctx) -> list[str] | None:
     return terms
 
 
-def complete_purge(ctx, terms: list[str]) -> bool | None:
-    """True = completed, False = incomplete, None = waiting (B13:p2: a term is still a name or alias of a
-    host in the database - the delete did not happen; nothing is purged)."""
+STALE_PENDING = 900.0  # s: far beyond the client timeout - a DELETE still in flight is answered by then
+
+
+def _pending_age(ctx) -> float:
+    try:
+        return time.time() - os.stat(os.path.join(ctx.config.state_dir or "", PENDING)).st_mtime
+    except OSError:
+        return 0.0
+
+
+def complete_purge(ctx, terms: list[str]) -> bool | None | str:
+    """True = completed, False = incomplete, None = waiting, "dropped" (B13:p2, B14:h1). terms[0] is the
+    deleted host's name: while it is still a host in the database the delete did not happen - nothing is
+    purged; after STALE_PENDING seconds the pending file is dropped (the DELETE never reached the API).
+    Another term that is a current name or alias belongs to another host now and is left out of the purge."""
+    live = set(terms) & _db_tokens(ctx.snapshot())
+    if terms and terms[0] in live:
+        if _pending_age(ctx) > STALE_PENDING:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(os.path.join(ctx.config.state_dir, PENDING))
+            print(
+                "inventory: purge: dropped (the host still exists: its delete never happened)", file=ctx.err
+            )
+            return "dropped"
+        print("inventory: purge: waiting (the host is still in the database)", file=ctx.err)
+        return None
+    if live:
+        print(f"inventory: purge: {len(live)} term(s) left out (now names of another host)", file=ctx.err)
+        terms = [t for t in terms if t not in live]
     paths = lockops.Paths(ctx)
     term_set, rx = set(terms), _term_re(terms)
     if rx is None:
         return True
-    if term_set & _db_tokens(ctx.snapshot()):
-        print("inventory: purge: waiting (a removed term is still a host in the database)", file=ctx.err)
-        return None
     with lockops.flock(paths):  # step 4
         _purge_audit(ctx, paths, term_set, rx)
         _purge_queue(ctx, paths, term_set)
@@ -398,7 +424,8 @@ def complete_purge(ctx, terms: list[str]) -> bool | None:
         print(f"inventory: purge: the API still lists {api_left} mention(s)", file=ctx.err)
     local_left = local_mentions(ctx, terms, report=True)
     if ok and not api_left and not local_left:
-        os.unlink(os.path.join(ctx.config.state_dir, PENDING))
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(os.path.join(ctx.config.state_dir, PENDING))
         return True
     return False
 
@@ -454,12 +481,56 @@ def _purge_step(ctx) -> tuple[str, bool]:
     except STEP_ERRORS as exc:
         _step_error(ctx, "purge", exc)
         return "incomplete", False
+    if done == "dropped":
+        return "dropped", True
     return {True: "completed", False: "incomplete", None: "waiting"}[done], done is True
+
+
+def _rename_path(ctx) -> str:
+    return os.path.join(ctx.config.state_dir or "", PENDING_RENAME)
+
+
+def _exists(ctx, name: str) -> bool:
+    try:
+        ctx.client().get(f"/hosts/{urllib.parse.quote(name, safe='')}")
+    except api_client.ApiError as exc:
+        if exc.status == 404:
+            return False
+        raise
+    return True
+
+
+def _rename_step(ctx) -> tuple[str | None, dict | None]:
+    """B14:h2: a pending rename (the CLI lost the API's answer). OLD gone and NEW present -> the renames for
+    this sync's regeneration ("completed"); OLD still a host (or neither) -> it never happened, the file is
+    dropped."""
+    path = _rename_path(ctx)
+    if not ctx.config.state_dir or not os.path.exists(path):
+        return None, None
+    try:
+        with open(path, encoding="utf-8") as fh:
+            doc = json.load(fh)
+        old, new, aliases = doc["old"], doc["new"], doc.get("aliases") or {}
+    except (OSError, ValueError, KeyError, TypeError):
+        raise SyncError("pending-rename.json cannot be read") from None
+    if not (isinstance(old, str) and isinstance(new, str) and isinstance(aliases, dict)):
+        raise SyncError("pending-rename.json: old / new must be names")
+    if not _exists(ctx, old) and _exists(ctx, new):
+        return "completed", {old: new, **{a: b for a, b in aliases.items() if isinstance(b, str) and a != b}}
+    os.unlink(path)
+    return "dropped", None
 
 
 def sync(ctx) -> int:
     paths = lockops.Paths(ctx)
     code = EXIT_OK
+    try:
+        rename_state, renames = _rename_step(ctx)
+    except STEP_ERRORS as exc:
+        _step_error(ctx, "rename", exc)
+        rename_state, renames, code = "incomplete", None, EXIT_ERROR
+    if rename_state:
+        ctx.print(f"rename: {rename_state}")
     state, ok = _purge_step(ctx)
     ctx.print(f"purge: {state}")
     if not ok:
@@ -488,6 +559,9 @@ def sync(ctx) -> int:
         _step_error(ctx, "database relock", exc)
         ctx.print("relocked in the database: 0")
         code = EXIT_ERROR
-    if regen.after_write(ctx):
+    if regen.after_write(ctx, renames=renames):
         code = EXIT_ERROR
+    elif renames and ctx.config.allow_live_write:  # regenerated with the renames: the rename is complete
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(_rename_path(ctx))
     return code

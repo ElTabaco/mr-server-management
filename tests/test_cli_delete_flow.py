@@ -235,3 +235,87 @@ def test_an_unknown_host_is_exit_1(api, tmp_path):
     assert code == 1 and "not found" in err
     assert not (tmp_path / "state" / locksync.PENDING).exists()
     assert os.listdir(tmp_path / "state")  # state stays (cursor, cache)
+
+
+# ---------------------------------------------------------------- B14:h1 pending-purge facts
+
+
+def test_b14_h1_a_former_name_another_host_carries_now_is_no_purge_term(api, tmp_path, monkeypatch):
+    url, _admin = api
+    paths = _ready(tmp_path, url)
+    body = {"new_name": DELTA, "aliases": {"mr-delta": "mr-delta-old"}, "secret_refs": "keep"}
+    _http(url, "POST", f"/hosts/{DELTA}/rename", body)
+    _http(
+        url, "POST", "/hosts", {"name": "mr-delta", "group": "lab", "aliases": []}
+    )  # the former alias, reused
+    seen = {}
+
+    def capture(ctx, terms):
+        seen["terms"] = list(terms)
+        raise RuntimeError("stop after the API delete")
+
+    monkeypatch.setattr(locksync, "complete_purge", capture)
+    assert _run(tmp_path, url, ["delete", DELTA, "--force"], paths)[0] == 1
+    assert "mr-delta" not in seen["terms"] and "mr-delta-old" in seen["terms"]
+    pend = json.loads((tmp_path / "state" / locksync.PENDING).read_text(encoding="utf-8"))
+    assert "mr-delta" not in pend["terms"]
+
+
+def _pending(tmp: Path, terms: list[str], age: float) -> Path:
+    pend = tmp / "state" / locksync.PENDING
+    pend.parent.mkdir(exist_ok=True)
+    pend.write_text(json.dumps({"terms": terms}), encoding="utf-8")
+    pend.chmod(0o600)
+    stamp = pend.stat().st_mtime - age
+    os.utime(pend, (stamp, stamp))
+    return pend
+
+
+def test_b14_h1_a_stale_pending_purge_of_a_host_that_still_exists_purges_nothing(api, tmp_path):
+    """Offline before the DELETE reached the API: the next sync must not purge a live host's traces."""
+    url, _admin = api
+    paths = _ready(tmp_path, url)
+    before = _local_files(tmp_path, paths)
+    pend = _pending(tmp_path, list(TERMS), age=3600)
+    code, out, err = _run(tmp_path, url, ["lock", "sync"], paths)
+    assert code == 0, err
+    assert "purge: dropped" in out
+    assert not pend.exists()
+    after = _local_files(tmp_path, paths)
+    assert DELTA.encode() in after["registry.yaml"] and after["registry.yaml"] == before["registry.yaml"]
+
+
+def test_b14_h1_a_fresh_pending_purge_of_an_existing_host_waits(api, tmp_path):
+    url, _admin = api
+    paths = _ready(tmp_path, url)
+    pend = _pending(tmp_path, list(TERMS), age=0)
+    code, out, _err = _run(tmp_path, url, ["lock", "sync"], paths)
+    assert code == 1 and "purge: waiting" in out and pend.exists()
+
+
+def test_b14_h1_a_delete_answered_504_after_commit_keeps_pending_and_sync_finishes(
+    api, tmp_path, monkeypatch
+):
+    url, admin = api
+    paths = _ready(tmp_path, url)
+    from msm_inventory import client as api_client
+
+    real = api_client.Client.request
+
+    def gateway_timeout(self, method, path, body=None, query=None, headers=None):
+        answer = real(self, method, path, body, query=query, headers=headers)
+        if method == "DELETE":
+            raise api_client.ApiError(504, "gateway-timeout")
+        return answer
+
+    monkeypatch.setattr(api_client.Client, "request", gateway_timeout)
+    code, _out, err = _run(tmp_path, url, ["delete", DELTA, "--force"], paths)
+    assert code != 0, err
+    pending = tmp_path / "state" / locksync.PENDING
+    assert pending.exists()
+    assert admin.execute("SELECT count(*) FROM host WHERE name = %s", (DELTA,)).fetchone()[0] == 0
+    monkeypatch.setattr(api_client.Client, "request", real)
+    code, out, err = _run(tmp_path, url, ["lock", "sync"], paths)
+    assert code == 0, err
+    assert "purge: completed" in out and not pending.exists()
+    _no_trace(tmp_path, url, paths)

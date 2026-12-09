@@ -165,3 +165,58 @@ def test_a_bad_alias_argument_is_a_usage_error(api, tmp_path):
     url, _admin = api
     paths = _ready(tmp_path, url)
     assert _run(tmp_path, url, ["rename", ETA, OMEGA, "--alias", "no-equals-sign"], paths)[0] == 2
+
+
+# ---------------------------------------------------------------- B14:h2 pending rename
+
+
+def _pending_rename(tmp: Path) -> Path:
+    return tmp / "state" / "pending-rename.json"
+
+
+def test_b14_h2_a_rename_whose_answer_is_lost_is_finished_by_the_next_sync(api, tmp_path, monkeypatch):
+    url, _admin = api
+    paths = _ready(tmp_path, url)
+    from msm_inventory import client as api_client
+
+    real = api_client.Client.request
+
+    def lost(self, method, path, body=None, query=None, headers=None):
+        answer = real(self, method, path, body, query=query, headers=headers)
+        if path.endswith("/rename"):
+            raise api_client.Offline("answer lost")
+        return answer
+
+    monkeypatch.setattr(api_client.Client, "request", lost)
+    args = ["rename", ETA, OMEGA, "--alias", f"{ETA_ALIAS}={OMEGA_ALIAS}", "--secret-refs", "keep"]
+    code, _out, err = _run(tmp_path, url, args, paths)
+    assert code == 4, err
+    pend = _pending_rename(tmp_path)
+    assert pend.exists() and oct(pend.stat().st_mode & 0o777) == "0o600"
+    monkeypatch.setattr(api_client.Client, "request", real)
+    code, out, err = _run(tmp_path, url, ["lock", "sync"], paths)
+    assert code == 0, err
+    assert "rename: completed" in out
+    reg = {h["name"] for h in _registry(paths).hosts}
+    assert OMEGA in reg and ETA not in reg
+    assert not pend.exists()
+
+
+def test_b14_h2_a_refused_rename_leaves_no_pending_state(api, tmp_path):
+    url, _admin = api
+    paths = _ready(tmp_path, url)
+    code, _out, _err = _run(tmp_path, url, ["rename", ETA, "mr-alpha-server"], paths)  # name taken -> 409
+    assert code == 3
+    assert not _pending_rename(tmp_path).exists()
+
+
+def test_b14_h2_a_pending_rename_that_never_happened_is_dropped(api, tmp_path):
+    url, _admin = api
+    paths = _ready(tmp_path, url)
+    pend = _pending_rename(tmp_path)
+    pend.parent.mkdir(exist_ok=True)
+    pend.write_text(json.dumps({"old": ETA, "new": OMEGA, "aliases": {}}), encoding="utf-8")
+    code, out, err = _run(tmp_path, url, ["lock", "sync"], paths)
+    assert code == 0, err
+    assert "rename: dropped" in out and not pend.exists()
+    assert ETA in {h["name"] for h in _registry(paths).hosts}

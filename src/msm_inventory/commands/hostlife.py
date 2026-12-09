@@ -77,6 +77,7 @@ def host_terms(ctx, name: str) -> tuple[str, list[str]]:
         raise api_client.ApiError(0, "the API answer has no host")
     current = host["name"]
     terms = [current, *(a for a in host.get("aliases") or [] if isinstance(a, str))]
+    own = set(terms)
     for event in ctx.client().get("/events", {"host": current, "kind": "rename"}) or []:
         detail = event.get("detail") if isinstance(event, dict) else None
         if not isinstance(detail, dict):
@@ -85,7 +86,18 @@ def host_terms(ctx, name: str) -> tuple[str, list[str]]:
         if isinstance(detail.get("aliases"), dict):
             olds += list(detail["aliases"])
         terms += [t for t in olds if isinstance(t, str) and t]
-    return current, list(dict.fromkeys(terms))
+    return current, [t for t in dict.fromkeys(terms) if t in own or not _another_host(ctx, t, current)]
+
+
+def _another_host(ctx, term: str, current: str) -> bool:
+    """B14:h1: a former name that resolves to ANOTHER current host is that host's name, no purge term."""
+    try:
+        other = ctx.client().get(f"/hosts/{_q(term)}")
+    except api_client.ApiError as exc:
+        if exc.status == 404:
+            return False
+        raise
+    return isinstance(other, dict) and other.get("name") != current
 
 
 def _pending_path(ctx) -> str:
@@ -109,6 +121,23 @@ def _write_pending(ctx, terms: list[str]) -> None:
 def _drop_pending(ctx) -> None:
     with contextlib.suppress(FileNotFoundError):
         os.unlink(_pending_path(ctx))
+
+
+def _write_state(ctx, name: str, doc: dict) -> None:
+    """A 0600 state file (B14:h2 pending-rename.json); nothing without a state_dir."""
+    if not ctx.config.state_dir:
+        return
+    os.makedirs(ctx.config.state_dir, mode=0o700, exist_ok=True)
+    path = os.path.join(ctx.config.state_dir, name)
+    text = json.dumps(doc, ensure_ascii=False, sort_keys=True) + "\n"
+    atomic.write(path, text, state_dir=ctx.config.state_dir, artifact="pending", backup=False, new_mode=0o600)
+    os.chmod(path, 0o600)
+
+
+def _drop_state(ctx, name: str) -> None:
+    if ctx.config.state_dir:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(os.path.join(ctx.config.state_dir, name))
 
 
 def _refused(ctx, exc: api_client.ApiError) -> int:
@@ -140,10 +169,16 @@ def cmd_delete(ctx, args) -> int:
             "DELETE", f"/hosts/{_q(name)}", query={"force": "true"} if args.force else None
         )
     except api_client.ApiError as exc:
-        _drop_pending(ctx)
-        if exc.status in (404, 409):
-            return _refused(ctx, exc) if exc.status == 409 else ctx.fail("delete: host not found")
-        raise
+        if not 400 <= exc.status < 500:  # B14:h1: 5xx / no or unreadable answer - the delete may be committed
+            return ctx.fail(
+                f"delete: unclear API answer ({exc.status}); pending-purge.json kept, `lock sync` finishes it"
+            )
+        _drop_pending(ctx)  # a clear refusal: nothing was deleted
+        if exc.status == 409:
+            return _refused(ctx, exc)
+        if exc.status == 404:
+            return ctx.fail("delete: host not found")
+        return ctx.fail(f"delete refused: {exc.error or exc.status}", EXIT_REFUSED)
     except api_client.Offline:
         # the request may have reached the API: keep pending-purge.json (rule 10, a failure after step 3)
         return ctx.fail("delete: the API did not answer; pending-purge.json kept, `lock sync` finishes it", 4)
@@ -195,9 +230,20 @@ def cmd_rename(ctx, args) -> int:
     body = {"new_name": args.new, "aliases": aliases}
     if args.secret_refs:
         body["secret_refs"] = args.secret_refs
+    _write_state(ctx, locksync.PENDING_RENAME, {"old": args.old, "new": args.new, "aliases": aliases})
     try:
         answer = ctx.client().request("POST", f"/hosts/{_q(args.old)}/rename", body)
+    except api_client.Offline:  # B14:h2: the rename may be committed - the next sync finishes it
+        return ctx.fail(
+            "rename: the API did not answer; pending-rename.json kept, `lock sync` finishes it", 4
+        )
     except api_client.ApiError as exc:
+        if not 400 <= exc.status < 500:
+            return ctx.fail(
+                f"rename: unclear API answer ({exc.status}); pending-rename.json kept, "
+                "`lock sync` finishes it"
+            )
+        _drop_state(ctx, locksync.PENDING_RENAME)
         detail = exc.body if isinstance(exc.body, dict) else {}
         if exc.error == "secret-refs-decision":
             for ref in detail.get("refs") or []:
@@ -210,11 +256,18 @@ def cmd_rename(ctx, args) -> int:
         if exc.status == 422:
             return ctx.fail(f"rename refused: {exc.error or 'invalid'} (check the names)", 2)
         raise
-    renamed = (answer or {}).get("renamed") or {} if isinstance(answer, dict) else {}
+    renamed = answer.get("renamed") if isinstance(answer, dict) else None
+    if not isinstance(answer, dict) or not isinstance(renamed or {}, dict):  # B14:h2: validate before use
+        return ctx.fail(
+            "rename: the API answer was not understood; pending-rename.json kept, `lock sync` finishes it"
+        )
+    renamed = renamed or {}
     old = renamed.get("old") if isinstance(renamed.get("old"), str) else args.old
     renames = {old: args.new, **{a: b for a, b in aliases.items() if a != b}}
     ctx.print(f"renamed {old} -> {args.new}")
     code = regen_after(ctx, renames)
+    if code == EXIT_OK:
+        _drop_state(ctx, locksync.PENDING_RENAME)
     for item in (answer or {}).get("followups") or [] if isinstance(answer, dict) else []:
         ctx.print("followup: " + json.dumps(item, ensure_ascii=False, sort_keys=True))
     for line in _prose_headings(ctx, list(renames)):
