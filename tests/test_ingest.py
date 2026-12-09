@@ -486,6 +486,25 @@ def test_ingest_never_echoes_an_id_or_host_that_is_not_plain(tmp_path):
     assert "rejected #1:" in out and "rejected p2: host" in out
 
 
+@pytest.mark.parametrize("key", ["\x1b[2Jrack", "Rack", "rack.slot", "a" * 65, "rack slot"])
+def test_b18_s1_an_attribute_key_must_be_a_plain_snake_case_word(tmp_path, key):
+    """B18:s1 (3): `attributes.<key>` is printed in the dry-run - only [a-z0-9_]{1,64} keys are accepted."""
+    path = _proposals(tmp_path, [_proposal("p1", "attributes." + key, "example-rack")])
+    code, out, err = _run(tmp_path, dead_url(), ["ingest", str(path), "--dry-run"])
+    assert code == 1 and "rejected p1: unknown field" in out + err
+    assert "\x1b" not in out + err and key not in out + err
+
+
+@pytest.mark.parametrize(
+    "ifname", ["tun0", "tap1", "wg0", "tailscale0", "zt5u4y", "cilium_host", "nodelocaldns"]
+)
+def test_b18_s1_vpn_and_overlay_interfaces_are_not_facts(ifname):
+    """B18:s1 (1): VPN / overlay interfaces carry an address but are no NIC of the host."""
+    other: dict = {}
+    assert survey._nic(1, {"ifname": ifname, "ip": "198.51.100.7"}, other) is None
+    assert other == {"virtual-interface": 1}
+
+
 # ---------------------------------------------------------------- B16:p1 documented fields = accepted fields
 
 

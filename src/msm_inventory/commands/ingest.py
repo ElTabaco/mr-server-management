@@ -196,6 +196,9 @@ def _label(item: object, index: int) -> str:
     return f"#{index}"
 
 
+_ATTR_RE = re.compile(r"attributes\.[a-z0-9_]{1,64}")
+
+
 def _problem(item: dict) -> str | None:  # noqa: C901, PLR0911 - one rule per line
     """None when the proposal may be written; else the reason (never the value)."""
     if not isinstance(item, dict) or not all(isinstance(item.get(k), str) for k in ("id", "host", "field")):
@@ -205,8 +208,8 @@ def _problem(item: dict) -> str | None:  # noqa: C901, PLR0911 - one rule per li
         return "id is not a plain token (letters, digits, . _ -; at most 32)"
     if not _HOST_RE.fullmatch(item["host"]):
         return "host is not a host name"
-    if fld not in PROPOSAL_FIELDS and not (fld.startswith("attributes.") and len(fld) > len("attributes.")):
-        return "unknown field"
+    if fld not in PROPOSAL_FIELDS and not _ATTR_RE.fullmatch(fld):
+        return "unknown field"  # B18:s1 (3): attribute keys are plain snake_case words (printed by --dry-run)
     if fld.startswith("attributes.") and (
         secret_guard.is_secret_key(fld.split(".", 1)[1]) or secret_guard.is_secret_value(fld)
     ):

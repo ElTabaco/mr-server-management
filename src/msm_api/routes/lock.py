@@ -158,19 +158,21 @@ def _utc(text: object) -> dt.datetime | None:
 
 
 def _check_ts(given: str | None) -> None:
-    """B16: a queued relock's ts must be a real UTC second, not later than now + TS_SKEW (else 422)."""
+    """B16: a queued relock's ts must be a real UTC second (else 422). B18:l1: a ts later than now + TS_SKEW
+    (a local clock ahead) is not refused - _relock_ts journals the route's now instead, so replays work."""
     if given is None:
         return
-    when = _utc(given)
-    if when is None or when > dt.datetime.now(dt.UTC) + TS_SKEW:
+    if _utc(given) is None:
         raise _Refused(422, "invalid-request", issues=[_issue("$.ts", "structure", "a past UTC second")])
 
 
 def _relock_ts(given: str | None, unlocked_at: object) -> str:
     """The ts of a relock line: the queued GIVEN ts when it is not older than the unlock it ends (the replay
-    then journals the local line itself, same natural key); otherwise now."""
+    then journals the local line itself, same natural key); otherwise now - also when the stored unlock time
+    is not a UTC second (B18:l1: the given ts cannot be bounded from below) or the given ts is in the future.
+    """
     when, since = _utc(given), _utc(unlocked_at)
-    if when is None or (since is not None and when < since) or when > dt.datetime.now(dt.UTC) + TS_SKEW:
+    if when is None or since is None or when < since or when > dt.datetime.now(dt.UTC) + TS_SKEW:
         return _ts()
     return given
 

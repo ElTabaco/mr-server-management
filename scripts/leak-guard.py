@@ -3,7 +3,8 @@
 
   build          --from PATH... --out FILE [--force]   extract real terms from local source files -> denylist
                  (0600, dir 0700) + seal. Refuses 0 terms always, and a shrink below 90 % of the existing
-                 denylist without --force.
+                 denylist without --force. A `*.terms` source is a local list of literal terms (one per line,
+                 `#` comments) for values no live file carries (B18-D1: the NFS export directory).
   seal           --denylist FILE                      record term count + sha256 of an existing denylist
   scan           --denylist FILE [--repo DIR]
                  (--staged | --message-file M | --rev-range R | --pre-push | --tree)
@@ -341,6 +342,15 @@ def extract_markdown(text: str, c: Collector) -> None:
         c.text(s.lstrip("#>-* ").strip())
 
 
+def extract_terms(text: str, c: Collector) -> None:
+    """A local `*.terms` file (B18-D1): one literal term per line, `#` comments and blank lines skipped. For
+    deploy-time values no live source carries (e.g. the NFS export directory), so a rebuild keeps them."""
+    for line in text.splitlines():
+        term = line.strip()
+        if term and not term.startswith("#"):
+            c.terms.setdefault(term.lower(), "terms")
+
+
 def kind_of(path: str) -> str:
     base = os.path.basename(path).lower()
     if base == "registry.yaml":
@@ -355,6 +365,8 @@ def kind_of(path: str) -> str:
         return "llm"
     if base.endswith(".md"):
         return "markdown"
+    if base.endswith(".terms"):
+        return "terms"
     return "generic"
 
 
@@ -366,6 +378,7 @@ EXTRACTORS = {
     "llm": extract_llm_registry,
     "markdown": extract_markdown,
     "generic": lambda text, c: c.network(text),
+    "terms": lambda text, c: extract_terms(text, c),
 }
 
 

@@ -8,7 +8,9 @@
 #   kubernetes/apply.sh --print    print the generated manifest, no cluster access
 #   kubernetes/apply.sh --diff     kubectl diff against the live object, changes nothing
 #
-# Env:   VALUES_FILE  default PENDING(deploy)
+# Env:   VALUES_FILE  REQUIRED, no default: the deploy-time values file OUTSIDE the repository (B18-D1;
+#                     README "Where real values live": e.g. /opt/data/server-management/deploy/values-production.yaml,
+#                     mode 0600, with a backed-up copy in the deploy/ folder of the app's NFS directory).
 # Needs: bash, awk, sed, grep, kubectl (not for --print). No yq / PyYAML needed.
 #
 # VALUES_FILE rules: plain YAML block maps (comments allowed), no "---"/"..." document markers,
@@ -16,7 +18,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-VALUES_FILE="${PENDING(deploy)}"
+VALUES_FILE="${VALUES_FILE:-}"
 APP_TEMPLATE="$SCRIPT_DIR/application.yaml"
 MARKER='@@VALUES_OBJECT@@'
 NAMESPACE=server-management
@@ -33,7 +35,7 @@ REQUIRED_KEYS=(
 )
 
 usage() {
-    sed -n '2,15p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,17p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
     exit 2
 }
 die() {
@@ -55,6 +57,7 @@ for arg in "$@"; do
 done
 
 # ── Validate VALUES_FILE ──
+[ -n "$VALUES_FILE" ] || die "VALUES_FILE is required (no default; the file lives outside the repository - README \"Where real values live\")"
 [ -f "$VALUES_FILE" ] || die "VALUES_FILE not found: $VALUES_FILE"
 [ -s "$VALUES_FILE" ] || die "VALUES_FILE is empty: $VALUES_FILE"
 VALUES="$(sed 's/\r$//' "$VALUES_FILE")"

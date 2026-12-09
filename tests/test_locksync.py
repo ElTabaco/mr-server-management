@@ -170,12 +170,38 @@ def test_the_relock_route_takes_a_queued_ts_only_between_the_unlock_and_now(api)
     _http(
         url, "POST", f"/hosts/{GAMMA}/lock/unlock", {"task": "omega", "authorization": "db only", "by": "x"}
     )
-    with pytest.raises(Exception, match="422"):  # the future is refused
-        _http(url, "POST", f"/hosts/{GAMMA}/lock/relock", {"by": "x", "ts": "2999-01-01T00:00:00Z"})
     with pytest.raises(Exception, match="422"):  # not a UTC second
         _http(url, "POST", f"/hosts/{GAMMA}/lock/relock", {"by": "x", "ts": "2026-13-01T00:00:00Z"})
     answer = _http(url, "POST", f"/hosts/{GAMMA}/lock/relock", {"by": "x", "ts": "2001-01-01T00:00:00Z"})
     assert answer["line"]["ts"] > "2001-01-01T00:00:00Z"  # older than the unlock -> the route's now
+
+
+def test_b18_l1_a_queued_relock_from_a_clock_ahead_is_journaled_with_the_routes_now(api):
+    """B18:l1 (1): a local clock more than the skew ahead must not 422 the replay (it would be quarantined and
+    the DB relocked only by reconciliation) - the line gets the route's now, as for a ts before the unlock."""
+    url, _admin = api
+    _http(
+        url, "POST", f"/hosts/{GAMMA}/lock/unlock", {"task": "omega", "authorization": "db only", "by": "x"}
+    )
+    answer = _http(url, "POST", f"/hosts/{GAMMA}/lock/relock", {"by": "x", "ts": "2999-01-01T00:00:00Z"})
+    assert answer["state"] == "LOCKED" and answer["line"]["ts"] < "2999-01-01T00:00:00Z"
+
+
+def test_b18_l1_an_unreadable_unlock_time_gives_the_routes_now(api):
+    """B18:l1 (2): when the stored unlock time is not a UTC second, the given ts cannot be bounded -> now."""
+    url, admin = api
+    _http(
+        url, "POST", f"/hosts/{GAMMA}/lock/unlock", {"task": "omega", "authorization": "db only", "by": "x"}
+    )
+    admin.execute("SET session_replication_role = replica")  # the lock guard trigger refuses any direct edit
+    admin.execute(
+        "UPDATE host_lock SET unlocked_at_text = 'yesterday evening'"
+        " WHERE host_id = (SELECT id FROM host WHERE name = %s)",
+        (GAMMA,),
+    )
+    admin.execute("SET session_replication_role = DEFAULT")
+    answer = _http(url, "POST", f"/hosts/{GAMMA}/lock/relock", {"by": "x", "ts": "2001-01-01T00:00:00Z"})
+    assert answer["line"]["ts"] > "2001-01-01T00:00:00Z"
 
 
 # ---------------------------------------------------------------- audit cursor

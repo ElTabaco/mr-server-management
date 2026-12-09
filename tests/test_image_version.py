@@ -226,3 +226,70 @@ def test_a_denied_anonymous_token_fails_closed_and_names_the_credential(repo, re
     assert res.returncode == 0, res.stderr
     assert out["version"] == "0.1.0" and out["push"] == "true"
     assert "example-registry-pass" not in res.stdout + res.stderr
+
+
+# ---------------------------------------------------------------- B18:v1 / v2 follow-ups
+
+
+def _argv_recording_curl(tmp: Path) -> tuple[Path, Path]:
+    """A `curl` first on PATH that appends its argv (one arg per line) to a log, then runs the real curl."""
+    import shutil
+
+    real = shutil.which("curl")
+    assert real, "curl missing"
+    bindir = tmp / "fakebin"
+    bindir.mkdir()
+    log = tmp / "curl-argv.log"
+    fake = bindir / "curl"
+    fake.write_text(
+        f"#!/bin/bash\nprintf '%s\\n' \"$@\" >> '{log}'\nexec '{real}' \"$@\"\n", encoding="utf-8"
+    )
+    fake.chmod(0o755)
+    return bindir, log
+
+
+def test_neither_the_credential_nor_the_pull_token_reaches_curls_argv(repo, registry, tmp_path):
+    """B18:v1: /proc/<pid>/cmdline is readable by every process of the runner - the credential AND the pull
+    token derived from it go to curl through --config on stdin only."""
+    path, env, _sha = repo
+    reg, _url = registry
+    reg.basic = base64.b64encode(b"example-user:example-registry-pass").decode()
+    bindir, log = _argv_recording_curl(tmp_path)
+    _git(path, tmp_path, env, "tag", "v0.1.0")
+    creds = {"MSM_REGISTRY_USER": "example-user", "MSM_REGISTRY_TOKEN": "example-registry-pass"}
+    res, out = _version(path, tmp_path, {**env, **creds, "PATH": f"{bindir}:{env['PATH']}"})
+    assert res.returncode == 0, res.stderr
+    assert out["version"] == "0.1.0"
+    argv = log.read_text(encoding="utf-8")
+    assert argv.count("--config") == 2  # the token request and the manifest HEAD
+    assert "example-registry-pass" not in argv and "example-anonymous" not in argv
+    assert "Authorization" not in argv
+
+
+@pytest.mark.parametrize("bad", ['pa"ss', "pa\\ss", "pa\nss", "pa\rss"])
+def test_a_credential_that_would_break_the_curl_config_is_refused(repo, registry, tmp_path, bad):
+    """B18:v2 (3): a double quote, backslash or line break could end the config line and add curl options."""
+    path, env, _sha = repo
+    _git(path, tmp_path, env, "tag", "v0.1.0")
+    res, out = _version(
+        path, tmp_path, {**env, "MSM_REGISTRY_USER": "example-user", "MSM_REGISTRY_TOKEN": bad}
+    )
+    assert res.returncode == 1 and "version" not in out
+    assert "MSM_REGISTRY" in res.stderr and bad not in res.stderr
+
+
+@pytest.mark.parametrize(
+    "url", ["http://registry.example.invalid", "ftp://127.0.0.1", "http://127.0.0.1.example.invalid"]
+)
+def test_a_plain_http_registry_is_refused_unless_loopback(repo, tmp_path, url):
+    """B18:v2 (4): the credential never travels in clear text; only a loopback test registry may use http."""
+    path, env, _sha = repo
+    _git(path, tmp_path, env, "tag", "v0.1.0")
+    env = {
+        **env,
+        "MSM_REGISTRY_URL": url,
+        "MSM_REGISTRY_USER": "example-user",
+        "MSM_REGISTRY_TOKEN": "x" * 12,
+    }
+    res, out = _version(path, tmp_path, env)
+    assert res.returncode == 1 and "version" not in out and "https" in res.stderr

@@ -4,7 +4,8 @@
 # file and in the local generated files. Docs and tests use placeholders (192.168.x.x, <node-a-ip>,
 # nasName.local) and the synthetic dataset (192.0.2.0/24, 198.51.100.0/24, MAC 00:00:5e:00:53:xx and the
 # all-zero loopback MAC,
-# mr-<greek>-server|device|nas, MR_<GREEK>_SUDO_PASSWORD).
+# mr-<greek>-server|device|nas, MR_<GREEK>_SUDO_PASSWORD). NFS export directories below /srv/nfs* (B18-D1) are
+# never public: the deploy-time values file outside the repository carries them.
 #
 # Usage: scripts/check-no-real-values.sh [repo-root]
 # Owner-specific names are NOT listed here (that would publish them); the local leak guard
@@ -18,7 +19,7 @@ GREEK='(alpha|beta|gamma|delta|epsilon|zeta|eta|omega)'
 # Parallel arrays: rule name, pattern (ERE, case-insensitive), allow pattern ('' = none). An allow pattern
 # is ANCHORED like its rule (B1:r8): group 1 is the leading boundary, the LAST group the trailing one; each
 # allowed value is replaced by `\1__ok__\N` (N = ALLOW_LAST) until none is left, then the line is re-checked.
-NAMES=(rfc1918-10 rfc1918-172 rfc1918-192 cgnat link-local ipv6-ula mac mdns-name secret-name host-name)
+NAMES=(rfc1918-10 rfc1918-172 rfc1918-192 cgnat link-local ipv6-ula mac mdns-name secret-name host-name nfs-export)
 PATTERNS=(
     '(^|[^0-9.])10\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}([^0-9]|$)'
     '(^|[^0-9.])172\.(1[6-9]|2[0-9]|3[01])\.[0-9]{1,3}\.[0-9]{1,3}([^0-9]|$)'
@@ -30,6 +31,7 @@ PATTERNS=(
     '(^|[^a-z0-9_.-])[a-z0-9-]+(\.[a-z0-9-]+)*\.local([^a-z0-9_-]|$)'
     '(^|[^a-z0-9_])[a-z0-9][a-z0-9_]*_(ssh|sudo)_password([^a-z0-9_]|$)'
     '(^|[^a-z0-9-])mr-[a-z0-9]+-(server|device|nas)([^a-z0-9-]|$)'
+    '(^|[^a-z0-9_.-])/[s]rv/nfs[0-9]*(/|[^a-z0-9_-]|$)'
 )
 ALLOWS=(
     ''
@@ -42,8 +44,9 @@ ALLOWS=(
     '(^|[^a-z0-9_.-])(nasname|threading)\.local([^a-z0-9_-]|$)'
     '(^|[^a-z0-9_])(mr_'"$GREEK"'|example)_([a-z0-9_]*_)?(ssh|sudo)_password([^a-z0-9_]|$)'
     '(^|[^a-z0-9-])mr-'"$GREEK"'-(server|device|nas)([^a-z0-9-]|$)'
+    ''
 )
-ALLOW_LAST=(0 0 0 0 0 0 3 3 6 4)
+ALLOW_LAST=(0 0 0 0 0 0 3 3 6 4 0)
 
 cd "$ROOT"
 if git rev-parse --is-inside-work-tree > /dev/null 2>&1; then

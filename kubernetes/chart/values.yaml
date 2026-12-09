@@ -2,10 +2,10 @@
 # namespace server-management. Every object name is FIXED (msm.fullname), whatever the release is called, so
 # other components can rely on e.g. the Service mr-server-management-postgres:5432.
 #
-# Environment values (NFS server and path, LoadBalancer IP, source ranges, LAN CIDRs) are NOT in Git: they live
-# in the external values file outside Git (default
-# PENDING(deploy)) and reach Argo CD only through
-# kubernetes/apply.sh. A required value that is still empty fails the render with `PENDING(deploy): <key>`
+# Environment values (NFS server and path, LoadBalancer IP, source ranges, LAN CIDRs) are NOT in Git (B18-D1):
+# they live in the deploy-time values file OUTSIDE the repository (VALUES_FILE, README "Where real values live")
+# and reach Argo CD only through kubernetes/apply.sh (spec.source.helm.valuesObject). A required value that is
+# still empty fails the render with `PENDING(deploy): <key>`
 # (msm.pending) - `helm lint` without external values shows exactly these failures and nothing else.
 # Secrets are referenced by NAME only (secrets.*); their values never appear in a values file.
 

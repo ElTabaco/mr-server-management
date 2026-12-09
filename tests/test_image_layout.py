@@ -314,3 +314,33 @@ def test_the_smoke_fails_when_a_needed_module_is_missing(fresh_db, tmp_path):
     res = run_tool("bash", ["bash", str(script), str(work)], env, tmp_path, cwd=tmp_path, timeout=180)
     assert res.returncode != 0
     assert "image-layout-smoke: FAIL" in res.stdout + res.stderr
+
+
+# ---------------------------------------------------------------- B18:d1-d3 follow-ups
+
+
+def test_no_floating_buildkit_frontend_is_pulled():
+    """B18:d1: a `# syntax=` line pulls a frontend that runs with the build's privileges; none, or pinned."""
+    for line in DOCKERFILE.read_text(encoding="utf-8").splitlines():
+        if re.match(r"#\s*syntax\s*=", line, re.IGNORECASE):
+            assert re.search(r"@sha256:[0-9a-f]{64}\s*$", line), "unpinned BuildKit frontend"
+
+
+def test_the_runtime_venv_carries_no_pip():
+    """B18:d2: the venv copied into the runtime stage is created without pip; the build stage's pip installs
+    into it."""
+    text = DOCKERFILE.read_text(encoding="utf-8")
+    assert "python -m venv --without-pip /opt/venv" in text
+    assert "/opt/venv/bin/pip" not in text
+    assert "pip --python /opt/venv/bin/python install" in text
+    runtime = text[text.index(" AS runtime") :]
+    assert "rm -rf /usr/local/bin/pip* /usr/local/lib/python3.14/site-packages/pip" in runtime
+
+
+def test_a_healthcheck_probes_livez_on_the_api_port():
+    """B18:d3: outside Kubernetes (docker run, CI smoke) the image reports its health from /livez."""
+    from msm_api.main import PORT
+
+    lines = [ln for ln in DOCKERFILE.read_text(encoding="utf-8").splitlines() if ln.startswith("HEALTHCHECK")]
+    assert len(lines) == 1
+    assert f"http://127.0.0.1:{PORT}/livez" in lines[0] and "CMD [" in lines[0]

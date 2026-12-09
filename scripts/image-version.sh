@@ -11,7 +11,8 @@
 #   - an untagged commit on main (GITHUB_REF_NAME, else the checked-out branch) -> main-<sha> and sha-<sha>,
 #     push=true; any other ref (pull request, feature branch) -> sha-<sha>, push=false (build only);
 #   - a dirty tree (modified, staged or untracked files) is refused; there is never `latest`.
-# Exit 0 ok, 1 refused, 2 not a git work tree. Messages go to stderr; the anonymous pull token is never printed.
+# Exit 0 ok, 1 refused, 2 not a git work tree. Messages go to stderr; the credential and the pull token are never
+# printed and never in any process's argv (curl reads them from --config on stdin).
 # Env: MSM_IMAGE (ghcr.io/eltabaco/mr-server-management-api), MSM_REGISTRY_URL (https://ghcr.io),
 # MSM_REGISTRY_USER + MSM_REGISTRY_TOKEN (optional; GHCR refuses an ANONYMOUS pull token (403) for a private
 # or not yet existing package - checked against ghcr.io - so the first release needs them; image.yml passes
@@ -45,6 +46,25 @@ while IFS= read -r tag; do
     fi
 done < <(git tag --points-at HEAD)
 
+# B18:v2: the credential goes into a curl config line between double quotes - a double quote, a backslash or a
+# line break would end that line and could add curl options; the registry must be https (the credential is never
+# sent in clear text) except the loopback test registry.
+no_config_breakers() { # $1 name, $2 value
+    case "$2" in
+        *'"'* | *\\* | *$'\n'* | *$'\r'*) refuse "$1 contains a double quote, backslash or line break: refused" ;;
+    esac
+}
+check_registry_url() {
+    case "$REGISTRY_URL" in
+        https://*) ;;
+        http://127.0.0.1 | http://127.0.0.1:* | http://localhost | http://localhost:*) ;;
+        *) refuse "MSM_REGISTRY_URL must be https:// (plain http only for 127.0.0.1 / localhost)" ;;
+    esac
+    case "${REGISTRY_URL#*://}" in
+        */* | *'@'*) refuse "MSM_REGISTRY_URL must be scheme://host[:port] (https)" ;;
+    esac
+}
+
 registry_credential() {
     if [ -n "${MSM_REGISTRY_TOKEN:-}" ]; then
         printf 'user = "%s:%s"\n' "${MSM_REGISTRY_USER:-token}" "$MSM_REGISTRY_TOKEN"
@@ -54,14 +74,20 @@ registry_credential() {
 # 404 from the registry = the version is new; everything else refuses
 registry_says_new() {
     local version="$1" token code
-    # the credential reaches curl on stdin (--config -), never in argv or output
+    check_registry_url
+    no_config_breakers MSM_REGISTRY_USER "${MSM_REGISTRY_USER:-}"
+    no_config_breakers MSM_REGISTRY_TOKEN "${MSM_REGISTRY_TOKEN:-}"
+    # the credential and the pull token reach curl on stdin (--config -), never in argv or output (B18:v1)
     token="$(registry_credential | curl -fsS --max-time 20 --config - \
         "$REGISTRY_URL/token?scope=repository:$REPO_PATH:pull&service=${REGISTRY_URL#*://}" 2> /dev/null |
         sed -n 's/.*"token"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')" || token=""
     [ -n "$token" ] || refuse "no pull token from the registry: cannot prove $version is new (a private or not yet" \
         "existing package needs MSM_REGISTRY_USER + MSM_REGISTRY_TOKEN, e.g. GITHUB_TOKEN with packages: read)"
-    code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 20 -I \
-        -H "Authorization: Bearer $token" \
+    case "$token" in
+        *[!A-Za-z0-9._~+/=-]*) refuse "the registry's pull token has unexpected characters: refused" ;;
+    esac
+    code="$(printf 'header = "Authorization: Bearer %s"\n' "$token" | curl -sS -o /dev/null -w '%{http_code}' \
+        --max-time 20 -I --config - \
         -H "Accept: application/vnd.oci.image.index.v1+json" \
         -H "Accept: application/vnd.oci.image.manifest.v1+json" \
         -H "Accept: application/vnd.docker.distribution.manifest.list.v2+json" \

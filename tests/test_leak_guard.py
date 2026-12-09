@@ -384,6 +384,9 @@ def _check_repo(tmp_path: Path, name: str, content: str):
         "addr " + "fd12:3456" + ":789a::1\n",
         "net " + "fc00" + "::/7\n",
         "addr [" + "fdab:cd" + "::42]:8080\n",
+        # B18-D1: an NFS export directory below the srv-nfs export root (the owner's form) is never public
+        "VALUES_FILE=" + "/srv/" + "nfs/export/app/values.yaml\n",
+        "path " + "/srv/" + "nfs2\n",
     ],
 )
 def test_check_no_real_values_detects_planted_value(tmp_path, content):
@@ -403,6 +406,7 @@ def test_check_no_real_values_allows_synthetic_and_placeholders(tmp_path):
         "uvicorn==0.56.0 version 110.0.0.1x 100.63.1.1 100.128.0.1\n"
         "doc 2001:db8::1 fe80::1 sha fdc0ffee feed: fd0 abcfd00::1\n"
         "MR_ALPHA_SUDO_PASSWORD,MR_BETA_SSH_PASSWORD (EXAMPLE_SSH_PASSWORD)\n"
+        "nfs nasName.local:/volumeUSBX /srv/www /var/srv/nfsx-docs\n"
     )
     res = _check_repo(tmp_path, "ok.md", content)
     assert res.returncode == 0, res.stdout
@@ -669,3 +673,17 @@ def test_matcher_scans_one_megabyte_under_two_seconds(lg):
     elapsed = time.perf_counter() - start
     assert 43 in found[500]
     assert elapsed < 2.0, f"{elapsed:.2f}s per MB"
+
+
+def test_build_takes_literal_terms_from_a_terms_file(lg, tmp_path):
+    """B18-D1: deploy-time values that no live source file carries (the NFS export directory) are kept in a
+    local `*.terms` file (one literal term per line, `#` comments) that `build --from` reads as is, so a
+    rebuild of the denylist never drops them."""
+    terms_file = tmp_path / "src" / "deploy.terms"
+    terms_file.parent.mkdir()
+    terms_file.write_text(
+        "# deploy values (local only)\n\nexample/export/Root-Dir\n  other/path-x  \n", encoding="utf-8"
+    )
+    out = tmp_path / "checks" / "denylist.txt"
+    assert lg.main(["build", "--from", str(terms_file), "--out", str(out)]) == 0
+    assert out.read_text(encoding="utf-8").splitlines() == ["example/export/root-dir", "other/path-x"]

@@ -63,6 +63,14 @@ VIRTUAL_PREFIXES = (
     "lxc",
     "podman",
     "dummy",
+    # B18:s1 (1): VPN / overlay interfaces carry an address but are no NIC of the host
+    "tun",
+    "tap",
+    "wg",
+    "tailscale",
+    "zt",
+    "cilium",
+    "nodelocaldns",
 )
 ZERO_MAC = ":".join(("00",) * 6)  # the loopback MAC
 MAX_BYTES = 1024 * 1024

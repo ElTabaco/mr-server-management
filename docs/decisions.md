@@ -96,3 +96,25 @@ paths of the owner's NAS exports and secret names are deliberately not recorded 
 - **Migrations are frozen from the first deployment on (B17:n5).** Until G14, 0001-0004 may still be edited in
   place (a development database is then recreated: `migrate` refuses a changed checksum). After the first
   deployment every schema change is a new numbered file; an in-place edit stops the API at start.
+
+## B18 follow-ups (T51/T52 carry these into README and runbook)
+
+- **No real NFS directory in the public repository (B18-D1, B18:c1).** Plan section 0 wins over the example of
+  plan 1.12: `kubernetes/chart/values.yaml` keeps `PENDING(deploy)` placeholders, `kubernetes/apply.sh` has NO
+  default `VALUES_FILE` (unset -> exit 1 before anything runs). The deploy-time values file lives outside the
+  repository (README "Where real values live"; e.g. `/opt/data/server-management/deploy/values-production.yaml`,
+  mode 0600, a backed-up copy in the `deploy/` folder of the app's NFS directory) and reaches Argo CD only as
+  `spec.source.helm.valuesObject` written at deploy time (G-phase), never committed. `check-no-real-values.sh`
+  refuses any NFS export path below the srv/nfs root; the local leak denylist carries the real path terms through a local
+  `*.terms` source (`leak-guard.py build --from ... deploy.terms`), so a rebuild keeps them. Commits made before
+  this decision still contain the path in their diffs; the pre-push range scan reports them (T55 decides).
+- **Registry credentials never in argv (B18:v1, v2).** `scripts/image-version.sh` gives curl the credential AND
+  the pull token through `--config -` on stdin; a credential with a double quote, backslash or line break is
+  refused; the registry URL must be https (plain http only for 127.0.0.1 / localhost test registries).
+- **Image (B18:d1-d3).** No `# syntax=` frontend line; the runtime venv has no pip and the base image's pip is
+  removed; `HEALTHCHECK` calls `/livez` on 127.0.0.1:8080 (outside Kubernetes; the chart's probes rule inside).
+- **Lock fallbacks (B18:k1, l1).** The wrapper's core-relock fallback passes `relock HOST` / `relock --all` only
+  (wrapper options such as `--reason` dropped). A queued relock ts more than 120 s in the future or a stored
+  unlock time that is no UTC second gives the route's now instead of 422 (a malformed ts is still 422).
+- **Survey / ingest (B18:s1).** VPN / overlay interfaces (tun, tap, wg, tailscale, zt, cilium, nodelocaldns) are
+  counted in `other`; `attributes.<key>` proposals need a `[a-z0-9_]{1,64}` key.

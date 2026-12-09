@@ -302,6 +302,33 @@ def test_b16_k5_relock_stays_local_when_the_sibling_python_fails_at_start(lay, b
     assert "core relock" in res.stderr
 
 
+@pytest.mark.parametrize("args", [["--reason", "window over"], ["--reason=window over"]])
+def test_b18_k1_the_core_fallback_gets_host_or_all_only(lay, args):
+    """B18:k1: wrapper-only options (--reason) are unknown to the core's argparse - the fallback passes HOST
+    (or --all) only, so a broken sibling python still ends LOCKED."""
+    assert lay.pre_switch_copy().returncode == 0
+    assert lay.install().returncode == 0
+    python = _no_yaml_python(lay.tmp)
+    broken = lay.tmp / "broken-python"
+    broken.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    broken.chmod(0o700)
+    sibling = lay.server_lock.parent / "server-lock.msm.json"
+    doc = json.loads(sibling.read_text(encoding="utf-8"))
+    doc["python"] = str(broken)
+    sibling.write_text(json.dumps(doc), encoding="utf-8")
+    env = {"SERVER_LOCK_DIR": str(lay.lock)}
+
+    def run(*a, extra=None):
+        return run_tool("server-lock", [python, str(lay.server_lock), *a], {**env, **(extra or {})}, lay.tmp)
+
+    _unlock_in_copy(lay, ALPHA)
+    assert run("check", ALPHA, "-q").returncode == 0
+    api = {"SERVER_MANAGEMENT_API_URL": "http://127.0.0.1:9", "SERVER_MANAGEMENT_API_TOKEN": "t" * 40}
+    res = run("relock", ALPHA, *args, extra=api)
+    assert run("check", ALPHA, "-q").returncode == 3, res.stderr
+    assert res.returncode == 0 and "core relock" in res.stderr
+
+
 # ---------------------------------------------------------------- B15 rework
 
 

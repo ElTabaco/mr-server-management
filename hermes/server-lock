@@ -120,6 +120,23 @@ def _reexec_for_yaml(cfg, argv):
 RELOCK_CHILD_TIMEOUT = 120
 
 
+def _core_relock_argv(argv):
+    """B18:k1: the core's relock knows `relock HOST` and `relock --all` only. Wrapper-only options (--reason R,
+    --reason=R) would end in the core's usage error with the host still UNLOCKED, so they are dropped."""
+    kept, skip = [], False
+    for arg in argv[2:]:
+        if skip:
+            skip = False
+        elif arg == "--reason":
+            skip = True
+        elif not arg.startswith("--reason="):
+            kept.append(arg)
+    if "--all" in kept:
+        return [argv[0], "relock", "--all"]
+    hosts = [a for a in kept if not a.startswith("-")]
+    return [argv[0], "relock", *(hosts[:1] or kept)]
+
+
 def _relock_in_child(cfg, argv):
     """B16:k5: relock never hands the process over to a second interpreter. When this one lacks PyYAML, the
     sibling's `python` runs the relock as a CHILD (same argv, marker env); any outcome other than exit 0 (it
@@ -144,7 +161,7 @@ def _relock_in_child(cfg, argv):
     if code == 0:
         return 0
     _say("running the core relock (local fail-safe; the next sync relocks the database)")
-    return _exec_core(argv)
+    return _exec_core(_core_relock_argv(argv))
 
 
 def _lockops(cmd, argv):
@@ -166,7 +183,7 @@ def _lockops(cmd, argv):
     if cfg is None:
         if cmd == "relock":
             _say(f"{SIBLING} unusable: running the core relock (local; the next sync relocks the database)")
-            return _exec_core(argv)
+            return _exec_core(_core_relock_argv(argv))
         _say(f"{cmd} needs {SIBLING} and the inventory API; nothing changed")
         return EXIT_OFFLINE
     environ = dict(os.environ, MSM_CONFIG=cfg["msm_config"])
@@ -184,7 +201,7 @@ def _lockops(cmd, argv):
     # B14:k2: any other outcome (config error, live-write block, registry lock, a host the local registry could not
     # relock) -> the core relock with the same argv: idempotent, LOCKED wins, the next sync relocks the database
     _say("running the core relock (local fail-safe; the next sync relocks the database)")
-    return _exec_core(argv)
+    return _exec_core(_core_relock_argv(argv))
 
 
 def main(argv):
