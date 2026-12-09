@@ -19,6 +19,9 @@ env/paths point under `tmp`:
                    argument / option value resolved against the cwd lies under tmp or this repo (r1)
   ssh              exactly `ssh -G -F CONFIG ALIAS` (prints the evaluated config, never connects), CONFIG
                    under tmp, SERVER_LOCK_DIR unset or under tmp (T27, coder note c4-s1)
+  installer        argv = a known interpreter + this repo's hermes/install.py + arguments; every argument that
+                   is a path lies under tmp, a --config file names only paths under tmp (like `cli`),
+                   MSM_CONFIG and SERVER_LOCK_DIR (when set) under tmp (T60)
 Every kind: tmp is a real dir that is neither live nor an ancestor of a live path; the cwd is under tmp or
 the repo; no argument (also --opt=VALUE values and relative paths, resolved against the cwd) is a live path;
 argv[0] does not resolve (PATH lookup) to a live tool; caller env has no BASH_ENV/ENV and no GIT_* variable
@@ -283,6 +286,27 @@ def _check_ssh_commands(config: str, tmp: str) -> None:
             raise RunToolRefused("ssh kind: Match exec must run a program under tmp")
 
 
+INSTALLER = REPO / "hermes" / "install.py"
+
+
+def _check_installer(argv: Sequence[str], env: Mapping[str, str], tmp: str, cwd: str) -> None:
+    if len(argv) < 2 or argv[0] not in interpreters():
+        raise RunToolRefused("installer kind: argv must be a known interpreter + hermes/install.py")
+    if os.path.realpath(_resolve(argv[1], cwd)) != os.path.realpath(INSTALLER):
+        raise RunToolRefused("installer kind: argv[1] must be this repo's hermes/install.py")
+    _python_flags_ok(argv[:1])
+    rest = list(argv[2:])
+    for i, arg in enumerate(rest):
+        for value in _values(arg):
+            if "/" in value or value.startswith("."):
+                _under_tmp(_resolve(value, cwd), tmp, "installer argument")
+        if arg == "--config" and i + 1 < len(rest):
+            _check_cli_config({"MSM_CONFIG": _resolve(rest[i + 1], cwd)}, tmp)
+    for key in ("MSM_CONFIG", "SERVER_LOCK_DIR"):
+        if env.get(key) is not None:
+            _under_tmp(env[key], tmp, key)
+
+
 def _preconditions(kind: str, argv: Sequence[str], env: Mapping[str, str], tmp: str, cwd) -> None:
     if not argv:
         raise RunToolRefused("empty argv")
@@ -323,6 +347,8 @@ def _preconditions(kind: str, argv: Sequence[str], env: Mapping[str, str], tmp: 
         _check_bash(argv, tmp, eff_cwd, cwd)
     elif kind == "ssh":
         _check_ssh(argv, env, tmp, eff_cwd)
+    elif kind == "installer":
+        _check_installer(argv, env, tmp, eff_cwd)
     else:
         raise RunToolRefused(f"unknown kind {kind!r}")
 
