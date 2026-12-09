@@ -1,0 +1,44 @@
+# Do not kubectl apply this file directly; use kubernetes/apply.sh (injects helm.valuesObject from VALUES_FILE).
+# The environment values (NFS server and path, LoadBalancer IP, source ranges, LAN CIDRs) are not in Git: applied
+# as-is, the chart fails its required values (PENDING(deploy): <key>) and Argo CD reports a ComparisonError
+# (nothing is pruned).
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: mr-server-management
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/ElTabaco/mr-server-management.git
+    targetRevision: main
+    path: kubernetes/chart
+    helm:
+      releaseName: mr-server-management
+      # @@VALUES_OBJECT@@ kubernetes/apply.sh replaces this line with valuesObject: <VALUES_FILE>
+      valueFiles:
+        - values.yaml
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: server-management
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+    # Namespace owned by Argo CD (no separate namespace manifest). Pod Security "restricted" is enforced:
+    # non-root, no privilege escalation, no hostPath. Storage objects carry Prune=false,Delete=false.
+    managedNamespaceMetadata:
+      labels:
+        app.kubernetes.io/part-of: mr-server-management
+        pod-security.kubernetes.io/enforce: restricted
+        pod-security.kubernetes.io/enforce-version: latest
+        pod-security.kubernetes.io/warn: restricted
+        pod-security.kubernetes.io/audit: restricted
+  ignoreDifferences:
+    # MetalLB writes status.loadBalancer to Service objects at runtime.
+    - group: ""
+      kind: Service
+      jsonPointers:
+        - /status
