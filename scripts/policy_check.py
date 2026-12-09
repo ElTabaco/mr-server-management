@@ -102,14 +102,14 @@ def _pod(name: str, doc: dict, spec: dict) -> list[str]:
     for volume in spec.get("volumes") or []:
         if "hostPath" in volume:
             errors.append(f"{name}: hostPath volume {volume.get('name')} not allowed")
-    component = ((doc.get("metadata") or {}).get("labels") or {}).get(COMPONENT)
     for container in (spec.get("initContainers") or []) + (spec.get("containers") or []):
         cname = f"{name}/{container.get('name')}"
         errors += _container(cname, container, pod_sc)
-    if component == "api":
-        for container in spec.get("containers") or []:
-            if container.get("name") == "api":
-                errors += _api_secrets(f"{name}/api", container)
+    # Keyed on the container name, never on the workload's labels: a dropped or renamed object label must not
+    # switch the rule off (B20:p1).
+    for container in spec.get("containers") or []:
+        if container.get("name") == "api":
+            errors += _api_secrets(f"{name}/api", container)
     return errors
 
 

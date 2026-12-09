@@ -312,12 +312,17 @@ out of every commit.
 
 ## CI
 
+- Every action is pinned to a full commit SHA with its version tag as a comment (`tests/test_workflows.py`
+  fails on a tag-only `uses:`).
 - `.github/workflows/validate.yml`: Python 3.13 + 3.14; helm v4.3.1, kubeconform v0.8.0, hadolint v2.16.1,
-  actionlint 1.7.12 (sha256-verified), yamllint 1.38.0, shellcheck-py 0.11.0.1, PostgreSQL 18 clients (PGDG);
-  PostgreSQL from the chart's image digest with a per-run password; full test suite + `scripts/validate.sh`.
+  actionlint 1.7.12, each checked against a sha256 pinned in the workflow `env` (`*_SHA256`); yamllint 1.38.0 and
+  shellcheck-py 0.11.0.1 from the hashed `requirements/ci-tools.lock`; PostgreSQL 18 clients (PGDG); PostgreSQL
+  from the chart's image digest with a per-run password, readiness probed over TCP; full test suite +
+  `scripts/validate.sh` (Argo CD CRD schema from a pinned CRDs-catalog commit).
 - `.github/workflows/check-secrets.yml`: `check-no-secrets.sh` + `check-no-real-values.sh`.
-- `.github/workflows/image.yml`: tags from `scripts/image-version.sh`; pull requests build only, `main` and
-  release tags `vX.Y.Z` (on main) push to GHCR; digest in the step summary.
+- `.github/workflows/image.yml`: tags from `scripts/image-version.sh`. Job `build` (pull requests): build only,
+  read-only token. Job `publish` (push to `main` or a release tag `vX.Y.Z` on main): the only job with
+  `packages: write`, pushes to GHCR; digest in the step summary.
 
 ## Development
 

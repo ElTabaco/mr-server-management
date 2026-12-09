@@ -57,9 +57,10 @@ done
     exit 2
 }
 
+# CRD schemas from a pinned CRDs-catalog commit (B20:w4), not from its moving main branch.
 KC=(kubeconform -strict -summary -kubernetes-version "$K8S_VERSION"
     -schema-location default
-    -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json')
+    -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/b47880ea17febcd167ee477066b2dee882a5c37a/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json')
 template() { helm template "$RELEASE" "$CHART" --namespace "$NAMESPACE" "$@"; }
 
 step "helm lint (test values)"

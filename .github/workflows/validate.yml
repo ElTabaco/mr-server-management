@@ -4,7 +4,9 @@ name: Validate
 # PostgreSQL 18 runs from the chart's own image digest (kubernetes/chart/values.yaml) with a password generated
 # per run (masked, passed through a 0600 file, never in argv). MSM_CLI_PYTHON stays unset: the CLI tests use the
 # matrix interpreter (e11). CI is set by GitHub: a missing helm / shellcheck / hadolint / PG client is a test
-# FAILURE, never a skip (B17-n3, B18-n2).
+# FAILURE, never a skip (B17-n3, B18-n2). Supply chain (B20:w1, w4): every action is pinned to a commit SHA (the
+# version tag is the trailing comment), every downloaded tool is checked against a sha256 pinned below (taken from
+# the release's checksum file once, at pin time), the lint venv installs from the hashed requirements/ci-tools.lock.
 
 on:
   pull_request:
@@ -20,6 +22,10 @@ env:
   KUBECONFORM_VERSION: v0.8.0
   HADOLINT_VERSION: v2.16.1
   ACTIONLINT_VERSION: 1.7.12
+  HELM_SHA256: 0403a88ae20913d11b10a2467b50087721fea7581736da6b9d3992f5357fe54b
+  KUBECONFORM_SHA256: 9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883
+  HADOLINT_SHA256: a61d39d96e6567f80066a978f37374116392ebae7024f1e09130eb1c96402244
+  ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
 
 jobs:
   validate:
@@ -30,34 +36,30 @@ jobs:
       matrix:
         python: ["3.13", "3.14"]
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
 
-      - name: Install tools (checksum-verified)
+      - name: Install tools (pinned sha256)
         run: |
           set -euo pipefail
           mkdir -p "$HOME/bin" && cd "$RUNNER_TEMP"
-          curl -fsSLO "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz"
-          curl -fsSL "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz.sha256sum" | sha256sum -c -
-          tar xzf "helm-${HELM_VERSION}-linux-amd64.tar.gz" && mv linux-amd64/helm "$HOME/bin/"
+          fetch() { curl -fsSL -o "$2" "$1" && echo "$3  $2" | sha256sum -c -; }
+          fetch "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz" helm.tar.gz "$HELM_SHA256"
+          tar xzf helm.tar.gz && mv linux-amd64/helm "$HOME/bin/"
           base="https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}"
-          curl -fsSLO "$base/kubeconform-linux-amd64.tar.gz"
-          curl -fsSL "$base/CHECKSUMS" | grep ' kubeconform-linux-amd64.tar.gz$' | sha256sum -c -
-          tar xzf kubeconform-linux-amd64.tar.gz -C "$HOME/bin" kubeconform
+          fetch "$base/kubeconform-linux-amd64.tar.gz" kubeconform.tar.gz "$KUBECONFORM_SHA256"
+          tar xzf kubeconform.tar.gz -C "$HOME/bin" kubeconform
           base="https://github.com/hadolint/hadolint/releases/download/${HADOLINT_VERSION}"
-          curl -fsSLO "$base/hadolint-linux-x86_64"
-          curl -fsSL "$base/checksums.sha256" | grep ' \*hadolint-linux-x86_64$' | sha256sum -c -
-          install -m 0755 hadolint-linux-x86_64 "$HOME/bin/hadolint"
+          fetch "$base/hadolint-linux-x86_64" hadolint "$HADOLINT_SHA256"
+          install -m 0755 hadolint "$HOME/bin/hadolint"
           base="https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}"
-          curl -fsSLO "$base/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
-          curl -fsSL "$base/actionlint_${ACTIONLINT_VERSION}_checksums.txt" |
-            grep " actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz$" | sha256sum -c -
-          tar xzf "actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" -C "$HOME/bin" actionlint
+          fetch "$base/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" actionlint.tar.gz "$ACTIONLINT_SHA256"
+          tar xzf actionlint.tar.gz -C "$HOME/bin" actionlint
           python -m venv "$RUNNER_TEMP/tools"
-          "$RUNNER_TEMP/tools/bin/pip" install --quiet yamllint==1.38.0 shellcheck-py==0.11.0.1
+          "$RUNNER_TEMP/tools/bin/pip" install --quiet --require-hashes -r requirements/ci-tools.lock
           echo "$HOME/bin" >> "$GITHUB_PATH"
           echo "$RUNNER_TEMP/tools/bin" >> "$GITHUB_PATH"
           echo "SHELLCHECK=$RUNNER_TEMP/tools/bin/shellcheck" >> "$GITHUB_ENV"
@@ -99,11 +101,13 @@ jobs:
           printf '127.0.0.1:5432:*:msm_admin:%s\n' "$pw" > "$RUNNER_TEMP/pgpass"
           docker run -d --name msm-pg --env-file "$RUNNER_TEMP/pg.env" -p 127.0.0.1:5432:5432 "$image"
           rm -f "$RUNNER_TEMP/pg.env"
+          # TCP, not the unix socket: the image's init-time temporary server listens on the socket only, so
+          # only the final server answers on 127.0.0.1 (B20:w2); the database is then made on that server's socket.
           for _ in $(seq 60); do
-            docker exec msm-pg pg_isready -U msm_admin -q && break
+            docker exec msm-pg pg_isready -h 127.0.0.1 -U msm_admin -q && break
             sleep 1
           done
-          docker exec msm-pg pg_isready -U msm_admin
+          docker exec msm-pg pg_isready -h 127.0.0.1 -U msm_admin
           docker exec msm-pg createdb -U msm_admin msm_smoke
           echo "MSM_TEST_DSN=host=127.0.0.1 port=5432 user=msm_admin dbname=postgres passfile=$RUNNER_TEMP/pgpass" >> "$GITHUB_ENV"
 

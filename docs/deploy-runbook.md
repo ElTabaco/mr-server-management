@@ -22,7 +22,7 @@ the API says `merged` and the feature commit is an ancestor of `origin/main`.
 ### G02 - First release and image pin
 
 Tag `v0.1.0` on main -> `image.yml` pushes `ghcr.io/eltabaco/mr-server-management-api:0.1.0`. **OWNER** sets the
-GHCR package public (or an imagePullSecret is added). Pin PR: `api.image.tag: "0.1.0"` and `api.image.digest`
+GHCR package public (D9; the chart has no pull-secret value). Pin PR: `api.image.tag: "0.1.0"` and `api.image.digest`
 from the step summary; CI green, leak scan, merge.
 
 ### G03 - Unlock node-a

@@ -67,8 +67,11 @@ Procedure (owner unlock of node-a for the task):
 2. `kubectl -n server-management scale deploy/mr-server-management-api --replicas=0`; wait until no API pod is
    left.
 3. Real restore: re-create the database so no object of a newer migration survives - as `msm_admin` in the
-   postgres pod: `DROP DATABASE msm WITH (FORCE)`, `CREATE DATABASE msm OWNER msm_admin`. Drill: `CREATE
-   DATABASE msm_restore_test` instead.
+   postgres pod: `DROP DATABASE msm WITH (FORCE)`, `CREATE DATABASE msm OWNER msm_admin`, then
+   `REVOKE TEMPORARY ON DATABASE msm FROM PUBLIC`. Drill: `CREATE DATABASE msm_restore_test`, then
+   `REVOKE TEMPORARY ON DATABASE msm_restore_test FROM PUBLIC`. The revoke is a privilege of the database object
+   (migration 0004): a dump taken without `--create` does not carry it, and the migrate initContainer does not
+   run 0004 again on a restored database that is already at head (B20:d1).
 4. Edit `kubernetes/restore-job.yaml`: `args` = `--yes /backup/<dump file>`, `PGDATABASE` = `msm` (real) or
    `msm_restore_test` (drill). `kubectl apply -f kubernetes/restore-job.yaml`; `kubectl -n server-management logs
    -f job/mr-server-management-restore` must end with `restored into database ...`.

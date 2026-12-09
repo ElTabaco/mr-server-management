@@ -155,3 +155,19 @@ def test_decommission_purges_the_pre_switch_copy_explicitly():
     text = _text("decommission.md")
     assert "install.py --drop-pre-switch" in text
     assert "inventory delete" in text and "--force" in text and "scrub" in text.lower()
+
+
+def test_a_real_restore_revokes_temporary_on_the_recreated_database():
+    """B20:d1: REVOKE TEMPORARY is a database privilege; a dump without --create does not carry it."""
+    text = _text("backup-restore.md")
+    step3 = text.split("\n3. Real restore:", 1)[1].split("\n4. ", 1)[0]
+    assert "CREATE DATABASE msm OWNER msm_admin" in step3
+    assert "REVOKE TEMPORARY ON DATABASE msm FROM PUBLIC" in step3
+    assert "REVOKE TEMPORARY ON DATABASE msm_restore_test FROM PUBLIC" in step3
+
+
+def test_the_runbook_offers_no_image_pull_secret_the_chart_lacks():
+    """B20:d2: the chart has no imagePullSecrets value; D9 says the package is public."""
+    chart = REPO / "kubernetes" / "chart"
+    assert not any("imagePullSecret" in f.read_text(encoding="utf-8") for f in chart.rglob("*.yaml"))
+    assert "imagePullSecret" not in _text("deploy-runbook.md")

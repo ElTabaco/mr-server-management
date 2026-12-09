@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 REQ = Path(__file__).resolve().parent.parent / "requirements"
-TOP_LEVEL = ("api", "cli-yaml", "dev")
+TOP_LEVEL = ("api", "cli-yaml", "dev", "ci-tools")  # ci-tools: the CI lint venv (B20:w4)
 
 
 def _pins(path: Path) -> dict[str, str]:

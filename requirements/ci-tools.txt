@@ -1,0 +1,3 @@
+# CI lint tools (validate.yml tools venv; B20:w4). Hashed lock: ci-tools.lock.
+yamllint==1.38.0
+shellcheck-py==0.11.0.1

@@ -173,6 +173,13 @@ def _admin_in_api(docs):
     )
 
 
+def _admin_in_unlabelled_api(docs):
+    """B20:p1: the api-secrets rule keys on the container name, not on the workload object's labels."""
+    deploy = _find(docs, "Deployment", "api")
+    del deploy["metadata"]["labels"]["app.kubernetes.io/component"]
+    _admin_in_api(docs)
+
+
 def _secret_envfrom_in_api(docs):
     c = _container(_find(docs, "Deployment", "api"), "api")
     c["envFrom"] = [{"secretRef": {"name": "server-management-db"}}]
@@ -241,6 +248,7 @@ DOCTORED = {
     "pg-exposed": (_pg_exposed, "ClusterIP"),
     "admin-in-api": (_admin_in_api, "admin-password"),
     "envfrom-in-api": (_secret_envfrom_in_api, "envFrom"),
+    "admin-in-unlabelled-api": (_admin_in_unlabelled_api, "admin-password"),  # B20:p1
     "svc-selector": (_selector_without_component, "app.kubernetes.io/component"),
     "np-selector": (_policy_without_component, "app.kubernetes.io/component"),
     "pg-replicas": (_pg_replicas, "replicas"),
