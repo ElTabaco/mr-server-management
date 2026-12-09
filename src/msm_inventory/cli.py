@@ -86,11 +86,25 @@ class Context:
 
 
 def _modules(packages: Iterable[str]):
+    """Every command module; B11:c6: a module that fails to import or has no register() is reported (the
+    exception TYPE only) and skipped, so the other commands - `lock relock` above all - keep working."""
     for name in packages:
         pkg = importlib.import_module(name)
         for info in sorted(pkgutil.iter_modules(pkg.__path__), key=lambda m: m.name):
-            if not info.name.startswith("_"):
-                yield importlib.import_module(f"{name}.{info.name}")
+            if info.name.startswith("_"):
+                continue
+            try:
+                module = importlib.import_module(f"{name}.{info.name}")
+            except Exception as exc:  # noqa: BLE001 - reported below, never fatal
+                print(
+                    f"inventory: warning: command module {info.name} not loaded ({type(exc).__name__})",
+                    file=sys.stderr,
+                )
+                continue
+            if not callable(getattr(module, "register", None)):
+                print(f"inventory: warning: command module {info.name} has no register()", file=sys.stderr)
+                continue
+            yield module
 
 
 def build_parser(packages: Iterable[str] = DEFAULT_PACKAGES) -> argparse.ArgumentParser:

@@ -140,6 +140,18 @@ def _parse(model, body: object):
         raise _Refused(422, "invalid-host", issues=_model_issues(exc)) from None
 
 
+RESERVED = "a journal action, event kind or source word cannot name a host (B12:d2)"
+
+
+def _reserved(conn, words) -> None:
+    """B12:d2: the closed vocabularies of msm_reserved_word never name a host -> 409 reserved-name (as at
+    delete); nothing is written."""
+    if any(
+        conn.execute("SELECT msm_reserved_word(%s)", (w,)).fetchone()[0] for w in words if isinstance(w, str)
+    ):
+        raise _Refused(409, "reserved-name", detail=RESERVED)
+
+
 def _check(conn, name: str, data: dict) -> None:
     """snapshot.validate on the assembled host, with the database's groups and entity types."""
     groups = [{"name": r[0]} for r in conn.execute("SELECT name FROM host_group")]
@@ -404,6 +416,7 @@ def create_host(request: Request, body: dict = Body(...)):  # noqa: B008
 
         def write():
             with request.app.state.db.connection() as conn:
+                _reserved(conn, [name, *(data.get("aliases") or [])])
                 _check(conn, name, data)
                 values = _host_values(conn, data, None, stamp)
                 hid = conn.execute(

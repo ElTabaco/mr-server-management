@@ -131,6 +131,8 @@ def _rename(conn, name: str, new_name: str, aliases: dict, decision: str | None,
     if new_name == name and len(tokens) == 1:
         raise _Refused(422, "invalid-rename", detail="nothing to rename")
     tokens = {o: n for o, n in tokens.items() if o != n}
+    if any(conn.execute("SELECT msm_reserved_word(%s)", (n,)).fetchone()[0] for n in tokens.values()):
+        raise _Refused(409, "reserved-name", detail="a journal action, event kind or source word (B12:d2)")
     for new in tokens.values():
         taken = conn.execute(
             "SELECT 1 FROM host WHERE name = %s AND id <> %s"

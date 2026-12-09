@@ -246,3 +246,55 @@ def test_the_real_cli_imports_and_diffs(empty_api, tmp_path):
     res = run_cli(tmp_path, ["diff", "--from-files", *files], env=env)
     assert res.returncode == 0, res.stderr
     assert RW not in res.stdout + res.stderr
+
+
+# ---------------------------------------------------------------- B12:w1 diff provenance filter
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "$.hosts[db.sources].role",
+        "$.hosts[mr-beta-server].attributes.sources_dir",
+        "$.services[api.sources-x].port",
+        "$.hosts[x.sources].aliases[0]",
+        "$.hosts[mr-beta-server].attributes.sources",
+    ],
+)
+def test_diff_reports_drift_of_names_and_keys_that_contain_sources(tmp_path, monkeypatch, path):
+    from msm_inventory import client as api_client
+    from msm_inventory.commands import write
+
+    monkeypatch.setattr(write, "_build", lambda ctx, args: ({}, None))
+    answer = {"drift": [{"path": path, "change": "changed"}]}
+    monkeypatch.setattr(api_client.Client, "request", lambda self, *a, **k: answer)
+    code, out, _err = run(tmp_path, "http://127.0.0.1:9", ["diff", "--from-files", "x=/y"])
+    assert (code, out.split()) == (1, [path, "changed"])
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "$.hosts[mr-beta-server].sources.role",
+        "$.services[a.sources].sources",
+        "$.hosts[a].interfaces[0].sources.ip",
+    ],
+)
+def test_diff_still_ignores_the_provenance_key(tmp_path, monkeypatch, path):
+    from msm_inventory import client as api_client
+    from msm_inventory.commands import write
+
+    monkeypatch.setattr(write, "_build", lambda ctx, args: ({}, None))
+    answer = {"drift": [{"path": path, "change": "changed"}]}
+    monkeypatch.setattr(api_client.Client, "request", lambda self, *a, **k: answer)
+    assert run(tmp_path, "http://127.0.0.1:9", ["diff", "--from-files", "x=/y"])[:2] == (0, "")
+
+
+@pytest.mark.parametrize("answer", [{}, {"drift": "x"}, None, {"drift": [{"change": "added"}]}])
+def test_diff_without_a_drift_list_is_an_error(tmp_path, monkeypatch, answer):
+    from msm_inventory import client as api_client
+    from msm_inventory.commands import write
+
+    monkeypatch.setattr(write, "_build", lambda ctx, args: ({}, None))
+    monkeypatch.setattr(api_client.Client, "request", lambda self, *a, **k: answer)
+    assert run(tmp_path, "http://127.0.0.1:9", ["diff", "--from-files", "x=/y"])[0] == 1

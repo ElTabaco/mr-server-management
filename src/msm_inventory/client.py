@@ -21,6 +21,12 @@ __all__ = ["TIMEOUT", "ApiError", "Client", "Offline"]
 TIMEOUT = 5.0
 
 
+MAX_RESPONSE = 64 * 1024 * 1024  # B11:c4: an answer is read up to this size, larger -> ApiError
+MAX_ERROR = 64 * 1024
+READ_METHODS = frozenset({"GET", "HEAD"})
+GATEWAY_DOWN = frozenset({502, 503, 504})  # reads only: a write (lock writes included) stays an ApiError
+
+
 class Offline(Exception):  # noqa: N818 - the state, as the plan names it
     """The API cannot be reached (connection refused, DNS, timeout)."""
 
@@ -68,10 +74,14 @@ class Client:
             req.add_header("Content-Type", "application/json")
         try:
             with self._open(req, timeout=self.timeout) as resp:
-                raw = resp.read()
+                raw = resp.read(MAX_RESPONSE + 1)
         except urllib.error.HTTPError as exc:
+            if method in READ_METHODS and exc.code in GATEWAY_DOWN:
+                raise Offline(
+                    f"HTTP {exc.code}"
+                ) from None  # B11:c4: API up, backend down -> reads use the cache
             try:
-                parsed = json.loads(exc.read() or b"null")
+                parsed = json.loads(exc.read(MAX_ERROR) or b"null")
             except ValueError:
                 parsed = None
             raise ApiError(exc.code, _error_text(parsed), parsed) from None
@@ -80,6 +90,8 @@ class Client:
         except (ValueError, http.client.HTTPException) as exc:
             # B11:c1: http.client quotes the whole header (the token) in a ValueError - drop the text
             raise ApiError(0, f"the request could not be sent ({type(exc).__name__})") from None
+        if len(raw) > MAX_RESPONSE:
+            raise ApiError(200, f"the answer is too large (> {MAX_RESPONSE} bytes)")
         try:
             return json.loads(raw) if raw else None
         except ValueError:

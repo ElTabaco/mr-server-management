@@ -202,21 +202,24 @@ BEGIN
         ELSE j END;
 END $$;
 
--- B10-D1: a word that names a journal action, an event kind/action or a source (the closed vocabularies plus
--- every value present in the data) is never a scrub term: a host called like that cannot be force-deleted.
+-- B10-D1 / B12:d2: a word of the CLOSED vocabularies (journal actions, event kinds/actions, sources) is never a
+-- host name or alias: refused at create and rename (409 reserved-name) and, for a name that reached the table
+-- another way (admin, import), at delete. Values present in the data reserve nothing (B12:d2: an rw client
+-- could otherwise make any host undeletable with one event); action and kind are never rewritten anyway.
 CREATE FUNCTION msm_reserved_word(w text) RETURNS boolean
-    LANGUAGE sql STABLE SET search_path = public, pg_temp
+    LANGUAGE sql IMMUTABLE SET search_path = public, pg_temp
     RETURN lower(btrim(w)) = ANY (ARRAY[
                'migration', 'unswitch', 'import-reset', 'rename', 'note', 'llm-history', 'llm-authorization',
                'add', 'remove', 'delete', 'unlock', 'relock', 'import', 'lock-sync', 'local', 'api',
-               'exception-add', 'exception-update', 'exception-remove', 'locked', 'unlocked'])
-        OR EXISTS (SELECT 1 FROM lock_audit a WHERE lower(a.action) = lower(btrim(w)))
-        OR EXISTS (SELECT 1 FROM event e WHERE lower(e.kind) = lower(btrim(w)) OR lower(e.action) = lower(btrim(w)));
+               'exception-add', 'exception-update', 'exception-remove', 'locked', 'unlocked']);
 
 -- B10-D1: the names of host P_HOST_ID, DERIVED here and never taken from the caller - its name and aliases
 -- ('current') and the former names of its own rename events and its own journal rows' host_text ('former')
 -- that no other host holds now. Not name-shaped and all-digit/dot names (IP-like) are left out.
-CREATE FUNCTION msm_host_terms(p_host_id bigint) RETURNS TABLE (term text, kind text)
+-- B12-D1: SINCE = when the term became a name of this host - the first own rename event that gave it (new name
+-- or alias value), else the host's creation; never earlier than the creation. The scrub and the purge touch
+-- only rows written at or after SINCE, so a freshly created host cannot redact older records.
+CREATE FUNCTION msm_host_terms(p_host_id bigint) RETURNS TABLE (term text, kind text, since timestamptz)
     LANGUAGE sql STABLE SET search_path = public, pg_temp
     BEGIN ATOMIC
         WITH cur AS (
@@ -230,14 +233,25 @@ CREATE FUNCTION msm_host_terms(p_host_id bigint) RETURNS TABLE (term text, kind 
                                                THEN e.detail -> 'aliases' END) AS k(key)
                 WHERE e.host_id = p_host_id AND e.kind = 'rename' AND jsonb_typeof(e.detail) = 'object'
             UNION SELECT l.host_text FROM lock_audit l WHERE l.host_id = p_host_id
+        ), terms AS (
+            SELECT c.t, 'current' AS k FROM cur c WHERE btrim(c.t) !~ '^[0-9.]+$'
+            UNION
+            SELECT o.t, 'former' FROM old o
+                WHERE o.t IS NOT NULL AND public.msm_is_name(o.t) AND o.t !~ '^[0-9.]+$'
+                  AND NOT EXISTS (SELECT 1 FROM cur c WHERE lower(c.t) = lower(o.t))
+                  AND NOT EXISTS (SELECT 1 FROM host h WHERE h.id <> p_host_id AND lower(h.name) = lower(o.t))
+                  AND NOT EXISTS (SELECT 1 FROM host_alias a WHERE a.host_id <> p_host_id
+                                                               AND lower(a.alias) = lower(o.t))
         )
-        SELECT c.t, 'current' FROM cur c WHERE btrim(c.t) !~ '^[0-9.]+$'
-        UNION
-        SELECT o.t, 'former' FROM old o
-            WHERE o.t IS NOT NULL AND public.msm_is_name(o.t) AND o.t !~ '^[0-9.]+$'
-              AND NOT EXISTS (SELECT 1 FROM cur c WHERE lower(c.t) = lower(o.t))
-              AND NOT EXISTS (SELECT 1 FROM host h WHERE h.id <> p_host_id AND lower(h.name) = lower(o.t))
-              AND NOT EXISTS (SELECT 1 FROM host_alias a WHERE a.host_id <> p_host_id AND lower(a.alias) = lower(o.t))
+        SELECT x.t, x.k, greatest(h.created_at, coalesce((
+                   SELECT min(e.created_at) FROM event e
+                   WHERE e.host_id = p_host_id AND e.kind = 'rename' AND jsonb_typeof(e.detail) = 'object'
+                     AND (lower(e.detail ->> 'new') = lower(x.t)
+                          OR EXISTS (SELECT 1 FROM jsonb_each_text(
+                                         CASE WHEN jsonb_typeof(e.detail -> 'aliases') = 'object'
+                                              THEN e.detail -> 'aliases' END) AS a(k, v)
+                                     WHERE lower(a.v) = lower(x.t)))), h.created_at))
+        FROM terms x, host h WHERE h.id = p_host_id
         ORDER BY 2, 1;
     END;
 
@@ -261,6 +275,7 @@ CREATE FUNCTION msm_force_delete_host(p_host_id bigint)
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
 DECLARE
     terms text[];
+    sinces timestamptz[];
     seqs bigint[];
     c record;
     r record;
@@ -276,7 +291,8 @@ BEGIN
     IF coalesce((SELECT l.state FROM host_lock l WHERE l.host_id = p_host_id), 'LOCKED') <> 'LOCKED' THEN
         RAISE EXCEPTION 'relock-first' USING ERRCODE = 'object_not_in_prerequisite_state';
     END IF;
-    SELECT coalesce(array_agg(t.term), '{}') INTO terms FROM msm_host_terms(p_host_id) AS t;
+    SELECT coalesce(array_agg(t.term ORDER BY t.term), '{}'), coalesce(array_agg(t.since ORDER BY t.term), '{}')
+        INTO terms, sinces FROM msm_host_terms(p_host_id) AS t;
     IF EXISTS (SELECT 1 FROM unnest(terms) AS u(x) WHERE msm_reserved_word(x)) THEN
         RAISE EXCEPTION 'reserved-name' USING ERRCODE = 'invalid_parameter_value';
     END IF;
@@ -284,7 +300,10 @@ BEGIN
     SELECT coalesce(array_agg(a.seq), '{}') INTO seqs FROM lock_audit a
         WHERE a.host_id = p_host_id
            OR (a.host_id IS NULL AND a.host_text IS NOT NULL AND cardinality(terms) > 0
-               AND EXISTS (SELECT 1 FROM unnest(terms) AS u(x) WHERE a.host_text ~* msm_mention_pattern(x)));
+               AND EXISTS (SELECT 1 FROM unnest(terms, sinces) AS u(x, s)  -- B12:p1 + B12-D1
+                           WHERE a.created_at >= u.s
+                             AND (lower(a.host_text) = lower(u.x)
+                                  OR left(lower(a.host_text), length(u.x) + 1) = lower(u.x) || '.')));
     DELETE FROM host WHERE id = p_host_id;
     RETURN QUERY DELETE FROM lock_audit a WHERE a.seq = ANY (seqs) AND a.host_id IS NULL
         RETURNING 'lock_audit'::text, a.seq::text, '*'::text, 'purged'::text;
@@ -293,20 +312,27 @@ BEGIN
     END IF;
     -- 3. allow-listed free text
     PERFORM set_config('msm.scrub', 'on', true);
+    -- B12-D1: per row only the terms whose SINCE is not after the row's write time; B12:b1: backup_run.file_name
+    -- identifies a file and is never rewritten (a mention there makes the route answer 409).
     FOR c IN SELECT * FROM (VALUES
-                 ('lock_audit', 'seq', 'task', 'text'), ('lock_audit', 'seq', 'authorization_text', 'text'),
-                 ('lock_audit', 'seq', 'previous_task', 'text'), ('lock_audit', 'seq', 'details', 'jsonb'),
-                 ('host_lock', 'host_id', 'unlocked_for', 'text'),
-                 ('host_lock', 'host_id', 'unlocked_by_text', 'text'), ('host_lock', 'host_id', 'extra', 'jsonb'),
-                 ('backup_run', 'id', 'file_name', 'text'), ('backup_run', 'id', 'message', 'text'),
-                 ('event', 'id', 'task', 'text'), ('event', 'id', 'detail', 'jsonb')) AS v(t, ref, col, typ)
+                 ('lock_audit', 'seq', 'task', 'text', 'created_at'),
+                 ('lock_audit', 'seq', 'authorization_text', 'text', 'created_at'),
+                 ('lock_audit', 'seq', 'previous_task', 'text', 'created_at'),
+                 ('lock_audit', 'seq', 'details', 'jsonb', 'created_at'),
+                 ('host_lock', 'host_id', 'unlocked_for', 'text', 'updated_at'),
+                 ('host_lock', 'host_id', 'unlocked_by_text', 'text', 'updated_at'),
+                 ('host_lock', 'host_id', 'extra', 'jsonb', 'updated_at'),
+                 ('backup_run', 'id', 'message', 'text', 'started_at'),
+                 ('event', 'id', 'task', 'text', 'created_at'),
+                 ('event', 'id', 'detail', 'jsonb', 'created_at')) AS v(t, ref, col, typ, wt)
     LOOP
         FOR r IN EXECUTE format(
-            'SELECT %I::text AS ref, %s AS v FROM public.%I WHERE %I IS DISTINCT FROM %s',
-            c.ref, CASE c.typ WHEN 'jsonb' THEN format('msm_scrub_json(%I, $1)::text', c.col)
-                              ELSE format('msm_scrub_text(%I, $1)', c.col) END,
-            c.t, c.col, CASE c.typ WHEN 'jsonb' THEN format('msm_scrub_json(%I, $1)', c.col)
-                                   ELSE format('msm_scrub_text(%I, $1)', c.col) END) USING terms
+            'SELECT x.ref, x.v FROM (SELECT %I::text AS ref, %I AS old, %s AS v FROM public.%I'
+            ' CROSS JOIN LATERAL (SELECT ARRAY(SELECT u.x FROM unnest($1::text[], $2::timestamptz[]) AS u(x, s)'
+            ' WHERE u.s <= %I) AS ts) w) x WHERE x.v IS DISTINCT FROM x.old::text',
+            c.ref, c.col, CASE c.typ WHEN 'jsonb' THEN format('msm_scrub_json(%I, w.ts)::text', c.col)
+                                     ELSE format('msm_scrub_text(%I, w.ts)', c.col) END,
+            c.t, c.wt) USING terms, sinces
         LOOP
             BEGIN
                 EXECUTE format('UPDATE public.%I SET %I = $1::%s WHERE %I::text = $2', c.t, c.col, c.typ, c.ref)

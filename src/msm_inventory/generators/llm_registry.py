@@ -111,7 +111,10 @@ def _records(snapshot: dict) -> list[tuple[str, dict]]:
             yamltags.to_native(record)
         except (llm_record.RecordError, yamltags.TagError, KeyError, TypeError, ValueError) as exc:
             if isinstance(exc, llm_record.RecordError | yamltags.TagError):
-                raise RenderError(f"llm record {name}: {exc}") from None
+                # B11:g4: the error text carries record keys that _check_strings has not seen yet
+                raise RenderError(
+                    f"llm record {name}: invalid record layout ({type(exc).__name__})"
+                ) from None
             raise RenderError(f"llm record {name}: malformed parts") from None
         _check_strings(record, f"llm record {name}")
         try:

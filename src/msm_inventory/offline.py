@@ -23,10 +23,17 @@ def cache_path(state_dir: str) -> str:
 
 
 def save(state_dir: str, snapshot: dict) -> None:
+    """B11:c5: a missing state_dir is created 0700; the cache dir (0700) and the file (0600) are tightened on
+    every save - the cache is the full export, lock journal and authorization texts included."""
     path = cache_path(state_dir)
+    if not os.path.isdir(state_dir):
+        os.makedirs(state_dir, mode=0o700, exist_ok=True)
+        os.chmod(state_dir, 0o700)
     os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    os.chmod(os.path.dirname(path), 0o700)
     text = json.dumps(snapshot, ensure_ascii=False, sort_keys=True)
     atomic.write(path, text, state_dir=state_dir, artifact="cache", backup=False, new_mode=0o600)
+    os.chmod(path, 0o600)
 
 
 def load(state_dir: str | None) -> tuple[dict, str] | None:

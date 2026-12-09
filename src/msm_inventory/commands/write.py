@@ -308,6 +308,17 @@ def cmd_import(ctx, args) -> int:
     return _write(ctx, go)
 
 
+_FREE_KEYS = frozenset({"attributes", "extra", "fields", "detail", "details"})
+
+
+def provenance_path(path: str) -> bool:
+    """B12:w1: True when PATH points into a provenance `sources` map. Bracketed identities ([name], [0]) are
+    removed first, so a name, attribute key or service containing 'sources' is never mistaken for it; a key
+    `sources` inside a free-form map (attributes, extra, ...) is data, not provenance."""
+    segs = re.sub(r"\[[^\]]*\]", "", path).split(".")
+    return any(seg == "sources" and segs[i - 1] not in _FREE_KEYS for i, seg in enumerate(segs) if i > 0)
+
+
 def cmd_diff(ctx, args) -> int:
     def go():
         try:
@@ -315,7 +326,13 @@ def cmd_diff(ctx, args) -> int:
         except builder.BuildError as exc:
             return ctx.fail(f"build: {exc}")
         answer = ctx.client().request("POST", "/import/diff", doc)
-        drift = [d for d in (answer or {}).get("drift") or [] if ".sources" not in d["path"]]
+        drift = answer.get("drift") if isinstance(answer, dict) else None
+        if not isinstance(drift, list) or not all(
+            isinstance(d, dict) and isinstance(d.get("path"), str) and isinstance(d.get("change"), str)
+            for d in drift
+        ):
+            return ctx.fail("diff: the API answer has no drift list")
+        drift = [d for d in drift if not provenance_path(d["path"])]
         for d in drift:
             ctx.print(f"{d['path']} {d['change']}")
         return EXIT_ERROR if drift else EXIT_OK

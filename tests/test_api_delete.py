@@ -385,15 +385,12 @@ def test_the_app_role_cannot_redact_a_current_hosts_unlock_evidence(env, fresh_d
     assert _export(client) == snap
 
 
-@pytest.mark.parametrize(
-    "word", ["unlock", "relock", "migration", "import", "exception-add", "rename", "checkup"]
-)
+@pytest.mark.parametrize("word", ["unlock", "relock", "migration", "import", "exception-add", "rename"])
 def test_force_delete_of_a_host_named_like_a_reserved_word_is_409_and_touches_nothing(env, word):
     client, admin = env
     _unlock(admin, "mr-beta-server", "check disks", 500)
     f.event(admin, None, kind="migration", action="unswitch", detail={"authorization": "re-import all"})
-    f.event(admin, None, kind="checkup", action="done")  # a kind that exists in the data is reserved too
-    _create(client, word)
+    f.host(admin, word)  # only an admin/import path can still hold such a name (B12:d2)
     journal, events, snap = _journal(admin), _events(admin), _export(client)
     r = _delete(client, word, force=True)
     assert r.status_code == 409, r.text
@@ -405,11 +402,11 @@ def test_scrubbing_never_touches_action_kind_or_lets_the_app_delete_migration_ev
     import psycopg
 
     _, admin = env
+    theta = f.host(admin, "theta-box")  # first: only rows written while it exists are scrubbed (B12-D1)
     f.event(admin, None, kind="migration", action="unswitch", detail={"authorization": "drop theta-box"})
     gamma = _hid(admin, "mr-gamma-nas")
     _audit(admin, gamma, "mr-gamma-nas", 510, task="theta-box keeps the old disks")
     f.event(admin, gamma, kind="theta-box.audit", action="moved")  # closed columns: never rewritten
-    theta = f.host(admin, "theta-box")
     with _app(fresh_db) as app:
         app.execute("SELECT * FROM msm_force_delete_host(%s)", (theta,)).fetchall()
         kinds = app.execute("SELECT kind, action, detail FROM event WHERE kind = 'migration'").fetchall()
@@ -509,3 +506,142 @@ def test_force_delete_journals_each_exception_lane_removal(env):
     lines = {j["line"]["action"]: j["line"] for j in r.json()["exception_journal"]}
     assert list(lines["exception-update"]["fields"]) == review["field_order"]
     assert not [t for t in DELTA if t in json.dumps(r.json()["exception_journal"])]
+
+
+# ------------------------------------------------------------------ B12 follow-ups (B12-D1, b1, p1, d2)
+
+
+def test_a_new_host_cannot_redact_an_older_unlock_record_of_a_current_host(env, fresh_db):
+    """B12-D1 / B12:s1r: create a host named like a word of an OLDER record, force delete it -> the record
+    keeps its words (only rows written while the deleted host held that name are scrubbed); the API
+    refuses with 409 because the older mention stays (fail closed, nothing written)."""
+    client, admin = env
+    _unlock(admin, "mr-beta-server", "move zeta-box backups", 540)
+    f.event(admin, None, kind="migration", action="unswitch", detail={"authorization": "zeta-box first"})
+    lock = "SELECT unlocked_for, unlocked_by_text FROM host_lock WHERE host_id = %s"
+    beta = _hid(admin, "mr-beta-server")
+    before = (_journal(admin), _events(admin), admin.execute(lock, (beta,)).fetchone())
+    zeta = f.host(admin, "zeta-box")
+    with _app(fresh_db) as app:
+        app.execute("SELECT * FROM msm_force_delete_host(%s)", (zeta,)).fetchall()
+        task = app.execute("SELECT task FROM lock_audit WHERE natural_key = %s", (f"{540:064x}:1",))
+        assert task.fetchone() == ("move zeta-box backups",)
+        unswitch = app.execute("SELECT detail FROM event WHERE kind = 'migration'").fetchone()
+        assert unswitch == ({"authorization": "zeta-box first"},)
+        assert app.execute(lock, (beta,)).fetchone()[0] == "move zeta-box backups"  # host_lock text too
+        app.rollback()
+    snap = _export(client)
+    r = _delete(client, "zeta-box", force=True)
+    assert r.status_code == 409, r.text
+    assert r.json()["error"] == "unscrubbable-mentions"
+    assert (_journal(admin), _events(admin), admin.execute(lock, (beta,)).fetchone()) == before
+    assert _export(client) == snap
+
+
+def test_a_record_written_while_the_host_existed_is_still_scrubbed(env):
+    client, admin = env
+    _create(client, "zeta-box")
+    _unlock(admin, "mr-beta-server", "move zeta-box backups", 541)
+    r = _delete(client, "zeta-box", force=True)
+    assert r.status_code == 200, r.text
+    task = admin.execute("SELECT task FROM lock_audit WHERE natural_key = %s", (f"{541:064x}:1",)).fetchone()
+    assert task == ("move [former-server] backups",)
+
+
+def test_a_renamed_host_scrubs_its_new_name_only_from_rows_after_the_rename(env, fresh_db):
+    client, admin = env
+    _create(client, "iota-box")
+    _unlock(admin, "mr-beta-server", "lambda-box and iota-box", 542)
+    r = client.post("/v1/hosts/iota-box/rename", json={"new_name": "lambda-box"}, headers=bearer(RW))
+    assert r.status_code == 200, r.text
+    _audit(admin, _hid(admin, "mr-gamma-nas"), "mr-gamma-nas", 543, task="lambda-box is up")
+    with _app(fresh_db) as app:
+        app.execute("SELECT * FROM msm_force_delete_host(%s)", (_hid(admin, "lambda-box"),)).fetchall()
+        tasks = dict(
+            app.execute(
+                "SELECT natural_key, task FROM lock_audit WHERE natural_key = ANY(%s)",
+                ([f"{542:064x}:1", f"{543:064x}:1"],),
+            ).fetchall()
+        )
+        assert tasks[f"{542:064x}:1"] == "lambda-box and [former-server]"  # iota-box held since creation
+        assert tasks[f"{543:064x}:1"] == "[former-server] is up"
+
+
+def test_backup_file_names_are_never_rewritten(env, fresh_db):
+    """B12:b1: backup_run.file_name identifies a file - out of the scrub allow-list."""
+    _, admin = env
+    gz = f.host(admin, "gz")
+    admin.execute(
+        "INSERT INTO backup_run (started_at, file_name, status, message)"
+        " VALUES (now(), 'msm-2026.sql.gz', 'ok', 'gz written')"
+    )
+    with _app(fresh_db) as app:
+        app.execute("SELECT * FROM msm_force_delete_host(%s)", (gz,)).fetchall()
+        row = app.execute("SELECT file_name, message FROM backup_run").fetchone()
+        assert row == ("msm-2026.sql.gz", "[former-server] written")
+
+
+def test_hostless_journal_rows_are_purged_by_name_equality_not_by_label(env, fresh_db):
+    """B12:p1: 'lan' must not purge the pushed row of 'box.lan'; its own FQDN form 'lan.example' goes."""
+    _, admin = env
+    lan = f.host(admin, "lan")
+    for n, text in ((550, "box.lan"), (551, "lan.example"), (552, "lan")):
+        _audit(admin, None, text, n)
+    with _app(fresh_db) as app:
+        app.execute("SELECT * FROM msm_force_delete_host(%s)", (lan,)).fetchall()
+        left = {t for (t,) in app.execute("SELECT host_text FROM lock_audit WHERE seq IS NOT NULL")}
+        assert "box.lan" in left and "lan.example" not in left and "lan" not in left
+
+
+def test_hostless_rows_pushed_before_the_host_existed_are_not_purged(env, fresh_db):
+    _, admin = env
+    _audit(admin, None, "omega-box", 553)  # a pushed line of a host the inventory never knew
+    omega = f.host(admin, "omega-box")
+    with _app(fresh_db) as app:
+        rows = app.execute("SELECT * FROM msm_force_delete_host(%s)", (omega,)).fetchall()
+        assert not [r for r in rows if r[3] == "purged"]
+        assert (
+            app.execute(
+                "SELECT count(*) FROM lock_audit WHERE natural_key = %s", (f"{553:064x}:1",)
+            ).fetchone()[0]
+            == 1
+        )
+
+
+@pytest.mark.parametrize("word", ["unlock", "api", "import", "exception-add", "local", "migration"])
+def test_a_reserved_word_is_refused_as_name_or_alias_at_create(env, word):
+    """B12:d2: same 409 reserved-name as delete, nothing written."""
+    client, admin = env
+    snap = _export(client)
+    for body in (
+        {"name": word, "group": "lab"},
+        {"name": "eta-box", "aliases": [word.lower()], "group": "lab"},
+    ):
+        r = client.post("/v1/hosts", json=body, headers=bearer(RW))
+        assert r.status_code == 409, r.text
+        assert r.json()["error"] == "reserved-name"
+    assert _export(client) == snap
+
+
+def test_a_reserved_word_is_refused_as_new_name_or_alias_at_rename(env):
+    client, _ = env
+    snap = _export(client)
+    for body in (
+        {"new_name": "relock"},
+        {"new_name": "mr-delta-server", "aliases": {"mr-delta": "note"}},
+    ):
+        r = client.post("/v1/hosts/mr-delta-server/rename", json=body, headers=bearer(RW))
+        assert r.status_code == 409, r.text
+        assert r.json()["error"] == "reserved-name"
+    assert _export(client) == snap
+
+
+def test_data_values_do_not_reserve_a_word(env):
+    """B12:d2: only the fixed vocabularies are reserved; an event kind or journal action present in the
+    data no longer is (any rw client could otherwise make any host undeletable)."""
+    _, admin = env
+    f.event(admin, None, kind="eta-box", action="checkup")
+    reserved = "SELECT msm_reserved_word(%s)"
+    assert admin.execute(reserved, ("eta-box",)).fetchone()[0] is False
+    assert admin.execute(reserved, ("checkup",)).fetchone()[0] is False
+    assert admin.execute(reserved, ("Unlock ",)).fetchone()[0] is True
