@@ -52,7 +52,8 @@ postgres:
   database: msm
   adminUser: msm_admin
   port: 5432
-  # -- The image's postgres user owns PGDATA on the NFS share (G05 checks 999:999 0700).
+  # -- The image's postgres user owns PGDATA on the NFS share: <nfs.basePath>/pgdata is prepared on the NFS
+  #    server as runAsUser:runAsGroup 0700 (runbook G05) and the initContainer pgdata-check refuses anything else.
   securityContext:
     runAsUser: 999
     runAsGroup: 999
