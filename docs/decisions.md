@@ -118,3 +118,17 @@ paths of the owner's NAS exports and secret names are deliberately not recorded 
   unlock time that is no UTC second gives the route's now instead of 422 (a malformed ts is still 422).
 - **Survey / ingest (B18:s1).** VPN / overlay interfaces (tun, tap, wg, tailscale, zt, cilium, nodelocaldns) are
   counted in `other`; `attributes.<key>` proposals need a `[a-z0-9_]{1,64}` key.
+
+## Where the decisions are documented (T52)
+
+| Decision / note | Document |
+|---|---|
+| D3 / c2-p1 no break-glass, relock offline; B14-D2 relock resolution; B9-D1 exception authorization; c4-a1 D4 exception after unswitch | [lock model](lock-model.md) |
+| A1 single master, field ownership (s5), provenance (c2-e5, B7-N4), T23-FFIX-1/2 import rules, T24B-FFIX-1/3 entity types and LLM endpoint services, extensibility recipe | [data model](data-model.md) |
+| B7-N1 unswitch route, B7-N2 aliases rename-only, B7-N3 export per request, B7-N5 `--replace` semantics, B8-D1 / B10-D1 / B12-D1 / B12-F5 force-delete scrub, B12-F3 OpenAPI without securitySchemes, `/metrics` exposure | [API](api.md) |
+| c3-e1 never-export rule, B12-F1 read-modify-write `set`, B12-F4 Server-Groups block repair, B17-n1 cron name `msm-lock-sync` | [CLI](cli.md) |
+| D1 dump + monthly tar, restore drill | [backup and restore](backup-restore.md) |
+| D11 delete flow, dumps/tars purge, `install.py --drop-pre-switch` (c3-a1) | [decommission](decommission.md) |
+| G01-G20, G14 order (c2-e4), Unswitch + retry (c3-a1, c4-e1, c4-e2, c4-e3, c4-e5, c4-e6), B17:j1/n2 | [deploy runbook](deploy-runbook.md) |
+| B18-D1 deploy-time values file outside the repository, every value | [README](../README.md#where-real-values-live) |
+
