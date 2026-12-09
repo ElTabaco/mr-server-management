@@ -263,6 +263,58 @@
         }
       }
     },
+    "/v1/hosts/{name}/facts": {
+      "put": {
+        "tags": [
+          "hosts"
+        ],
+        "summary": "Merge hardware / os facts and replace storage volumes of a host",
+        "operationId": "put_facts_v1_hosts__name__facts_put",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/hosts/{name}/rename": {
       "post": {
         "tags": [

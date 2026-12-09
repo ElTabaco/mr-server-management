@@ -47,8 +47,8 @@ from msm_inventory.parsers.lock_audit import canonical
 
 router = APIRouter(tags=["hosts"])
 
-HOST_FACTS = ("device_hostname", "role", "purpose_restriction", "status", "is_container_host", "notes_link")
-NIC_FACTS = ("ifname", "ip", "mac", "kind", "dhcp", "reservation")
+from msm_inventory.sources import HOST_FACTS, NIC_FACTS  # noqa: E402 - one fact list (B12-F2 (4))
+
 PER_GROUP = ("ssh_config", "server_groups")
 NAME_CONSTRAINTS = ("host_name_key", "host_alias_alias_key")
 NAME_MESSAGES = ("alias equals an existing host name", "host name equals an existing alias")

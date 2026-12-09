@@ -60,7 +60,8 @@ from msm_inventory import validate as v
 router = APIRouter(tags=["resources"])
 log = logging.getLogger("msm.resources")
 
-SERVICE_FACTS = ("namespace", "argo_app", "endpoint_url", "lb_ip", "port", "protocol", "repo_url", "status")
+from msm_inventory.sources import SERVICE_FACTS  # noqa: E402 - one fact list (B12-F2 (4))
+
 RESERVED_EVENT_KINDS = ("migration", "llm-history", "llm-authorization", "rename")  # B8: written by endpoints
 SETTING_KEY_RE = re.compile(r"[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+")
 READERS = {

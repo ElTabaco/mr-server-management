@@ -187,7 +187,9 @@ def cmd_set(ctx, args) -> int:
         path = f"/hosts/{urllib.parse.quote(args.host, safe='')}"
         if "attributes" in fields:  # PATCH replaces a top-level field: merge the attribute keys
             current = ctx.client().get(path)
-            fields["attributes"] = {**(current.get("attributes") or {}), **fields["attributes"]}
+            merged = {**(current.get("attributes") or {}), **fields["attributes"]}
+            fields["attributes"] = {k: v for k, v in merged.items() if v is not None}  # B12-F1: null removes
+            keys = [k for k in keys if not k.startswith("attributes.") or k[11:] in fields["attributes"]]
         fields["sources"] = {k: src for k in keys}
         ctx.client().request("PATCH", path, fields)
         return _written(ctx, f"updated {args.host}: {', '.join(k for k in fields if k != 'sources')}")
@@ -213,9 +215,16 @@ def cmd_service(ctx, args) -> int:
         current = ctx.client().get(path)
         body = {k: v for k, v in current.items() if k not in ("name", "sources")}
         if "attributes" in fields:
-            fields["attributes"] = {**(body.get("attributes") or {}), **fields["attributes"]}
+            merged = {**(body.get("attributes") or {}), **fields["attributes"]}
+            fields["attributes"] = {k: v for k, v in merged.items() if v is not None}  # B12-F1: null removes
         body.update(fields)
-        body["sources"] = {**(current.get("sources") or {}), **{k: src for k in keys}}
+        merged_src = {**(current.get("sources") or {}), **{k: src for k in keys}}
+        attrs = body.get("attributes") or {}
+        body["sources"] = {  # B12-F1: never a source for a cleared value (the API refuses it)
+            k: s
+            for k, s in merged_src.items()
+            if (k[11:] in attrs if k.startswith("attributes.") else body.get(k) is not None)
+        }
         ctx.client().request("PUT", path, body)
         return _written(ctx, f"updated service {args.name}: {', '.join(fields)}")
 
