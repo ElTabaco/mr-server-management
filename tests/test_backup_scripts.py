@@ -298,6 +298,8 @@ def test_restore_usage_exit_2(tools, fresh_db, args):
 def test_shellcheck_clean(tmp_path, script):
     found = os.environ.get("SHELLCHECK") or shutil.which("shellcheck")
     if not found or not os.path.isfile(found):
+        if os.environ.get("CI"):  # B18-n2: CI installs shellcheck - a missing one must fail, never skip
+            pytest.fail("shellcheck is required in CI (set SHELLCHECK=PATH)")
         pytest.skip("shellcheck not installed (set SHELLCHECK=PATH)")
     local = tmp_path / "shellcheck"
     shutil.copy(found, local)

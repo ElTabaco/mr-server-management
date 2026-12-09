@@ -116,6 +116,8 @@ def _shellcheck() -> str | None:
 def test_shellcheck_clean(tmp_path, script):
     tool = _shellcheck()
     if tool is None:
+        if os.environ.get("CI"):  # B18-n2: CI installs shellcheck - a missing one must fail, never skip
+            pytest.fail("shellcheck is required in CI (set SHELLCHECK=PATH)")
         pytest.skip("shellcheck not installed (set SHELLCHECK=PATH)")
     local = tmp_path / "shellcheck"
     shutil.copy(tool, local)

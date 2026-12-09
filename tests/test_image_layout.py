@@ -236,7 +236,9 @@ def _hadolint() -> str | None:
 def test_hadolint_is_clean(tmp_path):
     binary = _hadolint()
     if binary is None:
-        pytest.skip("hadolint not installed here (CI runs it in scripts/validate.sh)")
+        if os.environ.get("CI"):  # B18-n2: CI installs hadolint - a missing one must fail, never skip
+            pytest.fail("hadolint is required in CI (set HADOLINT=PATH)")
+        pytest.skip("hadolint not installed here (set HADOLINT=PATH)")
     local = tmp_path / "hadolint"
     shutil.copy(binary, local)
     local.chmod(0o700)
