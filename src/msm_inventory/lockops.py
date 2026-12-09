@@ -44,7 +44,7 @@ import os
 import time
 import urllib.parse
 
-from msm_inventory import atomic, regen, safety
+from msm_inventory import atomic, regen, safety, secret_guard, validate
 from msm_inventory import client as api_client
 from msm_inventory.parsers import ParseError
 from msm_inventory.parsers import lock_registry as reg_parser
@@ -65,6 +65,10 @@ LOCK_TIMEOUT = 30.0
 EXIT_OK, EXIT_ERROR, EXIT_USAGE, EXIT_REFUSED, EXIT_OFFLINE = 0, 1, 2, 3, 4
 BY = "hermes"
 LOCKED = {"state": "LOCKED", "unlocked_for": None, "unlocked_by_text": None, "unlocked_at": None}
+QUARANTINE_STATUS = frozenset(
+    {400, 413, 422}
+)  # B13:l3: the API refuses the entry itself, a retry never helps
+REFUSED = "refused.jsonl"
 
 
 class LockError(Exception):
@@ -206,6 +210,19 @@ def _relocked_since(paths: Paths, offset: int, entry: dict | None, host: str) ->
     return False
 
 
+def _text_problem(value: object, registry_value: bool = False) -> str | None:
+    """None when VALUE passes the API's text rules (check_text, no secret shape, B13:l3) - and, for the texts
+    that are written into the registry, check_registry_value (no ' #', B13:l4). Never echoes the value."""
+    try:
+        (validate.check_registry_value if registry_value else validate.check_text)(value)
+        validate.check_text(value)
+    except validate.ValidationError as exc:
+        return exc.reason
+    if secret_guard.is_secret_value(value):
+        return "looks like a secret"
+    return None
+
+
 # ------------------------------------------------------------------------------------------------ queue
 
 
@@ -243,16 +260,22 @@ def _save_queue(paths: Paths, entries: list[dict]) -> None:
     atomic.write(paths.queue, text, state_dir=paths.state_dir, artifact="queue", backup=False, new_mode=0o600)
 
 
+def _read_qseq(paths: Paths) -> int:
+    """The local monotonic relock counter (0 when absent). Every relock advances it (B13:l2)."""
+    if not paths.queue:
+        return 0
+    try:
+        with open(os.path.join(os.path.dirname(paths.queue), "qseq"), encoding="utf-8") as fh:
+            return int(fh.read().strip() or 0)
+    except FileNotFoundError:
+        return 0
+    except (OSError, ValueError):
+        raise LockError("state_dir/queue/qseq is not a number") from None
+
+
 def _next_qseq(paths: Paths) -> int:
     counter = os.path.join(_queue_dir(paths), "qseq")
-    try:
-        with open(counter, encoding="utf-8") as fh:
-            last = int(fh.read().strip() or 0)
-    except FileNotFoundError:
-        last = 0
-    except ValueError:
-        raise LockError("state_dir/queue/qseq is not a number") from None
-    last = max([last, *(e["qseq"] for e in load_queue(paths))])
+    last = max([_read_qseq(paths), *(e["qseq"] for e in load_queue(paths))])
     atomic.write(counter, f"{last + 1}\n", state_dir=paths.state_dir, artifact="queue", backup=False)
     return last + 1
 
@@ -260,6 +283,23 @@ def _next_qseq(paths: Paths) -> int:
 def _drop(paths: Paths, qseq: int) -> None:
     with flock(paths):
         _save_queue(paths, [e for e in load_queue(paths) if e["qseq"] != qseq])
+
+
+def _quarantine(paths: Paths, entry: dict) -> None:
+    """B13:l3: move an entry the API refuses (400/413/422) to state_dir/queue/refused.jsonl (0600), so it
+    never blocks the later entries, unlock or sync. The database side is covered by sync step (d)."""
+    with flock(paths):
+        path = os.path.join(_queue_dir(paths), REFUSED)
+        try:
+            with open(path, encoding="utf-8") as fh:
+                old = fh.read()
+        except FileNotFoundError:
+            old = ""
+        if old and not old.endswith("\n"):
+            old += "\n"
+        text = old + json.dumps(entry, ensure_ascii=False, sort_keys=True) + "\n"
+        atomic.write(path, text, state_dir=paths.state_dir, artifact="queue", backup=False, new_mode=0o600)
+        _save_queue(paths, [e for e in load_queue(paths) if e["qseq"] != entry["qseq"]])
 
 
 def _send(client: api_client.Client, entry: dict) -> list[dict]:
@@ -285,6 +325,13 @@ def replay_queue(ctx, paths: Paths | None = None) -> list[str]:
                 _drop(paths, entry["qseq"])
                 notices.append(f"dropped queued relock qseq={entry['qseq']} (host deleted)")
                 continue
+            if exc.status in QUARANTINE_STATUS:
+                _quarantine(paths, entry)
+                notices.append(
+                    f"quarantined queued relock qseq={entry['qseq']} (API {exc.status}): moved to "
+                    f"state_dir/queue/{REFUSED}; the next sync relocks the database"
+                )
+                continue
             raise
         if errors:
             raise api_client.ApiError(500, "relock-all left hosts unlocked")
@@ -295,9 +342,57 @@ def replay_queue(ctx, paths: Paths | None = None) -> list[str]:
 # ------------------------------------------------------------------------------------------------ commands
 
 
+def _proven(answer: object, entry: dict, task: str, authorization: str) -> dict | None:
+    """B13:l1: the registry values of an API answer that PROVES the unlock asked for, else None."""
+    if not isinstance(answer, dict) or answer.get("state") != "UNLOCKED":
+        return None
+    name, line = answer.get("host"), answer.get("line")
+    if not isinstance(name, str) or name != entry["name"] or not isinstance(line, dict):
+        return None
+    ts = line.get("ts")
+    if (
+        line.get("action") != "unlock"
+        or line.get("host") != name
+        or line.get("task") != task
+        or not any(ch.isalnum() for ch in task)
+        or line.get("authorization") != authorization
+        or not isinstance(ts, str)
+        or not ts.strip()
+        or _text_problem(ts, registry_value=True)
+    ):
+        return None
+    return {"state": "UNLOCKED", "unlocked_for": task, "unlocked_by_text": authorization, "unlocked_at": ts}
+
+
+def _relock_db(ctx, host: str, by: str = BY, reason: str | None = None) -> bool:
+    """Best effort: relock HOST in the database at once (True = the API answered)."""
+    body = {"by": by, **({"reason": reason} if reason else {})}
+    try:
+        ctx.client().request("POST", f"/hosts/{urllib.parse.quote(host, safe='')}/lock/relock", body)
+    except (api_client.Offline, api_client.ApiError):
+        return False
+    return True
+
+
+def _relock_db_all(ctx, by: str = BY, reason: str | None = None) -> bool:
+    body = {"by": by, **({"reason": reason} if reason else {})}
+    try:
+        answer = ctx.client().request("POST", "/lock/relock-all", body) or {}
+    except (api_client.Offline, api_client.ApiError):
+        return False
+    return not [r for r in answer.get("relocked") or [] if isinstance(r, dict) and r.get("error")]
+
+
 def unlock(ctx, host: str, task: str, authorization: str, by: str = BY) -> int:
+    for label, value in (("task", task), ("authorization", authorization)):  # B13:l4: before any API call
+        problem = _text_problem(value, registry_value=True)
+        if problem is None and not any(ch.isalnum() for ch in value):
+            problem = "is blank"
+        if problem:
+            return ctx.fail(f"--{label} {problem}; nothing sent", EXIT_USAGE)
     paths = Paths(ctx)
     started = _audit_size(paths)
+    counter = _read_qseq(paths)  # B13:l2: any relock from now on advances it
     try:
         for notice in replay_queue(ctx, paths):
             print(f"inventory: {notice}", file=ctx.err)
@@ -306,8 +401,12 @@ def unlock(ctx, host: str, task: str, authorization: str, by: str = BY) -> int:
     with flock(paths):
         text, registry = _read_registry(paths)
         entry = _entry(registry, host)
-        if _relocked_since(paths, started, entry, host):
-            return ctx.fail("a relock of this host ran while unlock waited; not unlocked", EXIT_REFUSED)
+        if entry is None:  # B13:l4: the local write would be impossible - nothing is sent
+            return ctx.fail(
+                "the host is not in the local registry; nothing sent (run `inventory lock sync` first)"
+            )
+        if _relocked_since(paths, started, entry, host) or _read_qseq(paths) != counter or load_queue(paths):
+            return ctx.fail("a relock ran while unlock waited; not unlocked", EXIT_REFUSED)
         body = {"task": task, "authorization": authorization, "by": by}
         try:
             answer = ctx.client().request(
@@ -318,31 +417,52 @@ def unlock(ctx, host: str, task: str, authorization: str, by: str = BY) -> int:
         except api_client.ApiError as exc:
             code = EXIT_REFUSED if exc.status in (403, 409) else EXIT_ERROR
             return ctx.fail(f"API {exc.status} {exc.error}".strip(), code)
-        line = (answer or {}).get("line") or {}
-        name = (answer or {}).get("host") or host
-        values = {
-            "state": "UNLOCKED",
-            "unlocked_for": line.get("task"),
-            "unlocked_by_text": line.get("authorization"),
-            "unlocked_at": line.get("ts"),
-        }
+        values = _proven(answer, entry, task, authorization)
+        if values is None:
+            relocked = _relock_db(ctx, entry["name"])
+            return ctx.fail(
+                "unlocked in the database?, the answer was not understood: the host stays LOCKED locally; "
+                + ("the database was relocked" if relocked else "the next sync relocks the database"),
+                EXIT_REFUSED,
+            )
+        name, line = entry["name"], answer["line"]
         try:
             _write_registry(paths, _set_lock_lines(text, registry, name, values))
         except (LockError, OSError, atomic.AtomicWriteError) as exc:
             if isinstance(exc, safety.LiveWriteBlocked):
                 raise
             reason = exc if isinstance(exc, LockError) else type(exc).__name__
+            relocked = _relock_db(ctx, name)
             return ctx.fail(
                 f"unlocked in the database, but the local write failed ({reason}): the host stays LOCKED "
-                "locally and the next sync relocks the database"
+                "locally; "
+                + ("the database was relocked" if relocked else "the next sync relocks the database")
             )
         _append_audit(paths, line)
     ctx.print(f"unlocked {name} for {values['unlocked_for']}")
     return regen.after_write(ctx) or EXIT_OK
 
 
-def relock(ctx, host: str | None, by: str = BY, reason: str | None = None) -> int:
-    paths = Paths(ctx)
+def _write_registry_relock(ctx, paths: Paths, text: str) -> None:
+    """B13:r2: relock always works locally - the LOCKED write goes on when its backup fails."""
+    try:
+        _write_registry(paths, text)
+    except (OSError, atomic.AtomicWriteError) as exc:
+        if isinstance(exc, safety.LiveWriteBlocked):
+            raise
+        atomic.write(
+            paths.registry,
+            text,
+            state_dir=paths.state_dir,
+            artifact="lock_registry",
+            backup=False,
+            live=paths.live,
+        )
+        print(f"inventory: registry written without a backup ({type(exc).__name__})", file=ctx.err)
+
+
+def _relock_local(ctx, paths: Paths, host: str | None, by: str, reason: str | None) -> tuple[dict, bool]:
+    """Under the flock: LOCKED write, audit line, queue entry. Returns (queue entry, host known locally)."""
     known_locally = True
     with flock(paths):
         text, registry = _read_registry(paths)
@@ -356,7 +476,7 @@ def relock(ctx, host: str | None, by: str = BY, reason: str | None = None) -> in
             text = _set_lock_lines(text, registry, t["name"], LOCKED)
             registry = reg_parser.parse(text)
         if targets:
-            _write_registry(paths, text)
+            _write_registry_relock(ctx, paths, text)
             if host is None:
                 line = {"ts": _now(), "action": "relock", "all": True, "by": by}
             else:
@@ -375,6 +495,29 @@ def relock(ctx, host: str | None, by: str = BY, reason: str | None = None) -> in
         if reason:
             entry["reason"] = reason
         _save_queue(paths, [*load_queue(paths), entry])
+    return entry, known_locally
+
+
+def relock(ctx, host: str | None, by: str = BY, reason: str | None = None) -> int:
+    if _text_problem(by) or not any(ch.isalnum() for ch in by):
+        print(f"inventory: relock author not accepted by the API; `{BY}` is used", file=ctx.err)
+        by = BY
+    if reason is not None and _text_problem(reason):  # B13:l3: never queue a text the API refuses
+        print("inventory: --reason dropped (not a single-line text the API accepts); relocking", file=ctx.err)
+        reason = None
+    paths = Paths(ctx)
+    try:
+        entry, known_locally = _relock_local(ctx, paths, host, by, reason)
+    except (LockError, OSError, atomic.AtomicWriteError) as exc:
+        if isinstance(exc, safety.LiveWriteBlocked):
+            raise
+        # B13:r2: the local relock failed - still relock the database, and say so (exit 1)
+        done = _relock_db_all(ctx, by, reason) if host is None else _relock_db(ctx, host, by, reason)
+        why = exc if isinstance(exc, LockError) else type(exc).__name__
+        return ctx.fail(
+            f"the local relock failed ({why}); "
+            + ("the database was relocked" if done else "the database could not be relocked either")
+        )
     what = "every host" if host is None else entry["host"]
     try:
         errors = _send(ctx.client(), entry)
@@ -390,6 +533,12 @@ def relock(ctx, host: str | None, by: str = BY, reason: str | None = None) -> in
                 return ctx.fail("host not found (locally nor in the database)")
             print("inventory: the database does not know this host; relocked locally", file=ctx.err)
             return EXIT_OK
+        if exc.status in QUARANTINE_STATUS:
+            _quarantine(paths, entry)
+            return ctx.fail(
+                f"relocked {what} locally; the database refused the relock (API {exc.status}), the entry is "
+                f"quarantined in state_dir/queue/{REFUSED}; the next sync relocks the database"
+            )
         print(
             f"inventory: QUEUED: relocked {what} locally; API {exc.status} - retried at the next sync",
             file=ctx.err,

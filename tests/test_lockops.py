@@ -136,7 +136,7 @@ def test_api_ok_but_local_write_failure_keeps_the_host_locked(api, tmp_path, mon
     code, _out, err = run(tmp_path, url, UNLOCK)
     assert code == 1 and "stays LOCKED" in err
     assert _local(tmp_path, GAMMA)["state"] == "LOCKED"
-    assert _db(admin, GAMMA)[0] == "UNLOCKED"  # the next sync relocks the DB (T33B)
+    assert _db(admin, GAMMA)[0] == "LOCKED"  # B13:l4: relocked in the database at once (best effort)
 
 
 def test_unlock_of_a_host_missing_locally_keeps_it_locked(api, tmp_path):
@@ -147,8 +147,9 @@ def test_unlock_of_a_host_missing_locally_keeps_it_locked(api, tmp_path):
     end = text.index("  - name:", start + 1)
     (d / "registry.yaml").write_text(text[:start] + text[end:], encoding="utf-8")
     code, _out, err = run(tmp_path, url, UNLOCK)
-    assert code == 1 and "stays LOCKED" in err
+    assert code == 1 and "not in the local registry" in err
     assert GAMMA not in (d / "registry.yaml").read_text(encoding="utf-8")
+    assert _db(admin, GAMMA)[0] == "LOCKED"  # B13:l4: nothing was sent
 
 
 def test_a_relock_while_unlock_waits_for_the_flock_wins(api, tmp_path):
@@ -289,3 +290,181 @@ def test_lock_commands_need_a_lock_dir(tmp_path):
     env = {"MSM_CONFIG": str(cfg), "SERVER_MANAGEMENT_API_URL": dead_url(), "SERVER_MANAGEMENT_API_TOKEN": RW}
     code = cli.main(["lock", "relock", ALPHA], environ=env, out=io.StringIO(), err=io.StringIO())
     assert code == 2
+
+
+# ---------------------------------------------------------------- B13 rework
+
+
+def _stub_client(monkeypatch, answers: dict):
+    """Client.request replaced: path suffix -> answer (callable or value); every call is recorded."""
+    calls = []
+
+    def request(self, method, path, body=None, query=None, headers=None):
+        calls.append((method, path, body))
+        for suffix, answer in answers.items():
+            if path.endswith(suffix):
+                return answer(body) if callable(answer) else answer
+        return {}
+
+    monkeypatch.setattr(lockops.api_client.Client, "request", request)
+    return calls
+
+
+def _good_answer(body, **over):
+    line = {
+        "ts": "2026-12-09T00:00:00Z",
+        "action": "unlock",
+        "host": GAMMA,
+        "by": "hermes",
+        "task": body["task"],
+        "authorization": body["authorization"],
+        "previous_state": "LOCKED",
+    }
+    line.update(over.pop("line", {}))
+    return {"host": GAMMA, "state": "UNLOCKED", "changed": True, "line": line, **over}
+
+
+BAD_ANSWERS = {
+    "empty-body": None,
+    "null-object": {},
+    "changed-false": {"changed": False},
+    "state-locked": lambda b: _good_answer(b, state="LOCKED"),
+    "no-line": lambda b: {**_good_answer(b), "line": None},
+    "other-host": lambda b: _good_answer(b, line={"host": "mr-omega-box"}),
+    "answer-host-other": lambda b: _good_answer(b, host="mr-omega-box"),
+    "wrong-action": lambda b: _good_answer(b, line={"action": "relock"}),
+    "wrong-task": lambda b: _good_answer(b, line={"task": "another task"}),
+    "blank-task": lambda b: _good_answer(b, line={"task": " "}),
+    "wrong-authorization": lambda b: _good_answer(b, line={"authorization": "someone else"}),
+    "no-ts": lambda b: _good_answer(b, line={"ts": ""}),
+    "list": [],
+}
+
+
+@pytest.mark.parametrize("kind", sorted(BAD_ANSWERS))
+def test_b13_l1_unlock_writes_nothing_unless_the_answer_proves_the_unlock(tmp_path, monkeypatch, kind):
+    _lock_dir(tmp_path)
+    before = _bytes(tmp_path)
+    calls = _stub_client(monkeypatch, {"/lock/unlock": BAD_ANSWERS[kind]})
+    code, out, err = run(tmp_path, "http://127.0.0.1:9", UNLOCK)
+    assert code == 3, (kind, err)
+    assert "answer was not understood" in err and "stays LOCKED" in err
+    assert _bytes(tmp_path) == before  # registry, audit.log and queue byte-unchanged (no audit line)
+    assert _local(tmp_path, GAMMA)["state"] == "LOCKED"
+    assert any(p.endswith("/lock/relock") for _m, p, _b in calls)  # best effort: relock the DB at once
+
+
+def test_b13_l1_a_proving_answer_unlocks(tmp_path, monkeypatch):
+    _lock_dir(tmp_path)
+    _stub_client(monkeypatch, {"/lock/unlock": _good_answer, "/llm-registry": {}})
+    monkeypatch.setattr(lockops.regen, "after_write", lambda ctx: 0)
+    code, _out, err = run(tmp_path, "http://127.0.0.1:9", UNLOCK)
+    assert code == 0, err
+    assert _local(tmp_path, GAMMA)["unlocked_for"] == "omega-task"
+
+
+def _relock_during_replay(monkeypatch, tmp_path, url, args):
+    """A relock (a second terminal) runs after unlock started and before it takes the flock."""
+    real, done = lockops.replay_queue, []
+
+    def replay(ctx, paths=None):
+        notices = real(ctx, paths)
+        if not done:
+            done.append(None)
+            done[0] = run(tmp_path, url, ["lock", "relock", *args])
+        return notices
+
+    monkeypatch.setattr(lockops, "replay_queue", replay)
+    return done
+
+
+@pytest.mark.parametrize("args", [[GAMMA], ["--all"]], ids=["host", "all"])
+def test_b13_l2_a_relock_of_a_still_locked_host_during_a_pending_unlock_wins(
+    api, tmp_path, monkeypatch, args
+):
+    url, admin = api
+    _lock_dir(tmp_path)
+    assert _local(tmp_path, GAMMA)["state"] == "LOCKED"
+    done = _relock_during_replay(monkeypatch, tmp_path, url, args)
+    code, _out, err = run(tmp_path, url, UNLOCK)
+    assert done and done[0][0] == 0, done
+    assert code == 3 and "relock" in err
+    assert _local(tmp_path, GAMMA)["state"] == "LOCKED"
+    assert _db(admin, GAMMA)[0] == "LOCKED"  # the API unlock never ran
+
+
+def test_b13_l2_an_offline_relock_during_a_pending_unlock_wins(api, tmp_path, monkeypatch):
+    url, admin = api
+    _lock_dir(tmp_path)
+    _relock_during_replay(monkeypatch, tmp_path, dead_url(), [GAMMA])
+    code, _out, err = run(tmp_path, url, UNLOCK)
+    assert code == 3 and "relock" in err
+    assert _db(admin, GAMMA)[0] == "LOCKED"
+
+
+def test_b13_l3_an_invalid_reason_is_dropped_and_the_relock_still_runs(api, tmp_path):
+    url, admin = api
+    _lock_dir(tmp_path)
+    code, _out, err = run(tmp_path, dead_url(), ["lock", "relock", ALPHA, "--reason", "line one\nline two"])
+    assert code == 0 and "reason dropped" in err and "line one" not in err
+    assert _local(tmp_path, ALPHA)["state"] == "LOCKED"
+    assert "reason" not in _audit(tmp_path)[-1] and "reason" not in _queue(tmp_path)[0]
+    code, _out, err = run(tmp_path, url, UNLOCK)  # the next unlock is not wedged
+    assert code == 0, err
+    assert _db(admin, ALPHA)[0] == "LOCKED" and _queue(tmp_path) == []
+
+
+def test_b13_l3_a_poisoned_queue_entry_is_quarantined_and_never_blocks_unlock(api, tmp_path):
+    url, admin = api
+    _lock_dir(tmp_path)
+    qdir = tmp_path / "state" / "queue"
+    qdir.mkdir(parents=True)
+    bad = {"qseq": 1, "host": ALPHA, "by": "hermes", "reason": "tab\there", "ts": "2026-12-09T00:00:00Z"}
+    (qdir / "relock.jsonl").write_text(json.dumps(bad) + "\n", encoding="utf-8")
+    code, out, err = run(tmp_path, url, UNLOCK)
+    assert code == 0, err
+    assert "quarantined queued relock qseq=1 (API 422)" in err and ALPHA not in err
+    assert _queue(tmp_path) == []
+    refused = [json.loads(x) for x in (qdir / "refused.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert [r["qseq"] for r in refused] == [1]
+    assert _db(admin, GAMMA)[0] == "UNLOCKED"
+
+
+@pytest.mark.parametrize(
+    ("flag", "value"),
+    [("--task", "merge PR #12"), ("--authorization", "ok see #3 and #4"), ("--task", "a\tb")],
+)
+def test_b13_l4_texts_are_checked_before_the_api_call(api, tmp_path, flag, value):
+    url, admin = api
+    _lock_dir(tmp_path)
+    before = _bytes(tmp_path)
+    args = list(UNLOCK)
+    args[args.index(flag) + 1] = value
+    code, _out, err = run(tmp_path, url, args)
+    assert code == 2, err
+    assert value not in err
+    assert _db(admin, GAMMA)[0] == "LOCKED" and _bytes(tmp_path) == before
+
+
+def test_b13_r2_relock_writes_without_a_backup_when_the_backup_fails(tmp_path, monkeypatch):
+    _lock_dir(tmp_path)
+    real = lockops.atomic.write
+
+    def no_backup(path, text, **kw):
+        if kw.get("artifact") == "lock_registry" and kw.get("backup", True):
+            raise lockops.atomic.AtomicWriteError("backup impossible")
+        return real(path, text, **kw)
+
+    monkeypatch.setattr(lockops.atomic, "write", no_backup)
+    code, _out, err = run(tmp_path, dead_url(), ["lock", "relock", ALPHA])
+    assert code == 0 and "without a backup" in err
+    assert _local(tmp_path, ALPHA)["state"] == "LOCKED"
+
+
+def test_b13_r2_a_failed_local_relock_still_relocks_the_database(api, tmp_path):
+    url, admin = api
+    d = _lock_dir(tmp_path)
+    (d / "registry.yaml").write_text("not: [a registry\n", encoding="utf-8")
+    code, _out, err = run(tmp_path, url, ["lock", "relock", ALPHA])
+    assert code == 1 and "database" in err
+    assert _db(admin, ALPHA)[0] == "LOCKED"

@@ -271,3 +271,14 @@ def test_the_fixture_carries_a_folded_hash_line_and_a_long_note():
                 yield from strings(item)
 
     assert max(len(s) for r in reg.records for s in strings(r.record)) > 2000
+
+
+@pytest.mark.parametrize("style", ["|", ">"])
+def test_b13_g1_a_comment_line_right_after_a_block_scalar_is_refused(style):
+    text = (
+        f"servers:\n  omega-box:\n    note: {style}\n      line one\n"
+        "    # a comment a regeneration would drop\n    state: idle\n"
+    )
+    with pytest.raises(ParseError) as info:
+        llm_registry.parse(text)
+    assert info.value.line_no == 5

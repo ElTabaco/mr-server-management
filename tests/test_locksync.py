@@ -219,19 +219,14 @@ def test_a_queued_relock_the_api_404s_is_dropped_with_a_name_free_notice(api, tm
     assert "mr-omega-box" not in out + err
 
 
-def test_api_ok_plus_local_write_failure_is_relocked_by_the_next_sync(api, tmp_path, monkeypatch):
+def test_a_db_only_unlock_is_relocked_by_the_next_sync(api, tmp_path):
+    """The database holds an unlock the local registry lacks (e.g. a local write failed and the immediate
+    best-effort relock of B13:l4 did not reach the API) -> the next sync relocks it."""
     url, admin = api
     paths = _setup(tmp_path)
     _reconcile(tmp_path, url, paths)
-    real = lockops.atomic.write
-
-    def broken(*args, **kwargs):
-        raise OSError("disk full")
-
-    monkeypatch.setattr(lockops.atomic, "write", broken)
-    args = ["lock", "unlock", GAMMA, "--task", "omega", "--authorization", "owner ok"]
-    assert run(tmp_path, url, args, paths)[0] == 1
-    monkeypatch.setattr(lockops.atomic, "write", real)
+    body = {"task": "omega", "authorization": "owner ok", "by": "hermes"}
+    _http(url, "POST", f"/hosts/{GAMMA}/lock/unlock", body)
     assert _db_state(admin, GAMMA) == "UNLOCKED"
     code, out, err = run(tmp_path, url, ["lock", "sync"], paths)
     assert code == 0, err
@@ -341,3 +336,141 @@ def test_a_failed_purge_keeps_the_pending_file(api, tmp_path):
     code, _out, err = run(tmp_path, url, ["lock", "sync"], paths)
     assert code == 1 and "purge" in err and purge.exists()
     assert GAMMA not in err
+
+
+# ---------------------------------------------------------------- B13 rework
+
+
+def _delete(url: str, name: str) -> None:
+    req = __import__("urllib.request").request
+    delete = req.Request(f"{url}/v1/hosts/{name}?force=true", method="DELETE", headers=bearer(RW))
+    with req.urlopen(delete, timeout=10) as resp:  # noqa: S310 - local test API
+        assert resp.status == 200
+
+
+def _pending(tmp: Path, terms) -> Path:
+    purge = tmp / "state" / "pending-purge.json"
+    purge.write_text(json.dumps({"terms": terms}), encoding="utf-8")
+    os.chmod(purge, 0o600)
+    return purge
+
+
+P1_LINE = {
+    "ts": "2026-12-09T05:00:00Z",
+    "action": "unlock",
+    "host": ALPHA,
+    "by": "owner",
+    "task": "omega-p1",
+    "authorization": "ok",
+    "previous_state": "LOCKED",
+}
+
+
+def test_b13_p1_a_pending_purge_never_moves_the_cursor_over_unpushed_lines(api, tmp_path):
+    url, admin = api
+    paths = _setup(tmp_path)
+    assert run(tmp_path, url, ["generate", "all", "--live", "--adopt"], paths, live=True)[0] == 0
+    _reconcile(tmp_path, url, paths)
+    _delete(url, GAMMA)
+    purge = _pending(tmp_path, [GAMMA])  # owner prose in Server-Groups.md still names the host
+    code, out, _err = run(tmp_path, url, ["lock", "sync"], paths, live=True)
+    assert code == 1 and "purge: incomplete" in out and purge.exists()
+    _append(paths, P1_LINE)  # e.g. a line of the core, after the last push
+    code, out, _err = run(tmp_path, url, ["lock", "sync"], paths, live=True)
+    assert purge.exists() and "pushed: 1" in out, out
+    row = admin.execute("SELECT count(*) FROM lock_audit WHERE task = 'omega-p1'").fetchone()[0]
+    assert row == 1
+
+
+def test_b13_p2_a_purge_waits_while_a_term_is_still_a_db_host(api, tmp_path):
+    url, _admin = api
+    paths = _setup(tmp_path)
+    _reconcile(tmp_path, url, paths)
+    audit = _audit_path(paths).read_bytes()
+    purge = _pending(tmp_path, [GAMMA])  # the delete never happened
+    code, out, err = run(tmp_path, url, ["lock", "sync"], paths)
+    assert code == 1 and "purge: waiting" in out and purge.exists()
+    assert _audit_path(paths).read_bytes() == audit  # the host's own lines are not dropped
+    assert "relocked in the database:" in out and GAMMA not in out + err
+
+
+def test_b13_p2_a_malformed_pending_file_does_not_stop_the_later_steps(api, tmp_path):
+    url, _admin = api
+    paths = _setup(tmp_path)
+    _reconcile(tmp_path, url, paths)
+    (tmp_path / "state" / "pending-purge.json").write_text("{", encoding="utf-8")
+    code, out, err = run(tmp_path, url, ["lock", "sync"], paths)
+    assert code == 1 and "pending-purge.json cannot be read" in err
+    assert "pushed: 0" in out and "relocked in the database: 0" in out
+
+
+def test_b13_l3_a_line_the_api_refuses_does_not_stop_the_sync(api, tmp_path):
+    url, admin = api
+    paths = _setup(tmp_path)
+    _reconcile(tmp_path, url, paths)
+    _append(paths, {**P1_LINE, "task": "tab\there"})
+    _http(
+        url, "POST", f"/hosts/{GAMMA}/lock/unlock", {"task": "omega", "authorization": "ok", "by": "hermes"}
+    )
+    code, out, err = run(tmp_path, url, ["lock", "sync"], paths)
+    assert code == 1 and "API 422" in err and "tab" not in err
+    assert "relocked in the database: 1" in out and _db_state(admin, GAMMA) == "LOCKED"
+
+
+def test_b13_l3_a_poisoned_queue_entry_is_quarantined_by_sync(api, tmp_path):
+    url, _admin = api
+    paths = _setup(tmp_path)
+    _reconcile(tmp_path, url, paths)
+    qdir = tmp_path / "state" / "queue"
+    qdir.mkdir(parents=True)
+    bad = {"qseq": 1, "host": ALPHA, "by": "hermes", "reason": "x\ny", "ts": "2026-12-09T00:00:00Z"}
+    good = {"qseq": 2, "host": GAMMA, "by": "hermes", "ts": "2026-12-09T00:00:00Z"}
+    (qdir / "relock.jsonl").write_text(json.dumps(bad) + "\n" + json.dumps(good) + "\n", encoding="utf-8")
+    code, out, err = run(tmp_path, url, ["lock", "sync"], paths)
+    assert "quarantined queued relock qseq=1 (API 422)" in err
+    assert "queue replayed: 1" in out and not (qdir / "relock.jsonl").read_text(encoding="utf-8")
+    assert code == 1  # reported: an entry needs the owner's attention
+    code, _out, err = run(tmp_path, url, ["lock", "sync"], paths)
+    assert code == 0, err
+
+
+def test_b13_n3_a_key_naming_a_term_is_scrubbed():
+    rx = locksync._term_re([GAMMA])  # noqa: SLF001
+    line = {"action": "exception-update", "fields": {GAMMA: "omega", "x": [f"to {GAMMA}"]}}
+    assert locksync._scrub(line, rx) == {  # noqa: SLF001
+        "action": "exception-update",
+        "fields": {PLACEHOLDER: "omega", "x": [f"to {PLACEHOLDER}"]},
+    }
+
+
+def test_b13_n3_the_cursor_stays_when_the_api_does_not_account_for_every_line(api, tmp_path, monkeypatch):
+    url, _admin = api
+    paths = _setup(tmp_path)
+    _reconcile(tmp_path, url, paths)
+    before = _cursor(tmp_path)
+    _append(paths, P1_LINE)
+    real = lockops.api_client.Client.request
+
+    def short(self, method, path, body=None, query=None, headers=None):
+        if path == "/lock/audit":
+            return {"stored": 0, "known": 0}
+        return real(self, method, path, body, query, headers)
+
+    monkeypatch.setattr(lockops.api_client.Client, "request", short)
+    code, _out, err = run(tmp_path, url, ["lock", "sync"], paths)
+    assert code == 1 and "audit push" in err
+    assert _cursor(tmp_path) == before
+
+
+def test_b13_r1_a_queued_relock_all_makes_every_host_pending(tmp_path):
+    from msm_inventory import regen
+    from msm_inventory.generators import lock_registry as gen
+
+    qdir = tmp_path / "queue"
+    qdir.mkdir()
+    entry = {"qseq": 1, "all": True, "host": None, "hosts": [], "by": "hermes", "ts": "2026-12-09T00:00:00Z"}
+    (qdir / "relock.jsonl").write_text(json.dumps(entry) + "\n", encoding="utf-8")
+    pending = regen.pending_relocks(str(tmp_path))
+    unlocked = {"state": "UNLOCKED", "unlocked_for": "t", "unlocked_by_text": "a", "unlocked_at": "x"}
+    merged = gen.merge_lock_states({ALPHA: unlocked}, {ALPHA: dict(unlocked)}, pending)
+    assert merged[ALPHA]["state"] == "LOCKED"

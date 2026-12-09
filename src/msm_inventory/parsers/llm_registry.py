@@ -79,7 +79,9 @@ def _scalar_continuation_lines(yaml, text: str) -> set[int]:
     try:
         for token in yaml.scan(text, Loader=yaml.SafeLoader):
             if isinstance(token, yaml.ScalarToken) and token.end_mark.line > token.start_mark.line:
-                inside.update(range(token.start_mark.line + 2, token.end_mark.line + 2))
+                # B13:g1: a block scalar ('|', '>') ends at the start of the line AFTER it - not text
+                last = token.end_mark.line + (1 if token.style in ("|", ">") else 2)
+                inside.update(range(token.start_mark.line + 2, last))
     except yaml.YAMLError:
         return set()
     return inside

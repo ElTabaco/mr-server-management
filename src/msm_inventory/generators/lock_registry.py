@@ -174,12 +174,14 @@ def merge_lock_states(
 ) -> dict[str, dict]:
     """{name: {state, unlocked_for, unlocked_by_text, unlocked_at}} for every DB name (plan 1.7 rule 3)."""
     pending = set(pending)
+    every = "*" in pending  # B13:r1: a queued relock --all makes every host pending
     out = {}
     for name, d in db.items():
         loc = local.get(name)
         task = None if loc is None else loc.get("unlocked_for")
         if (
-            name not in pending
+            not every
+            and name not in pending
             and loc is not None
             and loc.get("state") == "UNLOCKED"
             and d.get("state") == "UNLOCKED"

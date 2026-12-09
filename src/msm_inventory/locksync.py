@@ -151,7 +151,12 @@ def _push(ctx, entries: list[tuple[int, dict, str]], st, data: bytes) -> int:
         batch = entries[i : i + PUSH_BATCH]
         body = {"lines": [{"line": line, "natural_key": key} for _end, line, key in batch]}
         answer = ctx.client().request("POST", "/lock/audit", body) or {}
-        pushed += int(answer.get("stored") or 0)
+        stored, known = int(answer.get("stored") or 0), int(answer.get("known") or 0)
+        if stored + known != len(batch):  # B13:n3: every line of the batch must be accounted for
+            raise SyncError(
+                f"audit push: the API accounted for {stored + known} of {len(batch)} lines; cursor kept"
+            )
+        pushed += stored
         _write_cursor(ctx, st, data, batch[-1][0])
     return pushed
 
@@ -225,8 +230,10 @@ def _scrub(value: object, rx: re.Pattern) -> object:
         return rx.sub(PLACEHOLDER, value)
     if isinstance(value, list):
         return [_scrub(v, rx) for v in value]
-    if isinstance(value, dict):
-        return {k: _scrub(v, rx) for k, v in value.items()}
+    if isinstance(value, dict):  # B13:n3: a mapping key that names a term is scrubbed too
+        return {
+            (rx.sub(PLACEHOLDER, k) if isinstance(k, str) else k): _scrub(v, rx) for k, v in value.items()
+        }
     return value
 
 
@@ -235,28 +242,46 @@ def _own_line(line: dict, terms: set[str]) -> bool:
     return line.get("host") in terms or any(a in terms for a in aliases)
 
 
+def _rewrite_line(raw: str, terms: set[str], rx: re.Pattern) -> str:
+    try:
+        line = json.loads(raw)
+    except ValueError:
+        return rx.sub(PLACEHOLDER, raw)
+    if isinstance(line, dict) and _own_line(line, terms):
+        return ""
+    if rx.search(raw):
+        nl = "\n" if raw.endswith("\n") else ""
+        return json.dumps(_scrub(line, rx), ensure_ascii=False) + nl
+    return raw
+
+
 def _purge_audit(ctx, paths: lockops.Paths, terms: set[str], rx: re.Pattern) -> None:
-    data, _st = _read_audit(paths)
-    out = []
+    """Rule 10 step 4. B13:p1: the cursor stays RELATIVE - a valid cursor moves to the end of the rewritten
+    pushed part (the rewrite is line by line), so lines appended after the last push are still pushed; a
+    missing or mismatching cursor is left alone (the push then reports it)."""
+    data, st = _read_audit(paths)
+    try:
+        cur = _read_cursor(ctx)
+        _check_cursor(cur, st, data)
+    except SyncError:
+        cur = None
+    pushed_end = cur["offset"] if cur else None
+    out, offset, new_offset = [], 0, None
     for raw in data.decode("utf-8").splitlines(keepends=True):
-        try:
-            line = json.loads(raw)
-        except ValueError:
-            out.append(rx.sub(PLACEHOLDER, raw))
-            continue
-        if isinstance(line, dict) and _own_line(line, terms):
-            continue
-        if rx.search(raw):
-            nl = "\n" if raw.endswith("\n") else ""
-            raw = json.dumps(_scrub(line, rx), ensure_ascii=False) + nl
-        out.append(raw)
+        if pushed_end is not None and offset == pushed_end:
+            new_offset = len("".join(out).encode("utf-8"))
+        offset += len(raw.encode("utf-8"))
+        out.append(_rewrite_line(raw, terms, rx))
     text = "".join(out)
+    if pushed_end is not None and new_offset is None:
+        new_offset = len(text.encode("utf-8")) if offset == pushed_end else None
     if text.encode("utf-8") != data:
         atomic.write(
             paths.audit, text, state_dir=paths.state_dir, artifact="audit", backup=False, live=paths.live
         )
-    new, st = _read_audit(paths)
-    _write_cursor(ctx, st, new, len(_complete(new)))
+    if new_offset is not None:
+        new, st = _read_audit(paths)
+        _write_cursor(ctx, st, new, new_offset)
 
 
 def _purge_queue(ctx, paths: lockops.Paths, terms: set[str]) -> None:
@@ -338,11 +363,16 @@ def _read_pending(ctx) -> list[str] | None:
     return terms
 
 
-def complete_purge(ctx, terms: list[str]) -> bool:
+def complete_purge(ctx, terms: list[str]) -> bool | None:
+    """True = completed, False = incomplete, None = waiting (B13:p2: a term is still a name or alias of a
+    host in the database - the delete did not happen; nothing is purged)."""
     paths = lockops.Paths(ctx)
     term_set, rx = set(terms), _term_re(terms)
     if rx is None:
         return True
+    if term_set & _db_tokens(ctx.snapshot()):
+        print("inventory: purge: waiting (a removed term is still a host in the database)", file=ctx.err)
+        return None
     with lockops.flock(paths):  # step 4
         _purge_audit(ctx, paths, term_set, rx)
         _purge_queue(ctx, paths, term_set)
@@ -401,16 +431,38 @@ def _relock_db_only(ctx, paths: lockops.Paths, snapshot: dict) -> int:
     return done
 
 
+# B13:l3/p2: a step error ends that step only (exit 1); Offline still ends the sync (exit 4, rule 6)
+STEP_ERRORS = (SyncError, api_client.ApiError, lockops.LockError, regen.Refused, UnicodeDecodeError)
+
+
+def _step_error(ctx, what: str, exc: Exception) -> None:
+    if isinstance(exc, api_client.ApiError):
+        text = f"{what}: API {exc.status} {exc.error}".strip()
+    elif isinstance(exc, UnicodeDecodeError):
+        text = f"{what}: not UTF-8"
+    else:
+        text = str(exc) if isinstance(exc, SyncError) else f"{what}: {exc}"
+    print(f"inventory: {text}", file=ctx.err)
+
+
+def _purge_step(ctx) -> tuple[str, bool]:
+    try:
+        terms = _read_pending(ctx)
+        if terms is None:
+            return "none", True
+        done = complete_purge(ctx, terms)
+    except STEP_ERRORS as exc:
+        _step_error(ctx, "purge", exc)
+        return "incomplete", False
+    return {True: "completed", False: "incomplete", None: "waiting"}[done], done is True
+
+
 def sync(ctx) -> int:
     paths = lockops.Paths(ctx)
     code = EXIT_OK
-    terms = _read_pending(ctx)
-    if terms is None:
-        ctx.print("purge: none")
-    elif complete_purge(ctx, terms):
-        ctx.print("purge: completed")
-    else:
-        ctx.print("purge: incomplete")
+    state, ok = _purge_step(ctx)
+    ctx.print(f"purge: {state}")
+    if not ok:
         code = EXIT_ERROR
     before = len(lockops.load_queue(paths))
     try:
@@ -420,14 +472,22 @@ def sync(ctx) -> int:
         notices, code = [], EXIT_ERROR
     for notice in notices:
         print(f"inventory: {notice}", file=ctx.err)
+    quarantined = sum(1 for n in notices if n.startswith("quarantined"))
+    if quarantined:  # B13:l3: reported once, the entry waits in refused.jsonl for the owner
+        code = EXIT_ERROR
     ctx.print(f"queue replayed: {before - len(lockops.load_queue(paths)) - len(notices)}")
     try:
         ctx.print(f"pushed: {push_audit(ctx, paths)}")
-    except SyncError as exc:
-        print(f"inventory: {exc}", file=ctx.err)
+    except STEP_ERRORS as exc:
+        _step_error(ctx, "audit push refused", exc)
         ctx.print("pushed: 0")
         code = EXIT_ERROR
-    ctx.print(f"relocked in the database: {_relock_db_only(ctx, paths, ctx.snapshot())}")
+    try:
+        ctx.print(f"relocked in the database: {_relock_db_only(ctx, paths, ctx.snapshot())}")
+    except STEP_ERRORS as exc:
+        _step_error(ctx, "database relock", exc)
+        ctx.print("relocked in the database: 0")
+        code = EXIT_ERROR
     if regen.after_write(ctx):
         code = EXIT_ERROR
     return code

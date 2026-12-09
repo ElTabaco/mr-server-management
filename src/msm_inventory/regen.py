@@ -110,6 +110,9 @@ def _save_generated(state_dir: str, data: dict) -> None:
     atomic.write(path, text, state_dir=state_dir, artifact="generated", backup=False, new_mode=0o600)
 
 
+ALL_PENDING = "*"  # no host name can be "*": every host counts as pending
+
+
 def pending_relocks(state_dir: str | None) -> list[str]:
     if not state_dir:
         return []
@@ -126,6 +129,8 @@ def pending_relocks(state_dir: str | None) -> list[str]:
             continue
         if isinstance(entry, dict) and isinstance(entry.get("host"), str):
             hosts.append(entry["host"])
+        elif isinstance(entry, dict) and entry.get("all") is True:  # B13:r1: a queued relock --all
+            hosts.append(ALL_PENDING)
     return hosts
 
 
