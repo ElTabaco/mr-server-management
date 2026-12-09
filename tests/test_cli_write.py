@@ -232,7 +232,7 @@ def test_regen_stub_reports_without_writing(tmp_path, capsys):
     from msm_inventory import config
 
     ctx = cli.Context(config.load({}), {}, io.StringIO(), io.StringIO())
-    assert regen.after_write(ctx) is None
+    assert regen.after_write(ctx) == 0  # T32: after_write returns an exit code
     assert "not regenerated" in ctx.err.getvalue()
 
 

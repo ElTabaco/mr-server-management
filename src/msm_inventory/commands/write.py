@@ -21,7 +21,8 @@ snapshot to POST /v1/import/initial[?replace=true], --dry-run only prints the bu
 ambiguous names, orphans) and writes the snapshot to --out (atomic, never a live path). diff sends it to
 POST /v1/import/diff; provenance paths (`.sources`) are not file content and are not reported.
 Exit codes: 0 ok, 1 error / drift / API 4xx, 2 usage, 3 refused (API 403/409), 4 offline.
-Every successful API write calls regen.after_write(ctx) once; dry-run and diff write nothing.
+Every successful API write calls regen.after_write(ctx) once (T32: generate all --live under
+allow_live_write; its non-zero exit code becomes the command's); dry-run and diff write nothing.
 """
 
 from __future__ import annotations
@@ -151,9 +152,10 @@ def _api_error(ctx, exc: api_client.ApiError) -> int:
 
 
 def _written(ctx, message: str) -> int:
+    """The write succeeded: report it, then regenerate (T32). A refused regeneration fails the command (exit
+    1; the DB holds the change, `inventory generate all --live` or the next sync retries)."""
     ctx.print(message)
-    regen.after_write(ctx)
-    return EXIT_OK
+    return regen.after_write(ctx) or EXIT_OK
 
 
 def _write(ctx, func):
