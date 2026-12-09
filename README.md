@@ -19,7 +19,7 @@ Documentation: [data model](docs/data-model.md) · [API](docs/api.md) · [CLI](d
 
 | Component | Where | What |
 |---|---|---|
-| PostgreSQL 18 | StatefulSet `mr-server-management-postgres` (1 replica), ns `server-management` | data dir on a static NFS PV (`Retain`, hard mount); roles `msm_admin` (owner), `msm_app` (API), `msm_grafana` (read-only `reporting.*`), `msm_backup` (dump + `backup_run` insert) |
+| PostgreSQL 18 | StatefulSet `mr-server-management-postgres` (1 replica), ns `server-management` | data dir = the root of a static NFS PV (`Retain`, hard mount), prepared on the NFS server (P2-D3); initContainer `pgdata-check` checks it before PostgreSQL starts; roles `msm_admin` (owner), `msm_app` (API), `msm_grafana` (read-only `reporting.*`), `msm_backup` (dump + `backup_run` insert) |
 | API | Deployment `mr-server-management-api` (1 replica, `Recreate`) | FastAPI/uvicorn on port `8080`; initContainer `migrate` runs `python -m msm_api.migrate` |
 | Backup | CronJob `mr-server-management-backup` | `pg_dump -Fc` nightly at `30 3 * * *` UTC, 14 dumps kept on the backup PV |
 | CLI + wrappers | Hermes host | `inventory` (stdlib), `hermes/server-lock` and `hermes/server-registry` wrappers, `hermes/install.py` |
@@ -113,8 +113,7 @@ the Hermes side the CLI reads the rw token as `SERVER_MANAGEMENT_API_TOKEN` (sec
 
 | Path | Container | Volume |
 |---|---|---|
-| `/var/lib/postgresql` | `postgres` | PVC `mr-server-management-pgdata` (NFS `<nfs.basePath>/pgdata`) |
-| `/var/lib/postgresql/18/docker` | `postgres` | `PGDATA` (below the PV) |
+| `/var/lib/postgresql/18/docker` | `postgres` (read-write), `pgdata-check` (read-only) | `PGDATA` = the ROOT of PVC `mr-server-management-pgdata` (NFS `<nfs.basePath>/pgdata`); no subPath, nothing mounted above it, so the image entrypoint creates no directory (P2-D3) |
 | `/var/run/postgresql` | `postgres` | emptyDir 16Mi (socket) |
 | `/tmp` | `postgres` (emptyDir 256Mi), `api` + `migrate` (64Mi), `backup` (64Mi) | read-only root filesystems everywhere |
 | `/dev/shm` | `postgres` | emptyDir, `medium: Memory`, 256Mi |
@@ -123,15 +122,22 @@ the Hermes side the CLI reads the rw token as `SERVER_MANAGEMENT_API_TOKEN` (sec
 | `/app` | API image | the paths of `docker/app-modules.txt` (`msm_api`, the listed `msm_inventory` modules, `migrations/`), root-owned |
 | `/opt/venv` | API image | hash-pinned runtime requirements, no pip |
 
-NFS directories (created at G05): `<nfs.basePath>` 0750, `pgdata/` 999:999 0700, `backup/` 999:999 0750,
-`deploy/` 0750 (the backed-up copy of the deploy-time values file).
+NFS directories (created at G05 ON THE NFS SERVER, never from a pod): `<nfs.basePath>` 0750, `pgdata/` 999:999
+0700, `backup/` 999:999 0750, `deploy/` 0750 (the backed-up copy of the deploy-time values file). The export
+squashes every client (`all_squash`): a directory a pod creates belongs to the squashed user, and PostgreSQL
+refuses a data directory it does not own. So `pgdata/` is prepared server-side and stays empty until the first
+start (`install -d -o 999 -g 999 -m 0700 <nfs.basePath>/pgdata`, check `stat -c '%u:%g %a'` -> `999:999 700`).
+The initContainer `pgdata-check` (`kubernetes/chart/files/pgdata-check.sh`, postgres image, uid 999, PV
+read-only) stops the pod with `pgdata-check: FAIL: PGDATA ... is <uid:gid mode>, expected 999:999 700` and the fix
+when the directory is wrong (exit 1; 2 = bad settings); `kubectl logs <pod> -c pgdata-check` shows it. Files
+inside the directory show as squashed-user owned; PostgreSQL accepts that (it checks the directory only).
 
 ## UID / GID
 
 | Who | UID:GID |
 |---|---|
 | API image user `msm` (`api`, `migrate`) | `10001:10001` (no home, `nologin`) |
-| PostgreSQL and backup pods | `999:999` (the postgres image's user) |
+| PostgreSQL pod (`postgres`, `pgdata-check`) and backup pods | `999:999` (the postgres image's user; also the owner of `<nfs.basePath>/pgdata` on the NFS server). No `fsGroup`: kubelet does not change NFS ownership |
 
 All pods: `runAsNonRoot`, `seccompProfile: RuntimeDefault`, `allowPrivilegeEscalation: false`, capabilities
 drop `ALL`, `readOnlyRootFilesystem: true`.
@@ -181,7 +187,8 @@ Kubernetes; in the cluster the probes rule).
 | `POSTGRES_USER` | `msm_admin` | owner role created by the image entrypoint |
 | `POSTGRES_DB` | `msm` | database |
 | `POSTGRES_PASSWORD` | Secret `server-management-db/admin-password` | |
-| `PGDATA` | `/var/lib/postgresql/18/docker` | data directory below the NFS PV |
+| `PGDATA` | `/var/lib/postgresql/18/docker` | data directory = mount point of the NFS PV root (`postgres` and `pgdata-check`) |
+| `PGDATA_OWNER` | `999:999` (`postgres.securityContext.runAsUser`:`runAsGroup`) | `pgdata-check` only: expected numeric owner of PGDATA; the mode must be `700` |
 | `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER` | `mr-server-management-postgres`, `5432`, `msm`, `msm_backup` | libpq connection of `backup.sh` / `restore.sh` |
 | `PGPASSWORD` | Secret `server-management-db/backup-password` | never on a command line |
 | `PGCONNECT_TIMEOUT` | `15` | an unreachable database fails the run in seconds |

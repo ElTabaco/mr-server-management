@@ -3,9 +3,16 @@ PostgreSQL 18 (plan 1.12, D6): one pod, official image pinned by tag + digest, d
 PV (pgdata). uid/gid 999 (the image's postgres user owns PGDATA on the share), read-only root filesystem with
 emptyDirs for the socket dir, /tmp and /dev/shm. The superuser msm_admin only ever exists inside this pod and
 the migrate initContainer; its password comes from the Secret by reference.
+P2-D3: the NFS export squashes every client (all_squash), so a directory created from the pod is root-owned and
+PostgreSQL refuses it. The PV root (<nfs.basePath>/pgdata, prepared on the server as 999:999 0700 in runbook
+G05) is therefore mounted AS PGDATA - no subPath, no parent mount - so the image entrypoint never creates a
+directory. The initContainer pgdata-check (files/pgdata-check.sh, same image, same uid, PV read-only) stops the
+pod with a readable message when PGDATA is not <runAsUser>:<runAsGroup> 0700.
 */ -}}
 {{- $fn := include "msm.fullname" . -}}
 {{- $pg := .Values.postgres -}}
+{{- $pgdata := "/var/lib/postgresql/18/docker" -}}
+{{- $image := include "msm.image" (dict "image" $pg.image "key" "postgres.image") -}}
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -36,9 +43,36 @@ spec:
       terminationGracePeriodSeconds: {{ $pg.terminationGracePeriodSeconds }}
       securityContext:
         {{- include "msm.podSecurityContext" $pg.securityContext | nindent 8 }}
+      initContainers:
+        - name: pgdata-check
+          image: {{ $image | quote }}
+          imagePullPolicy: {{ $pg.image.pullPolicy }}
+          command:
+            - sh
+            - -c
+            - |
+              {{- .Files.Get "files/pgdata-check.sh" | nindent 14 }}
+            - pgdata-check
+          env:
+            - name: PGDATA
+              value: {{ $pgdata | quote }}
+            - name: PGDATA_OWNER
+              value: {{ printf "%d:%d" (int64 $pg.securityContext.runAsUser) (int64 $pg.securityContext.runAsGroup) | quote }}
+          securityContext:
+            {{- include "msm.containerSecurityContext" . | nindent 12 }}
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 64Mi
+          volumeMounts:
+            - name: pgdata
+              mountPath: {{ $pgdata }}
+              readOnly: true
       containers:
         - name: postgres
-          image: {{ include "msm.image" (dict "image" $pg.image "key" "postgres.image") | quote }}
+          image: {{ $image | quote }}
           imagePullPolicy: {{ $pg.image.pullPolicy }}
           env:
             - name: POSTGRES_USER
@@ -51,7 +85,7 @@ spec:
                   name: {{ .Values.secrets.database }}
                   key: admin-password
             - name: PGDATA
-              value: /var/lib/postgresql/18/docker
+              value: {{ $pgdata | quote }}
           ports:
             - name: postgres
               containerPort: {{ $pg.port }}
@@ -80,8 +114,9 @@ spec:
           resources:
             {{- toYaml $pg.resources | nindent 12 }}
           volumeMounts:
+            # The PV root IS the data directory (P2-D3): no subPath, nothing mounted above it.
             - name: pgdata
-              mountPath: /var/lib/postgresql
+              mountPath: {{ $pgdata }}
             - name: run
               mountPath: /var/run/postgresql
             - name: tmp

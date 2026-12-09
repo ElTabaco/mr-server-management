@@ -180,7 +180,7 @@ def test_t44_postgres_statefulset(docs):
     assert env["POSTGRES_USER"] == "msm_admin" and env["POSTGRES_DB"] == "msm"
     assert secret_refs(c) == {(SECRET_DB, "admin-password")}
     assert {m["mountPath"] for m in c["volumeMounts"]} == {
-        "/var/lib/postgresql",
+        "/var/lib/postgresql/18/docker",
         "/var/run/postgresql",
         "/tmp",
         "/dev/shm",
@@ -190,6 +190,139 @@ def test_t44_postgres_statefulset(docs):
     for probe in ("startupProbe", "readinessProbe", "livenessProbe"):
         assert c[probe]["exec"]["command"][0] == "pg_isready"
     assert c["resources"] == {"requests": {"cpu": "100m", "memory": "256Mi"}, "limits": {"memory": "1Gi"}}
+
+
+# ---------------------------------------------------------------- P2-D3: server-prepared PGDATA
+PGDATA = "/var/lib/postgresql/18/docker"
+PGDATA_CHECK = CHART / "files" / "pgdata-check.sh"
+
+
+def _pgdata_mounts(container) -> list[dict]:
+    return [m for m in container["volumeMounts"] if m["name"] == "pgdata"]
+
+
+def test_p2d3_pgdata_is_the_mounted_pv_root_so_the_entrypoint_creates_no_directory(docs):
+    """P2-D3: with all_squash every directory a client creates is root-owned, so PostgreSQL refuses it. PGDATA
+    must be the server-prepared PV root itself (no subPath, no parent mount the entrypoint would mkdir in)."""
+    sts = one(docs, "StatefulSet", f"{FN}-postgres")
+    spec = pod_spec(sts)
+    c = _container(spec, "postgres")
+    assert env_of(c)["PGDATA"] == PGDATA
+    (mount,) = _pgdata_mounts(c)
+    assert mount["mountPath"] == PGDATA and "subPath" not in mount and "subPathExpr" not in mount
+    assert not mount.get("readOnly")
+    for m in c["volumeMounts"]:
+        if m["name"] != "pgdata":
+            assert not PGDATA.startswith(m["mountPath"].rstrip("/") + "/"), m
+    pv = one(docs, "PersistentVolume", f"{FN}-pgdata")
+    assert pv["spec"]["nfs"]["path"] == "/export/server-management/pgdata"
+
+
+def test_p2d3_pgdata_check_init_container_runs_the_chart_script_as_999_without_root(docs):
+    sts = one(docs, "StatefulSet", f"{FN}-postgres")
+    spec = pod_spec(sts)
+    (init,) = spec["initContainers"]
+    assert init["name"] == "pgdata-check"
+    assert init["image"] == _container(spec, "postgres")["image"]
+    assert init["command"] == ["sh", "-c", PGDATA_CHECK.read_text(encoding="utf-8"), "pgdata-check"]
+    assert env_of(init) == {"PGDATA": PGDATA, "PGDATA_OWNER": "999:999"}
+    (mount,) = _pgdata_mounts(init)
+    assert mount["mountPath"] == PGDATA and mount["readOnly"] is True and "subPath" not in mount
+    assert [m["name"] for m in init["volumeMounts"]] == ["pgdata"]
+    psc = spec["securityContext"]
+    assert psc["runAsNonRoot"] is True and psc["runAsUser"] == 999 and psc["runAsGroup"] == 999
+    sc = init["securityContext"]
+    assert sc["readOnlyRootFilesystem"] is True and sc["allowPrivilegeEscalation"] is False
+    assert sc["capabilities"] == {"drop": ["ALL"]} and sc["privileged"] is False
+    assert "runAsUser" not in sc and "runAsGroup" not in sc
+    assert init["resources"]["limits"]["memory"] and init["resources"]["requests"]["cpu"]
+
+
+def test_p2d3_pgdata_owner_follows_the_postgres_security_context(chart_tmp):
+    out = render(
+        chart_tmp,
+        "--set",
+        "postgres.securityContext.runAsUser=1999",
+        "--set",
+        "postgres.securityContext.runAsGroup=2999",
+    )
+    (init,) = pod_spec(one(out, "StatefulSet", f"{FN}-postgres"))["initContainers"]
+    assert env_of(init)["PGDATA_OWNER"] == "1999:2999"
+
+
+def _check(tmp: Path, pgdata: str, owner: str):
+    shutil.copy(PGDATA_CHECK, tmp / "pgdata-check.sh")
+    return run_tool(
+        "bash",
+        ["bash", "-c", "exec sh ./pgdata-check.sh"],
+        {"PGDATA": pgdata, "PGDATA_OWNER": owner},
+        tmp,
+        cwd=tmp,
+        timeout=30,
+    )
+
+
+def _me() -> str:
+    return f"{os.getuid()}:{os.getgid()}"
+
+
+def test_p2d3_pgdata_check_passes_for_the_expected_owner_and_mode_0700(tmp_path):
+    data = tmp_path / "pgdata"
+    data.mkdir()
+    data.chmod(0o700)
+    res = _check(tmp_path, str(data), _me())
+    assert res.returncode == 0, res.stderr
+    assert f"OK: PGDATA {data} is {_me()} 700" in res.stdout
+
+
+@pytest.mark.parametrize("mode", [0o750, 0o755, 0o777, 0o500])
+def test_p2d3_pgdata_check_fails_readably_on_a_wrong_mode(tmp_path, mode):
+    data = tmp_path / "pgdata"
+    data.mkdir()
+    data.chmod(mode)
+    try:
+        res = _check(tmp_path, str(data), _me())
+    finally:
+        data.chmod(0o700)
+    assert res.returncode == 1, res.stdout
+    assert f"FAIL: PGDATA {data} is {_me()} {mode:o}, expected {_me()} 700" in res.stderr
+    assert "install -d -o" in res.stderr and "G05" in res.stderr
+
+
+def test_p2d3_pgdata_check_fails_readably_on_a_wrong_owner(tmp_path):
+    data = tmp_path / "pgdata"
+    data.mkdir()
+    data.chmod(0o700)
+    other = f"{os.getuid() + 1}:{os.getgid()}"
+    res = _check(tmp_path, str(data), other)
+    assert res.returncode == 1, res.stdout
+    assert f"FAIL: PGDATA {data} is {_me()} 700, expected {other} 700" in res.stderr
+    assert "all_squash" in res.stderr and "wrong ownership" in res.stderr
+
+
+def test_p2d3_pgdata_check_fails_when_pgdata_is_missing(tmp_path):
+    res = _check(tmp_path, str(tmp_path / "absent"), _me())
+    assert res.returncode == 1
+    assert f"FAIL: PGDATA {tmp_path / 'absent'} is not a directory" in res.stderr
+
+
+@pytest.mark.parametrize(
+    ("pgdata", "owner"),
+    [("", "999:999"), ("relative/dir", "999:999"), ("/x", "999"), ("/x", ""), ("/x", "9:x")],
+)
+def test_p2d3_pgdata_check_refuses_bad_settings(tmp_path, pgdata, owner):
+    res = _check(tmp_path, pgdata, owner)
+    assert res.returncode == 2 and "pgdata-check: " in res.stderr
+
+
+def test_p2d3_docs_prepare_pgdata_on_the_server_and_list_the_self_check():
+    runbook = (REPO / "docs" / "deploy-runbook.md").read_text(encoding="utf-8")
+    g05 = runbook.split("### G05", 1)[1].split("### G06", 1)[0]
+    assert "install -d -o 999 -g 999 -m 0700" in g05 and "stat -c '%u:%g %a'" in g05
+    assert "all_squash" in g05 and "pgdata-check" in g05 and PGDATA in g05
+    readme = (REPO / "README.md").read_text(encoding="utf-8")
+    for token in ("PGDATA_OWNER", "pgdata-check", "install -d -o 999 -g 999 -m 0700", f"| `{PGDATA}` |"):
+        assert token in readme, token
 
 
 def test_t44_values_yaml_only_render_fails_on_nfs_server(chart_tmp):

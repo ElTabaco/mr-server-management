@@ -42,11 +42,33 @@ IP.
 
 ### G05 - NFS directories and probe
 
-Read the share's export line and report `root_squash` / `all_squash` / `anonuid`. Create the app directory 0750,
-`pgdata/` 999:999 0700, `backup/` 999:999 0750, `deploy/` 0750. Probe in a throwaway PSA-restricted namespace
-with the chart's own PV/PVC templates (`fullnameOverride`): a pod with uid 999 runs `stat -c '%u:%g %a'` on
-pgdata (expect `999:999 700`) and `initdb -D <pgdata>/probe`, then removes the probe; delete the namespace and
-the test PVs. Confirm that node-a's monthly per-app tar covers the directory. Any mismatch -> stop.
+Read the share's export line and report `root_squash` / `all_squash` / `anonuid`. Create the directories ON THE
+NFS SERVER (node-a), never from a pod - with `all_squash` every directory a client creates belongs to the squashed
+user, and PostgreSQL refuses a data directory it does not own (`data directory ... has wrong ownership`, P2-D3):
+
+```sh
+install -d -m 0750 <nfs.basePath>
+install -d -o 999 -g 999 -m 0700 <nfs.basePath>/pgdata
+install -d -o 999 -g 999 -m 0750 <nfs.basePath>/backup
+install -d -m 0750 <nfs.basePath>/deploy
+stat -c '%u:%g %a %n' <nfs.basePath>/pgdata <nfs.basePath>/backup   # expect 999:999 700 and 999:999 750
+```
+
+`pgdata/` stays EMPTY: it is the data directory itself. The chart mounts the PV `<nfs.basePath>/pgdata` as
+`PGDATA=/var/lib/postgresql/18/docker` (no subPath, nothing mounted above it), so the image entrypoint creates no
+directory and initdb fills the prepared one. Before PostgreSQL starts, the initContainer `pgdata-check` (uid 999,
+PV read-only) runs `stat -c '%u:%g %a'` on PGDATA and stops the pod with `pgdata-check: FAIL: PGDATA ... is
+<uid:gid mode>, expected 999:999 700` plus the fix when the directory is wrong (`kubectl logs <pod> -c
+pgdata-check`). Fix it on the server (`chown 999:999` + `chmod 0700` of `<nfs.basePath>/pgdata`), then delete the
+pod. Files PostgreSQL creates inside show as squashed-user owned; PostgreSQL accepts that (it checks only the
+directory's owner and mode).
+
+Probe in a throwaway PSA-restricted namespace with the chart's own PV/PVC templates (`fullnameOverride`, a
+`probe/` base with its own server-prepared `pgdata/` 999:999 0700): a pod with uid 999 runs `stat -c '%u:%g %a'`
+on the mounted pgdata root (expect `999:999 700`) and `initdb -D` on that mount root (a directory initdb would
+create itself fails under `all_squash`), then removes the probe; delete the namespace, the test PVs and the
+server-side `probe/` directory. Confirm that node-a's monthly per-app tar covers the directory. Any mismatch ->
+stop.
 
 ### G06 - Deploy-time values file
 
