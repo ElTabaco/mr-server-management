@@ -24,12 +24,25 @@ def _user(host: dict) -> str:
     return next((v for k, v in host["ssh_options"] if k == "User"), "-")
 
 
+def _with_note(value: str, cells: dict, column: str) -> str:
+    """P2-D5: the vault cell = the value, then the note suffix kept in vault_row.cells[column]."""
+    return f"{value} {cells[column]}" if column in cells else value
+
+
 def _expected_rows(group: dict) -> list[dict]:
     members = sorted(
         (h for h in DATASET["hosts"] if h["group"] == group["name"]),
         key=lambda h: h["vault_row"]["sort_order"],
     )
-    return [{"Host": h["name"], "IP": h["ip"], "User": _user(h), **h["vault_row"]["cells"]} for h in members]
+    return [
+        {
+            **h["vault_row"]["cells"],
+            "Host": h["name"],
+            "IP": _with_note(h["ip"], h["vault_row"]["cells"], "IP"),
+            "User": _with_note(_user(h), h["vault_row"]["cells"], "User"),
+        }
+        for h in members
+    ]
 
 
 @pytest.mark.parametrize("text", [LEGACY, GENERATED], ids=["legacy", "generated"])

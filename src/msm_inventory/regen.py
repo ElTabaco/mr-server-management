@@ -197,7 +197,9 @@ def _write_live(art: Artifact, snapshot: dict, ctx, overwrite: bool, removals, r
         status, _ = write_server_groups(target, snapshot, state_dir=state_dir, live=True, overwrite=overwrite)
     except HandEditError:
         raise Refused(
-            "a generated block was edited by hand (--overwrite-hand-edits replaces it)", True
+            "a generated block was edited by hand or a legacy table differs from the database"
+            " (--overwrite-hand-edits replaces it)",
+            True,
         ) from None
     return status
 

@@ -149,7 +149,8 @@ def test_a_new_group_is_appended_as_a_section_after_the_last_group_section():
     doc = parser.parse(text)
     omega = next(g for g in doc.groups if g.heading == "## omega")
     assert omega.intro == ["Omega test hosts."] and omega.block.group == "omega" and omega.block.ok
-    assert [r.cells for r in omega.rows] == [{"Host": "mr-eta-device", "IP": "192.0.2.50", "Note": "moved"}]
+    eta_ip = "192.0.2.50 (wlan7, hostname `eta-box`) = eta-box, lab container host"  # P2-D5: note kept
+    assert [r.cells for r in omega.rows] == [{"Host": "mr-eta-device", "IP": eta_ip, "Note": "moved"}]
     lab = next(g for g in doc.groups if g.heading == "## lab")
     assert lab.rows == []
     assert render_server_groups(snap, text).text == text  # fixed point

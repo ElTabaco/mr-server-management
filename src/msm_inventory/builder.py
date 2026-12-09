@@ -17,14 +17,18 @@ own first name belongs to a host that already has an entry from the same source,
 entry that only SHARES an alias or IP with another entry of its source stays a host of its own (its lock
 state included) and is listed in Report.ambiguous, as is every token of an entry owned by another host.
 Derived: aliases (registry), SSH options and `is_container_host` (HostName host.containers.internal) from
-the SSH config, access (ssh :22 when the host has an SSH Host block; else an `adb` Access cell -> adb :5555),
+the SSH config, access (ssh :22 when the host has an SSH Host block; an Access cell whose first word is
+`adb`, any case - the real form is 'ADB key ...' - adds adb :5555),
 sudo secret NAME and password_login from ssh-sudo (each entry attached to exactly one host; an entry that
 matches no host is listed in Report.orphan_sudo_entries, one that matches several hosts or a host that already
 has an entry in Report.ambiguous; a host with an entry but no SSH Host block gets its ssh access row from the
 entry), artifact entries (sort_order = position * 10: per group for
 the SSH config and the vault table, file-wide for ssh-sudo and the registry), vault rows (cells except
-Host/IP/User, which are derived), role (the host's `Role/Status` or `Role` table cell, sourced
-import:server_groups), doc links (one vault link `Projects/Server-Groups#<heading text>` per host heading),
+Host/IP/User, whose values are derived; an IP/User cell `<value> <note>` keeps its verbatim note as the row's
+cell of that column, P2-D5 - the value of an annotated IP cell is a vault IP like a plain one; an IP value
+that is neither '-' nor an IPv4 address is a BuildError), role (the host's `Role/Status` or `Role` table
+cell, sourced import:server_groups), doc links (one vault link `Projects/Server-Groups#<heading text>` per
+host heading),
 groups (description = first SSH group comment line; `hard_restriction` = a 'HARD: ' line; `usage_rule` = the
 first other line after the description, taken as written - the real comments carry no marker that tells a
 rule from a remark; vault heading/intro/columns; SSH blank-line layout).
@@ -56,10 +60,11 @@ from __future__ import annotations
 
 import copy
 import ipaddress
+import re
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
-from msm_inventory import lanes, snapshot
+from msm_inventory import lanes, snapshot, vault_notes
 from msm_inventory.parsers.llm_registry import LlmRecord, LlmRegistry
 from msm_inventory.parsers.lock_audit import AuditLine
 from msm_inventory.parsers.lock_registry import Registry, exception_record, host_lock
@@ -72,11 +77,13 @@ __all__ = ["REQUIRED", "BuildError", "Conflict", "Report", "Sources", "build"]
 REQUIRED = ("lock_registry", "lock_audit", "ssh_config", "ssh_sudo", "llm_registry", "server_groups")
 DEFAULT_ENTITY_TYPE = "server"
 CONTAINER_HOSTNAME = "host.containers.internal"
-DERIVED_VAULT_COLUMNS = ("Host", "IP", "User")
+DERIVED_VAULT_COLUMNS = ("Host", "IP", "User")  # values are derived; IP/User keep their note (P2-D5)
 ROLE_COLUMNS = ("Role/Status", "Role")
 VAULT_NOTE = "Projects/Server-Groups"
 HARD_PREFIX = "HARD: "
 ADB_PORT = 5555
+# the Access cell's first word is `adb` (any case): the real form is 'ADB key `<path>`, port 5555; ...'
+_ADB_ACCESS = re.compile(r"adb(?:$|[\s,;])", re.IGNORECASE)
 SSH_PORT = 22
 LLM_SERVICE_KIND = "llm-endpoint"
 LLM_SERVICE_SUFFIX = "-llm-endpoint"
@@ -235,10 +242,14 @@ class _Builder:
             for section in sg.groups:
                 group = section.heading[3:].strip()
                 for j, row in enumerate(section.rows):
-                    ip = row.cells.get("IP")
-                    host = self._attach("server_groups", row.host, [ip] if _is_ipv4(ip) else [], (2, n))
+                    ip, _note = vault_notes.split_cell(row.cells.get("IP"))
+                    if ip is not None and not _is_ipv4(ip):
+                        raise BuildError(
+                            "a vault IP cell must be '-' or an IPv4 address, optionally followed by a note"
+                        )
+                    host = self._attach("server_groups", row.host, [ip] if ip else [], (2, n))
                     host.row = (section, row, j)
-                    if _is_ipv4(ip):
+                    if ip is not None:
                         host.ips["server_groups"] = ip
                     host.groups["server_groups"] = group
                     n += 1
@@ -467,6 +478,10 @@ class _Builder:
             return
         _section, row, index = h.row
         cells = {k: v for k, v in row.cells.items() if k not in DERIVED_VAULT_COLUMNS}
+        for col in vault_notes.NOTE_COLUMNS:  # P2-D5: the verbatim note after the derived value
+            _value, note = vault_notes.split_cell(row.cells.get(col))
+            if note is not None:
+                cells[col] = note
         out["vault_row"] = {"cells": cells, "sort_order": (index + 1) * 10}
         role = next((cells[c] for c in ROLE_COLUMNS if c in cells), None)
         if role:
@@ -478,7 +493,7 @@ class _Builder:
             "comment_before": [],
         }
         # B7:b3r - the adb row follows the vault Access cell alone (an ssh-sudo row may already be there)
-        adb = cells.get("Access", "").split(",")[0].strip() == "adb"
+        adb = _ADB_ACCESS.match(cells.get("Access", "").strip()) is not None
         if adb and not any(a["protocol"] == "adb" for a in out["access"]):
             out["access"].append(
                 {

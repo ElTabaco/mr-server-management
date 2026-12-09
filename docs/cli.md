@@ -88,8 +88,10 @@ config, ssh-sudo and servers.yaml: a different on-disk hash refuses that artifac
 the others continue) until `--overwrite-hand-edits`; `--adopt` records the current files once (G14). The
 registry is never refused (LOCKED-wins merge). Server-Groups.md: each group's table is a block
 `<!-- msm:begin group=<g> sha256=<hex> -->` ... `<!-- msm:end group=<g> -->`; a body whose hash differs from its
-marker refuses the file; headings, intros and `### host` prose stay hand-written. Known limit (B12-F4): a block
-whose two marker lines were removed is re-parsed as a legacy table and replaced, and `--overwrite-hand-edits`
+marker refuses the file; headings, intros and `### host` prose stay hand-written. A legacy table (no markers) of
+a known group - the vault file before the switch, or a block whose two marker lines were removed - is replaced
+only when its columns and rows equal the database rows; otherwise the file is refused the same way until
+`--overwrite-hand-edits` (B12-F4). Known limit: `--overwrite-hand-edits`
 cannot repair a block whose body is no longer a table - fix such a block by hand (restore the marker lines and a
 table body, or delete the block and its markers so the group's section gets a fresh block), then regenerate.
 

@@ -669,7 +669,9 @@
    "vault_row": {
     "cells": {
      "Access": "password",
-     "Role/Status": "LLM fallback, idle"
+     "Role/Status": "LLM fallback, idle",
+     "IP": "(DHCP, hostname `delta-box`)",
+     "User": "(example administrators)"
     },
     "sort_order": 20
    },
@@ -798,7 +800,8 @@
    "vault_row": {
     "cells": {
      "Access": "ssh key, sudo",
-     "Role/Status": "media player"
+     "Role/Status": "media player",
+     "IP": "(wlx1 Wi-Fi, DHCP, hostname `epsilon-box`)"
     },
     "sort_order": 10
    },
@@ -858,8 +861,10 @@
    },
    "vault_row": {
     "cells": {
-     "Access": "adb",
-     "Role/Status": "media stick"
+     "Access": "ADB key `/opt/example/adb/example-key`, port 5555 (example)",
+     "Role/Status": "media stick",
+     "IP": "(eth0)",
+     "User": "(ADB, no user)"
     },
     "sort_order": 20
    },
@@ -957,7 +962,8 @@
    "vault_row": {
     "cells": {
      "Access": "ssh key, sudo",
-     "Role/Status": "lab container host"
+     "Role/Status": "lab container host",
+     "IP": "(wlan7, hostname `eta-box`) = eta-box, lab container host"
     },
     "sort_order": 10
    },
