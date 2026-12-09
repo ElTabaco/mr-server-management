@@ -48,7 +48,13 @@ Data: [host_lock and lock_audit](data-model.md#lock-tables) · routes: [API lock
 9. **Audit cursor** `state_dir/audit-cursor.json` = `{dev, ino, offset, prefix_sha256}`: a push sends only complete
    lines after `offset` and advances the cursor per acknowledged batch. Inode changed, file shorter or prefix hash
    different -> nothing is pushed, exit 1 `audit-cursor-mismatch`; `inventory lock audit-reconcile [--apply]`
-   pushes the lines the database lacks (hosts it knows only) and sets the cursor to EOF.
+   pushes the lines the database lacks (hosts it knows only) and sets the cursor to EOF. No cursor yet (the
+   first sync after the switch, G14 step 9): when `migration.switched` is true and the database already holds
+   every complete audit.log line, the sync sets the cursor to EOF itself (`audit cursor set to the end of
+   audit.log` on stderr, `pushed: 0`); when any line is missing it pushes nothing, writes no cursor and exits 1
+   with `no audit cursor and <n> audit.log line(s) the database lacks` -> `audit-reconcile` (report), then
+   `--apply`. Before the switch (or after an unswitch, which archives the cursor) the sync never sets one
+   (exit 1 `no audit cursor (migration not switched)`).
 10. **Delete flow** (`inventory delete HOST --force`): see [decommission](decommission.md#the-delete-flow).
 11. **Rename flow** (`inventory rename OLD NEW`): sync must succeed, API rename, regenerate with `renames`;
     old-name audit lines stay (history, before the cursor).
@@ -79,7 +85,7 @@ read-only. Exceptions (`lock_exception`) need a non-blank authorization text for
 | `state_dir/pending-purge.json` | delete flow | terms of a delete whose purge is not finished (0600) |
 | `state_dir/generated.json` | generate | sha256 of every artifact written or adopted (hand-edit detection) |
 | `state_dir/cache/snapshot.json` | reads | offline cache (`STALE` warning) |
-| `state_dir/backups/<artifact>/` | atomic write | last 10 versions per artifact (0700/0600) |
+| `state_dir/backups/<artifact>/` | atomic write | last 10 versions per artifact (`backups/` and `<artifact>/` 0700, files 0600) |
 
 ## Unswitch and the D4 exception
 

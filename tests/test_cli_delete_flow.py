@@ -211,7 +211,8 @@ def test_offline_is_exit_4_and_nothing_changes(tmp_path):
 
 def test_a_failed_sync_refuses_the_delete_with_exit_4(api, tmp_path):
     url, admin = api
-    paths = _setup(tmp_path)  # no audit cursor -> the sync cannot push -> exit 1
+    paths = _setup(tmp_path)  # no audit cursor + a line the database lacks -> the sync refuses -> exit 1
+    _append(paths, {"ts": "2026-12-08T02:00:00Z", "action": "note", "host": DELTA, "by": "core"})
     code, _out, err = _run(tmp_path, url, ["delete", DELTA, "--force"], paths)
     assert code == 4 and "sync" in err
     assert admin.execute("SELECT count(*) FROM host WHERE name = %s", (DELTA,)).fetchone()[0] == 1

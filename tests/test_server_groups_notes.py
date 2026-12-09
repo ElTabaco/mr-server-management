@@ -290,3 +290,28 @@ def test_a_render_refusal_never_names_a_value():
     with pytest.raises(RenderError) as info:
         render_server_groups(snap, LEGACY)
     assert "moved" not in str(info.value) and "192.0.2" not in str(info.value)
+
+
+# ---------------------------------------------------------------- P2-D5 review R1: blank notes
+
+
+@pytest.mark.parametrize("column", ["IP", "User"])
+@pytest.mark.parametrize("note", ["", " ", "(wlan9) ", "(wlan9)\t", "\u00a0"])
+@pytest.mark.parametrize("overwrite", [False, True])
+def test_a_blank_note_or_one_ending_in_whitespace_is_a_named_render_error(column, note, overwrite):
+    """R1: such a note cannot survive the markdown cell (the parser strips the cell), so it is refused with
+    its own reason - before: the generic 'output re-parses to a different table' - and never as a hand edit
+    (--overwrite-hand-edits cannot write it either)."""
+    snap = copy.deepcopy(EXPECTED)
+    _host(snap, "mr-epsilon-device")["vault_row"]["cells"][column] = note
+    with pytest.raises(RenderError, match=rf"^group media: a vault {column} note must not be blank") as info:
+        render_server_groups(snap, GENERATED, overwrite=overwrite)
+    assert not isinstance(info.value, HandEditError)
+    assert "wlan9" not in str(info.value) and "epsilon" not in str(info.value)
+
+
+def test_a_note_with_leading_whitespace_still_round_trips():
+    snap = copy.deepcopy(EXPECTED)
+    _host(snap, "mr-epsilon-device")["vault_row"]["cells"]["IP"] = " (wlan9)"
+    text = render_server_groups(snap, GENERATED, overwrite=True).text
+    assert _cells(text)["mr-epsilon-device"]["IP"] == "192.0.2.40  (wlan9)"

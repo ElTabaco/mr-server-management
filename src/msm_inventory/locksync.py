@@ -5,8 +5,10 @@ sync(ctx), in this order (rule 6; any Offline -> exit 4 at once, what is done st
       the name, aliases and former names - B10:n1) exists, finish rule 10 steps 4-7 (complete_purge);
   (b) replay the offline relock queue in qseq order (lockops.replay_queue; a 404 host-not-found drops the
       entry with the name-free notice `dropped queued relock qseq=<n> (host deleted)`; other errors keep it);
-  (c) push the audit.log lines after the cursor (push_audit; a missing cursor or a cursor mismatch pushes
-      NOTHING and makes the exit code 1 - `audit-cursor-mismatch`);
+  (c) push the audit.log lines after the cursor (push_audit; a cursor mismatch pushes NOTHING and makes the
+      exit code 1 - `audit-cursor-mismatch`; without a cursor - the first sync after the switch - the cursor
+      is set to EOF when migration.switched is true and the database holds every complete line, else nothing
+      is pushed, no cursor is written and the exit code is 1 with the reason and the audit-reconcile remedy);
   (d) every host UNLOCKED in the database whose local entry is not UNLOCKED for the same task (LOCKED,
       absent, other task) -> API relock by "lock-sync" (LOCKED wins);
   (e) regen.after_write: all 5 artifacts (registry merged under the flock, rule 3).
@@ -127,6 +129,9 @@ def _write_cursor(ctx, st: os.stat_result | None, data: bytes, offset: int) -> N
         "prefix_sha256": hashlib.sha256(data[:offset]).hexdigest(),
     }
     path = _cursor_path(ctx)
+    if not os.path.isdir(ctx.config.state_dir):  # a missing state_dir is created 0700 (as offline.save does)
+        os.makedirs(ctx.config.state_dir, mode=0o700, exist_ok=True)
+        os.chmod(ctx.config.state_dir, 0o700)
     atomic.write(
         path,
         json.dumps(cur, sort_keys=True) + "\n",
@@ -164,11 +169,41 @@ def _push(ctx, entries: list[tuple[int, dict, str]], st, data: bytes) -> int:
     return pushed
 
 
+def _switched(ctx) -> bool:
+    return (ctx.client().get("/settings/migration.switched") or {}).get("value") is True
+
+
+def _first_cursor(ctx, st: os.stat_result | None, data: bytes) -> None:
+    """No cursor yet (right after the switch, G14): the database already holds every audit.log line -> the
+    cursor goes to EOF (what `audit-reconcile --apply` does when it has 0 lines to push); any line the
+    database lacks -> refused, nothing pushed, no cursor (the owner runs audit-reconcile). Before the switch
+    (or after an unswitch, which archives the cursor) nothing is set: the cursor is switched-install state."""
+    if st is None:
+        raise SyncError("no audit cursor: run `inventory lock audit-reconcile --apply` once")
+    if not _switched(ctx):
+        raise SyncError(
+            "no audit cursor (migration not switched): run `inventory lock audit-reconcile --apply` once"
+        )
+    entries = _entries(data)
+    have = _known(ctx, [k for _e, _l, k in entries])
+    missing = sum(1 for e in entries if e[2] not in have)
+    if missing:
+        raise SyncError(
+            f"no audit cursor and {missing} audit.log line(s) the database lacks: run"
+            " `inventory lock audit-reconcile` (report), then `inventory lock audit-reconcile --apply`"
+        )
+    _write_cursor(ctx, st, data, len(_complete(data)))
+    print("inventory: audit cursor set to the end of audit.log (the database holds every line)", file=ctx.err)
+
+
 def push_audit(ctx, paths: lockops.Paths) -> int:
     """Rule 9: push the complete lines after the cursor. Returns the number of stored lines."""
     with lockops.flock(paths):
         data, st = _read_audit(paths)
     cur = _read_cursor(ctx)
+    if cur is None:
+        _first_cursor(ctx, st, data)
+        return 0
     _check_cursor(cur, st, data)
     offset = cur["offset"] if cur else 0
     entries = [e for e in _entries(data) if e[0] > offset]

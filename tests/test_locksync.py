@@ -11,6 +11,7 @@ import io
 import json
 import os
 import shutil
+import stat
 from pathlib import Path
 
 import pytest
@@ -241,13 +242,56 @@ def test_a_cursor_mismatch_pushes_nothing(api, tmp_path, change):
     assert _audit_rows(admin) == rows and _cursor(tmp_path) == before
 
 
-def test_without_a_cursor_sync_pushes_nothing(api, tmp_path):
+def test_without_a_cursor_and_a_line_the_database_lacks_sync_refuses_and_pushes_nothing(api, tmp_path):
+    url, admin = api
+    paths = _setup(tmp_path)
+    assert run(tmp_path, url, ["migration", "switch"], paths)[0] == 0
+    _append(paths, {"ts": "2026-12-08T02:00:00Z", "action": "relock", "host": ALPHA, "by": "omega"})
+    rows = _audit_rows(admin)
+    code, out, err = run(tmp_path, url, ["lock", "sync"], paths)
+    assert code == 1
+    assert "no audit cursor and 1 audit.log line(s) the database lacks" in err
+    assert "`inventory lock audit-reconcile` (report), then `inventory lock audit-reconcile --apply`" in err
+    assert ALPHA not in err and "pushed: 0" in out
+    assert _audit_rows(admin) == rows and not (tmp_path / "state" / "audit-cursor.json").exists()
+
+
+def test_without_a_cursor_the_first_sync_sets_it_when_the_database_holds_every_line(api, tmp_path):
+    """G14 follow-up: right after the switch the database holds every audit.log line (G12 import) and no
+    cursor exists; the first sync sets the cursor to EOF (what `audit-reconcile --apply` would do: 0 lines to
+    push) instead of failing until someone runs audit-reconcile by hand."""
+    url, admin = api
+    paths = _setup(tmp_path)
+    assert run(tmp_path, url, ["migration", "switch"], paths)[0] == 0
+    rows = _audit_rows(admin)
+    code, out, err = run(tmp_path, url, ["lock", "sync"], paths)
+    assert code == 0, err
+    assert "pushed: 0" in out
+    assert "audit cursor set to the end of audit.log (the database holds every line)" in err
+    cur = _cursor(tmp_path)
+    st = _audit_path(paths).stat()
+    assert (cur["offset"], cur["ino"], cur["dev"]) == (st.st_size, st.st_ino, st.st_dev)
+    assert _audit_rows(admin) == rows
+    assert stat.S_IMODE((tmp_path / "state" / "audit-cursor.json").stat().st_mode) == 0o600
+    _append(paths, {"ts": "2026-12-08T02:00:00Z", "action": "note", "host": ALPHA, "by": "core"})
+    code, out, err = run(tmp_path, url, ["lock", "sync"], paths)
+    assert code == 0, err
+    assert "pushed: 1" in out and "audit cursor set" not in err
+    assert _audit_rows(admin) == rows + 1
+
+
+def test_before_the_switch_a_sync_without_a_cursor_never_sets_one(api, tmp_path):
+    """The cursor is runtime state of a switched install (an unswitch archives it, c4-e2): while
+    migration.switched is false the sync only reports the missing cursor, so a second unswitch stays a
+    no-op."""
     url, admin = api
     paths = _setup(tmp_path)
     rows = _audit_rows(admin)
-    code, _out, err = run(tmp_path, url, ["lock", "sync"], paths)
-    assert code == 1 and "audit-reconcile" in err
-    assert _audit_rows(admin) == rows
+    code, out, err = run(tmp_path, url, ["lock", "sync"], paths)
+    assert code == 1
+    assert "no audit cursor (migration not switched)" in err and "audit-reconcile --apply" in err
+    assert "pushed: 0" in out and "audit cursor set" not in err
+    assert _audit_rows(admin) == rows and not (tmp_path / "state" / "audit-cursor.json").exists()
 
 
 def test_reconcile_pushes_only_lines_of_db_hosts_and_sets_the_cursor_to_eof(api, tmp_path):
