@@ -62,7 +62,14 @@ class Client:
     def __repr__(self) -> str:  # never show the token
         return f"Client({self._url!r})"
 
-    def request(self, method: str, path: str, body: object = None, query: dict | None = None) -> object:
+    def request(
+        self,
+        method: str,
+        path: str,
+        body: object = None,
+        query: dict | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> object:
         url = f"{self._url}/v1{path}"
         if query:
             url += "?" + urllib.parse.urlencode(query)
@@ -70,6 +77,9 @@ class Client:
         req = urllib.request.Request(url, data=data, method=method)  # noqa: S310 - scheme checked in config
         req.add_header("Authorization", f"Bearer {self._token}")
         req.add_header("Accept", "application/json")
+        for key, value in (headers or {}).items():  # T35: If-Match of PUT /v1/llm/{name}
+            if key.lower() != "authorization":
+                req.add_header(key, value)
         if data is not None:
             req.add_header("Content-Type", "application/json")
         try:
