@@ -5,7 +5,8 @@
 #   {"format":"msm-survey/1","host":H,"at":UTC,"kind":K,"facts":{...}}
 # kinds: os, hardware, interface (one per interface), storage (one per mounted filesystem), export (one per
 # /etc/exports line, when readable), service (running systemd services), listen (TCP listeners, no process
-# names), container (names, when podman/docker answer without privileges). A missing tool or an unreadable
+# names), container (names, when podman/docker answer without privileges; podman only where the caller's
+# container storage exists already - B15:s1). A missing tool or an unreadable
 # file gives null facts; the script never fails because of one.
 # READ-ONLY: stdout only, no sudo, no installs, no state changes, no files written (stderr of every probe goes
 # to /dev/null). tests/test_survey_scripts.py enforces this rule statically and by a run.
@@ -152,7 +153,19 @@ else
 fi
 
 # ---------------------------------------------------------------- containers (names only, when permitted)
+# B15:s1: every rootless podman command initialises the caller's storage, database and a pause process, so
+# podman runs only where its storage already exists for this user (test -d only, nothing is created).
+podman_ready() {
+    if [ "$(id -u 2>/dev/null)" = "0" ]; then
+        [ -d /var/lib/containers/storage ]
+    else
+        [ -d "${XDG_DATA_HOME:-$HOME/.local/share}/containers/storage" ]
+    fi
+}
 for TOOL in podman docker; do
+    if [ "$TOOL" = podman ] && ! podman_ready; then
+        continue
+    fi
     if has "$TOOL"; then
         "$TOOL" ps --format '{{.Names}}' 2>/dev/null | while read -r NAME; do
             [ -n "$NAME" ] && emit container "\"engine\":$(js "$TOOL"),\"name\":$(js "$NAME")"

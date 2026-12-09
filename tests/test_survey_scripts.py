@@ -256,3 +256,53 @@ def test_adb_survey_without_adb_or_device_fails_closed(tmp_path):
 def test_adb_survey_needs_a_serial(tmp_path):
     res, _changed = _run_copy(tmp_path, ADB_SURVEY, [], {})
     assert res.returncode == 2
+
+
+# ---------------------------------------------------------------- B15:s1 rootless podman creates state
+
+
+def _fake_engine_path(tmp: Path, uid: int) -> tuple[Path, Path]:
+    """A bin dir with a fake `podman` that logs every call and a fake `id` answering UID (no real podman)."""
+    bin_dir = tmp / "enginebin"
+    bin_dir.mkdir()
+    log = tmp / "podman.log"
+    podman = bin_dir / "podman"
+    podman.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{log}"\necho omega-box-app\n', encoding="utf-8")
+    podman.chmod(0o500)
+    ident = bin_dir / "id"
+    ident.write_text(f'#!/bin/sh\n[ "$1" = "-u" ] && echo {uid} && exit 0\nexit 1\n', encoding="utf-8")
+    ident.chmod(0o500)
+    return bin_dir, log
+
+
+def test_b15_s1_podman_is_never_run_where_its_storage_does_not_exist(tmp_path):
+    """Every rootless podman command initialises the user's storage + a pause process: the survey must not."""
+    bin_dir, log = _fake_engine_path(tmp_path, 1000)
+    env = {"PATH": f"{bin_dir}:/usr/bin:/bin"}
+    res, changed = _run_copy(tmp_path, HOST_SURVEY, [], env)
+    assert res.returncode == 0, res.stderr
+    assert not log.exists()
+    found = [d for d in _validate(res.stdout) if d["kind"] == "container"]
+    assert not [d for d in found if d["facts"]["engine"] == "podman"]
+
+
+def test_b15_s1_podman_is_run_where_the_users_storage_exists(tmp_path):
+    bin_dir, log = _fake_engine_path(tmp_path, 1000)
+    (tmp_path / "home" / ".local" / "share" / "containers" / "storage").mkdir(parents=True)
+    env = {"PATH": f"{bin_dir}:/usr/bin:/bin"}
+    res, _changed = _run_copy(tmp_path, HOST_SURVEY, [], env)
+    assert res.returncode == 0, res.stderr
+    assert log.read_text(encoding="utf-8").startswith("ps ")
+    names = [d["facts"]["name"] for d in _validate(res.stdout) if d["kind"] == "container"]
+    assert "omega-box-app" in names
+
+
+def test_b15_s1_root_uses_the_system_storage_path(tmp_path):
+    """uid 0: only /var/lib/containers/storage counts (absent in this container), the user's dir does not."""
+    if os.path.isdir("/var/lib/containers/storage"):
+        pytest.skip("this host has a system container storage")
+    bin_dir, log = _fake_engine_path(tmp_path, 0)
+    (tmp_path / "home" / ".local" / "share" / "containers" / "storage").mkdir(parents=True)
+    res, _changed = _run_copy(tmp_path, HOST_SURVEY, [], {"PATH": f"{bin_dir}:/usr/bin:/bin"})
+    assert res.returncode == 0, res.stderr
+    assert not log.exists()

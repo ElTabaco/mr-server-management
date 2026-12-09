@@ -199,3 +199,77 @@ def test_rollback_reports_an_orphan_sync_job(api, tmp_path):
     res = lay.rollback(_env(url))
     assert res.returncode == 1 and "inventory lock sync" in res.stderr
     assert _switched(admin) is False
+
+
+# ---------------------------------------------------------------- B15 rework
+
+
+def _blocks(lay: Layout, jobs: list[dict]) -> None:
+    (lay.hermes.parent / "fake-hermes.format").write_text("blocks\n", encoding="utf-8")
+    (lay.hermes.parent / "fake-hermes.jobs.json").write_text(json.dumps(jobs), encoding="utf-8")
+
+
+SYNC_JOB = {"name": "msm-lock-sync", "script": "msm-lock-sync.sh"}
+
+
+def test_b15_i4_rollback_finds_an_orphan_sync_job_in_the_real_list_format(api, tmp_path):
+    """The real `hermes cron list` prints one block per job (id line + Name:/Script: lines, no command text):
+    an orphan sync job is still found by its fixed name (G14 step 6 creates it as `msm-lock-sync`)."""
+    url, admin = api
+    lay = Layout(tmp_path)
+    _switch(lay, url, admin)
+    _blocks(lay, [{"id": "omega01", **SYNC_JOB}, {"id": "omega02", **SYNC_JOB}])
+    res = lay.rollback(_env(url))
+    assert res.returncode == 1 and "msm-lock-sync" in res.stderr, res.stdout + res.stderr
+    log = (lay.hermes.parent / "fake-hermes.log").read_text(encoding="utf-8").splitlines()
+    assert "cron remove omega01" in log and "cron remove omega02" not in log
+
+
+def test_b15_i4_rollback_with_the_real_list_format_and_only_the_recorded_job(api, tmp_path):
+    url, admin = api
+    lay = Layout(tmp_path)
+    before = _switch(lay, url, admin)
+    _blocks(lay, [{"id": "omega01", **SYNC_JOB}, {"id": "omega03", "name": "eta-backup-box"}])
+    res = lay.rollback(_env(url))
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert lay.snapshot() == before
+    jobs = json.loads((lay.hermes.parent / "fake-hermes.jobs.json").read_text(encoding="utf-8"))
+    assert [j["id"] for j in jobs] == ["omega03"]
+
+
+def test_b15_i5_the_installed_tools_run_by_their_own_interpreters(api, tmp_path):
+    """B14-D1 proven end to end: the wrapper run through its shebang (/usr/bin/python3, no PyYAML here)
+    re-execs under the installed venv for unlock + relock (both regenerate servers.yaml), and the installed
+    launcher (pinned to the venv python) generates llm_registry - no test interpreter involved."""
+    url, admin = api
+    lay = Layout(tmp_path)
+    assert lay.pre_switch_copy().returncode == 0
+    assert lay.install().returncode == 0
+    venv_python = str(lay.prefix / "venv" / "bin" / "python")
+    assert lay.server_lock.read_text(encoding="utf-8").startswith("#!/usr/bin/python3\n")
+    launcher = (lay.prefix / "bin" / "inventory").read_text(encoding="utf-8")
+    assert f"exec {venv_python} -c " in launcher  # the launcher's interpreter is pinned to the venv
+    lay.write_config(allow_live_write=True)
+    assert _cli(lay, url, ["generate", "all", "--live", "--adopt"])[0] == 0
+    env = {"SERVER_LOCK_DIR": str(lay.lock), **_env(url)}
+    res = run_tool(
+        "server-lock",
+        [str(lay.server_lock), "unlock", GAMMA, "--task", "omega", "--authorization", "ok"],
+        env,
+        lay.tmp,
+    )
+    assert res.returncode == 0 and "Traceback" not in res.stderr, res.stderr
+    assert lay.check(GAMMA).returncode == 0
+    res = run_tool("server-lock", [str(lay.server_lock), "relock", GAMMA], env, lay.tmp)
+    assert res.returncode == 0 and "Traceback" not in res.stderr, res.stderr
+    assert lay.check(GAMMA).returncode == 3
+    out = lay.tmp / "gen-out"
+    out.mkdir()
+    res = run_tool(
+        "stub",
+        [str(lay.prefix / "bin" / "inventory"), "generate", "llm-registry", "--out-dir", str(out)],
+        {**_env(url), "MSM_CONFIG": str(lay.config)},
+        lay.tmp,
+    )
+    assert res.returncode == 0, res.stderr
+    assert (out / "servers.yaml").stat().st_size > 0

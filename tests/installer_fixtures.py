@@ -33,6 +33,26 @@ with open(log, "a", encoding="utf-8") as fh:
     fh.write(" ".join(sys.argv[1:]) + "\\n")
 jobs = json.load(open(store, encoding="utf-8")) if os.path.exists(store) else []
 args = sys.argv[1:]
+fmt = os.path.join(here, "fake-hermes.format")
+if args[:2] == ["cron", "list"] and os.path.exists(fmt) and open(fmt).read().strip() == "blocks":
+    # the layout of the real `hermes cron list`: a box header, then one block per job - `<id> [state]` and
+    # labelled lines; a no-agent job shows its NAME and SCRIPT file, never a command text (B15:i4)
+    print()
+    print("\u250c" + "\u2500" * 40 + "\u2510")
+    print("\u2502  Scheduled Jobs (" + str(len(jobs)) + ": active)" + " " * 14 + "\u2502")
+    print("\u2514" + "\u2500" * 40 + "\u2518")
+    print()
+    for j in jobs:
+        print("  " + j["id"] + " [active]")
+        print("    Name: " + j.get("name", "(none)"))
+        print("    Schedule: every 15m")
+        print("    Repeat: forever")
+        print("    Next run: 2026-12-09T00:15:00+00:00")
+        print("    Deliver: local")
+        print("    Script: " + j.get("script", "(none)"))
+        print("    Mode: no-agent")
+        print()
+    sys.exit(0)
 if args[:2] == ["cron", "list"]:
     for j in jobs:
         print(j["id"] + "  every 15m  " + j["command"])

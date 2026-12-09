@@ -33,6 +33,12 @@ failed (nothing changed), 4 API offline during --rollback (switched not reset).
     cron clean, switched false. A second --rollback changes nothing.
 --drop-pre-switch DIR
     Removes DIR only when it verifies against its manifest (decommission / final switch).
+--dry-run belongs to install only; with --pre-switch-copy, --drop-pre-switch or --rollback it is exit 2 before
+anything happens (B15:i1). --pre-switch-copy reads every source once under the lock flock and checks the
+bytes it copies (B15:i2). --rollback step (1) also refuses (3) a copy whose registry holds an UNLOCKED host
+(B15:i2) and a config whose artifact paths differ from the manifest's (B15:i3). The cron job of G14 step 6
+has the fixed name and script name `msm-lock-sync`; step (3) finds a leftover job by that name or by the
+command text in any `hermes cron list` layout (B15:i4).
 Manifest verification ignores exactly DIR/cron-id (written after the manifest, c4-e6) and the DIR/unswitch-*
 archives of earlier rollbacks.
 """
@@ -70,6 +76,7 @@ SIBLING = {"server_lock": "server-lock.msm.json", "server_registry": "server-reg
 MANIFEST, CRON_ID, ARCHIVE = "manifest.json", "cron-id", "unswitch-"
 STATE_FILES = ("queue", "pending-purge.json", "audit-cursor.json", "generated.json")
 SYNC_COMMAND = "inventory lock sync"
+SYNC_JOB_NAME = "msm-lock-sync"  # B15:i4: the fixed name (and script name) G14 step 6 gives the cron job
 MARKER = b"mr-server-management"
 LOCK_TIMEOUT = 30.0
 
@@ -160,12 +167,17 @@ def artifact_paths(cfg):
 
 def registry_hosts(path):
     """[(name, state)] of a server-lock registry (the inventory's own parser)."""
+    return registry_hosts_of(read(path))
+
+
+def registry_hosts_of(data):
+    """[(name, state)] of the registry BYTES (B15:i2: the check runs on the bytes that are copied)."""
     if SRC not in sys.path:
         sys.path.insert(0, SRC)
     from msm_inventory.parsers import ParseError, lock_registry  # noqa: PLC0415 - the checkout's package
 
     try:
-        reg = lock_registry.parse(read(path).decode("utf-8"))
+        reg = lock_registry.parse(data.decode("utf-8"))
     except (ParseError, UnicodeDecodeError) as exc:
         raise Stop(EXIT_REFUSED, f"the lock registry does not parse ({type(exc).__name__})") from None
     return [(h["name"], h.get("state") or "LOCKED") for h in reg.hosts]
@@ -211,10 +223,14 @@ def pre_switch_copy(args):
     for role, path in sources.items():
         if not os.path.isfile(path):
             raise Stop(EXIT_REFUSED, f"source missing: {role}")
+    # B15:i2: every source is read ONCE, under the lock flock (no unlock can land in between), and the checks
+    # below run on exactly the bytes that are written into the copy
+    with flock(os.path.dirname(sources["lock_registry"])):
+        taken = {role: (read(path), os.stat(path)) for role, path in sources.items()}
     for role in TOOLS:
-        if is_wrapper(read(sources[role])):
+        if is_wrapper(taken[role][0]):
             raise Stop(EXIT_REFUSED, f"{role} is already a wrapper: the original is gone (copy refused)")
-    unlocked = sum(1 for _n, state in registry_hosts(sources["lock_registry"]) if state != "LOCKED")
+    unlocked = unlocked_count(taken["lock_registry"][0])
     if unlocked:
         raise Stop(EXIT_REFUSED, f"{unlocked} host(s) UNLOCKED: relock first (the copy must be all-LOCKED)")
     os.makedirs(os.path.dirname(directory), exist_ok=True)
@@ -224,7 +240,7 @@ def pre_switch_copy(args):
     try:
         for role in ROLES:
             src = sources[role]
-            data, st = read(src), os.stat(src)
+            data, st = taken[role]
             fd = os.open(os.path.join(directory, role), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(fd, "wb") as fh:
                 fh.write(data)
@@ -254,6 +270,10 @@ def pre_switch_copy(args):
         raise
     print(f"pre-switch copy: {len(files)} files + manifest")
     return EXIT_OK
+
+
+def unlocked_count(registry):
+    return sum(1 for _n, state in registry_hosts_of(registry) if state != "LOCKED")
 
 
 def drop_pre_switch(args):
@@ -490,9 +510,13 @@ def remove_cron(directory, binary):
     if code != 0:
         problems.append(f"`hermes cron list` failed (exit {code})")
     elif (cron_id and cron_id in listing.split()) or any(
-        SYNC_COMMAND in line for line in listing.splitlines()
+        SYNC_COMMAND in line or SYNC_JOB_NAME in line for line in listing.splitlines()
     ):
-        problems.append(f"a cron job running `{SYNC_COMMAND}` is still listed: remove it by hand")
+        # format-agnostic (B15:i4): the real `hermes cron list` prints a block per job whose Name: / Script:
+        # lines carry the job's fixed name, an older one-line layout the command text - either line matches
+        problems.append(
+            f"a lock sync cron job (`{SYNC_JOB_NAME}` / `{SYNC_COMMAND}`) is still listed: remove it by hand"
+        )
     return problems
 
 
@@ -601,6 +625,17 @@ def final_check(manifest, cfg, problems):
     return problems
 
 
+def check_copy(manifest, directory, cfg):
+    """Step 1 (before any change): the copy is all-LOCKED (B15:i2) and the config names exactly the files the
+    copy was taken from (B15:i3) - else Stop(3)."""
+    targets = artifact_paths(cfg)
+    if any(os.path.abspath(targets[r]) != os.path.abspath(manifest[r]["path"]) for r in ARTIFACTS):
+        raise Stop(EXIT_REFUSED, "the config does not name the files of the pre-switch copy (unchanged)")
+    unlocked = unlocked_count(read(os.path.join(directory, "lock_registry")))
+    if unlocked:
+        raise Stop(EXIT_REFUSED, f"the pre-switch copy holds {unlocked} UNLOCKED host(s) (nothing changed)")
+
+
 def rollback(args):
     missing = [n for n in ("pre_switch", "config", "prefix", "hermes_bin") if not getattr(args, n)]
     if missing:
@@ -610,6 +645,7 @@ def rollback(args):
     directory, config = os.path.abspath(args.pre_switch), os.path.abspath(args.config)
     manifest = verify(directory)  # (1)
     cfg = load_config(config)
+    check_copy(manifest, directory, cfg)  # (1) still: nothing has changed yet
     set_live_write_false(config)  # (2)
     problems = remove_cron(directory, os.path.abspath(args.hermes_bin))  # (3)
     restore_tools(manifest, directory)  # (4)
@@ -655,8 +691,10 @@ def main(argv=None):
         return EXIT_USAGE if exc.code else EXIT_OK
     modes = [m for m in (args.pre_switch_copy, args.drop_pre_switch, args.rollback) if m]
     try:
-        if len(modes) > 1 or (modes and args.dry_run and not args.prefix):
+        if len(modes) > 1:
             raise Stop(EXIT_USAGE, "choose one of --pre-switch-copy, --drop-pre-switch, --rollback, install")
+        if modes and args.dry_run:  # B15:i1: a preview must never perform a real change
+            raise Stop(EXIT_USAGE, "--dry-run is for install only (never with a copy, drop or rollback)")
         if args.pre_switch_copy:
             return pre_switch_copy(args)
         if args.drop_pre_switch:

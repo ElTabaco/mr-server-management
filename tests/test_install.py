@@ -268,3 +268,180 @@ def test_b14_d1_check_and_relock_work_under_an_interpreter_without_pyyaml(lay):
     )
     assert res.returncode == 0 and "Traceback" not in res.stderr, res.stderr
     assert run("check", ALPHA, "-q").returncode == 3  # never 0 for a locked one
+
+
+# ---------------------------------------------------------------- B15 rework
+
+
+def _state(lay) -> tuple:
+    """What a mode could change: tools, artifacts, config, the pre-switch dir, prefix, the hermes log."""
+    pre = sorted(os.listdir(lay.pre)) if lay.pre.exists() else None
+    log = lay.hermes.parent / "fake-hermes.log"
+    return (
+        lay.snapshot(),
+        lay.config.read_bytes(),
+        pre,
+        lay.prefix.exists() and sorted(os.listdir(lay.prefix)),
+        log.exists(),
+    )
+
+
+def _rollback_args(lay) -> list[str]:
+    return [
+        "--rollback",
+        "--pre-switch",
+        str(lay.pre),
+        "--config",
+        str(lay.config),
+        "--prefix",
+        str(lay.prefix),
+        "--hermes-bin",
+        str(lay.hermes),
+        "--authorization",
+        "owner: omega preview",
+    ]
+
+
+@pytest.mark.parametrize("mode", ["rollback", "drop-pre-switch", "pre-switch-copy"])
+def test_b15_i1_dry_run_with_any_mode_is_exit_2_and_changes_nothing(lay, mode):
+    """--dry-run must never perform a real change: with --prefix given (which --rollback requires) every
+    non-install mode is refused before anything happens."""
+    if mode != "pre-switch-copy":  # the copy mode needs the originals in place (no copy, no install yet)
+        assert lay.pre_switch_copy().returncode == 0
+        assert lay.install().returncode == 0
+    if mode == "rollback":
+        args = _rollback_args(lay)
+    elif mode == "drop-pre-switch":
+        args = ["--drop-pre-switch", str(lay.pre), "--prefix", str(lay.prefix)]
+    else:
+        args = [
+            "--pre-switch-copy",
+            str(lay.pre),
+            "--config",
+            str(lay.config),
+            "--server-lock",
+            str(lay.server_lock),
+            "--server-registry",
+            str(lay.server_registry),
+            "--prefix",
+            str(lay.prefix),
+        ]
+    before = _state(lay)
+    res = lay.installer([*args, "--dry-run"])
+    assert res.returncode == 2, res.stdout + res.stderr
+    assert "--dry-run" in res.stderr
+    assert _state(lay) == before
+    if mode == "pre-switch-copy":
+        assert not lay.pre.exists()
+
+
+def _reseal(pre: Path, role: str) -> None:
+    """Rewrite the manifest entry of ROLE so that the (changed) copy verifies again."""
+    path = pre / "manifest.json"
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    data = (pre / role).read_bytes()
+    for f in doc["files"]:
+        if f["role"] == role:
+            f["sha256"], f["size"] = hashlib.sha256(data).hexdigest(), len(data)
+    path.write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def test_b15_i2_rollback_refuses_a_copy_with_an_unlocked_host(lay):
+    from installer_fixtures import FIX
+
+    assert lay.pre_switch_copy().returncode == 0
+    assert lay.install().returncode == 0
+    (lay.pre / "lock_registry").write_bytes((FIX / "registry.yaml").read_bytes())  # ALPHA UNLOCKED
+    _reseal(lay.pre, "lock_registry")
+    before = _state(lay)
+    res = lay.installer(_rollback_args(lay))
+    assert res.returncode == 3 and "UNLOCKED" in res.stderr, res.stderr
+    assert ALPHA not in res.stderr
+    assert _state(lay) == before
+
+
+def _load_installer():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("msm_install_b15", INSTALLER)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_b15_i2_the_locked_check_runs_on_the_bytes_that_are_copied(lay, monkeypatch, capsys):
+    """An unlock landing right after the registry was read must not reach the copy: the registry is read once
+    and that read is both checked and copied."""
+    from installer_fixtures import FIX
+
+    inst = _load_installer()
+    reg = lay.lock / "registry.yaml"
+    unlocked = (FIX / "registry.yaml").read_bytes()
+    real_read = inst.read
+
+    def read(path):
+        data = real_read(path)
+        if os.path.realpath(path) == os.path.realpath(reg):
+            reg.write_bytes(unlocked)  # a concurrent unlock right after this read
+        return data
+
+    monkeypatch.setattr(inst, "read", read)
+    code = inst.main(
+        [
+            "--pre-switch-copy",
+            str(lay.pre),
+            "--config",
+            str(lay.config),
+            "--server-lock",
+            str(lay.server_lock),
+            "--server-registry",
+            str(lay.server_registry),
+        ]
+    )
+    if code == 0:
+        from msm_inventory.parsers import lock_registry
+
+        copy = lock_registry.parse((lay.pre / "lock_registry").read_text(encoding="utf-8"))
+        assert {h.get("state") or "LOCKED" for h in copy.hosts} == {"LOCKED"}
+    else:
+        assert code == 3 and not lay.pre.exists()
+
+
+def test_b15_i2_the_registry_is_read_under_the_lock_flock(lay, monkeypatch):
+    import fcntl
+
+    inst = _load_installer()
+    monkeypatch.setattr(inst, "LOCK_TIMEOUT", 0.3)
+    fd = os.open(lay.lock / ".lock", os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        code = inst.main(
+            [
+                "--pre-switch-copy",
+                str(lay.pre),
+                "--config",
+                str(lay.config),
+                "--server-lock",
+                str(lay.server_lock),
+                "--server-registry",
+                str(lay.server_registry),
+            ]
+        )
+    finally:
+        os.close(fd)
+    assert code == 1 and not lay.pre.exists()
+
+
+def test_b15_i3_rollback_refuses_a_config_that_names_other_files(lay):
+    assert lay.pre_switch_copy().returncode == 0
+    assert lay.install().returncode == 0
+    other = lay.tmp / "elsewhere-ssh-sudo"
+    other.write_bytes((lay.live / "ssh-sudo").read_bytes())
+    doc = lay.config_doc()
+    doc["paths"]["ssh_sudo"] = str(other)
+    lay.config.write_text(json.dumps(doc, indent=1) + "\n", encoding="utf-8")
+    before = _state(lay)
+    res = lay.installer(_rollback_args(lay))
+    assert res.returncode == 3 and "pre-switch copy" in res.stderr, res.stderr
+    assert _state(lay) == before
+    assert other.read_bytes() == (lay.live / "ssh-sudo").read_bytes()
