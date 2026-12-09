@@ -10,8 +10,10 @@ Base rules of mr-jellyfin plus this chart's own (B18:c2):
   storage     every PV: reclaim policy Retain, mount options with `hard` and without `soft` (D1); every PV and
               PVC: helm.sh/resource-policy=keep and Argo CD Prune=false,Delete=false
   services    a LoadBalancer has externalTrafficPolicy Local, non-empty loadBalancerSourceRanges and the
-              metallb.io/loadBalancerIPs annotation; the PostgreSQL Services are ClusterIP only; every Service
-              selector and NetworkPolicy podSelector names app.kubernetes.io/component (selects one component)
+              metallb.io/loadBalancerIPs annotation and allocateLoadBalancerNodePorts false; the PostgreSQL
+              Services are ClusterIP only, without externalIPs / loadBalancer* / externalName / nodePort;
+              every Service selector and NetworkPolicy podSelector names app.kubernetes.io/component
+  argo        an Application has no finalizer (no cascading deletion of the storage objects)
   network     a default-deny ingress NetworkPolicy exists
   secrets     the `api` container never gets admin-, grafana- or backup-password (only the migrate
               initContainer does) and no whole Secret through envFrom
@@ -31,6 +33,7 @@ import yaml
 KEEP = {"helm.sh/resource-policy": "keep", "argocd.argoproj.io/sync-options": "Prune=false,Delete=false"}
 COMPONENT = "app.kubernetes.io/component"
 API_FORBIDDEN_KEYS = {"admin-password", "grafana-password", "backup-password"}
+PG_EXTERNAL_FIELDS = ("externalIPs", "loadBalancerIP", "loadBalancerSourceRanges", "externalName")
 WORKLOADS = ("Deployment", "DaemonSet", "StatefulSet", "Job", "ReplicaSet")
 
 
@@ -138,7 +141,17 @@ def _service(name: str, doc: dict) -> list[str]:
         errors.append(f"{name}: PostgreSQL is reachable in the cluster only (ClusterIP, not {kind})")
     if kind == "NodePort" and selector.get(COMPONENT) != "postgres":
         errors.append(f"{name}: NodePort Services are not used (LoadBalancer or ClusterIP)")
+    if selector.get(COMPONENT) == "postgres":
+        for field in PG_EXTERNAL_FIELDS:
+            if spec.get(field):
+                errors.append(f"{name}: PostgreSQL Service must not set {field} (cluster-internal only)")
+        if any("nodePort" in (port or {}) for port in spec.get("ports") or []):
+            errors.append(f"{name}: PostgreSQL Service must not set a nodePort (cluster-internal only)")
     if kind == "LoadBalancer":
+        if spec.get("allocateLoadBalancerNodePorts") is not False:
+            errors.append(
+                f"{name}: LoadBalancer needs allocateLoadBalancerNodePorts false (no NodePort bypass)"
+            )
         if spec.get("externalTrafficPolicy") != "Local":
             errors.append(
                 f"{name}: LoadBalancer needs externalTrafficPolicy Local (source ranges see the client)"
@@ -177,7 +190,7 @@ def _pending(name: str, value: object) -> list[str]:
     return []
 
 
-def check(docs: list[dict]) -> list[str]:
+def check(docs: list[dict], require_default_deny: bool = True) -> list[str]:
     errors: list[str] = []
     for doc in docs:
         kind = doc.get("kind")
@@ -189,12 +202,14 @@ def check(docs: list[dict]) -> list[str]:
             errors += _service(name, doc)
         elif kind == "NetworkPolicy":
             errors += _network_policy(name, doc)
+        if kind == "Application" and (doc.get("metadata") or {}).get("finalizers"):
+            errors.append(f"{name}: no finalizer (a resources-finalizer cascades a deletion to the data)")
         if kind == "StatefulSet" and (doc.get("spec") or {}).get("replicas") != 1:
             errors.append(f"{name}: PostgreSQL runs exactly 1 replica (replicas must be 1)")
         spec = pod_spec(doc)
         if spec:
             errors += _pod(name, doc, spec)
-    if not any(_default_deny(d) for d in docs):
+    if require_default_deny and not any(_default_deny(d) for d in docs):
         errors.append("NetworkPolicy: no default-deny ingress policy (empty podSelector, no ingress rule)")
     return errors
 

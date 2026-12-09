@@ -10,7 +10,8 @@
 # Steps: pg_dump -Fc -> msm-<UTC>.dump.part -> pg_restore --list (readable archive) -> msm-<UTC>.dump.sha256 ->
 # rename to msm-<UTC>.dump -> delete all but the newest KEEP files named exactly msm-YYYYMMDDTHHMMSSZ.dump
 # (and their .sha256; nothing else is ever deleted) -> INSERT one backup_run row (status ok).
-# Any failure: the run's own .part file is removed, one backup_run row with status failed is inserted (best
+# Before the dump, leftovers of killed runs older than a day (msm-<UTC>.dump.part, a msm-<UTC>.dump.sha256 without
+# its dump) are removed. Any failure: the run's own .part file is removed, one backup_run row with status failed is inserted (best
 # effort) and the script exits 1. Exit 0 only when every step succeeded.
 set -euo pipefail
 umask 077
@@ -54,6 +55,17 @@ esac
 KEEP=$((10#$KEEP))
 [ -d "$BACKUP_DIR" ] && [ -w "$BACKUP_DIR" ] || fail "BACKUP_DIR is not a writable directory"
 [ ! -e "$BACKUP_DIR/$name" ] && [ ! -e "$part" ] || fail "$name exists already"
+
+# Leftovers of killed runs (B19:l6), older than a day: msm-<UTC>.dump.part, and msm-<UTC>.dump.sha256 whose dump
+# is gone (failed rename). Exact name patterns only; a fresh file may belong to a job that still runs.
+mapfile -t stale < <(find "$BACKUP_DIR" -maxdepth 1 -type f -mmin +1440 -name 'msm-*.dump.*' -printf '%f\n' | sort)
+for f in "${stale[@]}"; do
+    if [[ "$f" =~ ^msm-[0-9]{8}T[0-9]{6}Z\.dump\.part$ ]] ||
+        { [[ "$f" =~ ^msm-[0-9]{8}T[0-9]{6}Z\.dump\.sha256$ ]] && [ ! -e "$BACKUP_DIR/${f%.sha256}" ]; }; then
+        rm -f -- "${BACKUP_DIR:?}/$f"
+        log "removed stale $f"
+    fi
+done
 
 created_part=1
 pg_dump -Fc --no-password -f "$part" || fail "pg_dump failed"

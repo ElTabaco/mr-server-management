@@ -25,9 +25,11 @@ spec:
       {{- include "msm.selectorLabels" (dict "ctx" . "component" "postgres") | nindent 6 }}
   template:
     metadata:
+      # Selector labels + app only (B19:l1): no version / chart label, so a chart or API release does not
+      # change the pod template and restart the database.
       labels:
-        {{- include "msm.labels" . | nindent 8 }}
-        app.kubernetes.io/component: postgres
+        {{- include "msm.selectorLabels" (dict "ctx" . "component" "postgres") | nindent 8 }}
+        app: {{ $fn }}
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false

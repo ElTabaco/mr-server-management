@@ -209,6 +209,8 @@ def test_t44_storage_values_are_required(chart_tmp, setting, message):
 
 def test_t44_mount_options_must_keep_hard(chart_tmp):
     assert "must contain hard" in fails_with(chart_tmp, "--set", "nfs.mountOptions={nfsvers=4.1,soft}")
+    # B19:l2: with both, the later option wins for NFS - soft is refused whatever else is in the list
+    assert "never soft" in fails_with(chart_tmp, "--set", "nfs.mountOptions={nfsvers=4.1,hard,soft}")
 
 
 # ---------------------------------------------------------------- T45: API Deployment, LB, NetworkPolicy
@@ -350,7 +352,10 @@ def test_t45_api_ingress_lan_and_monitoring_on_8080_only(docs, api):
     assert rule["ports"] == [{"protocol": "TCP", "port": 8080}]
     assert rule["from"] == [
         {"ipBlock": {"cidr": "192.0.2.0/24"}},
-        {"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "monitoring"}}},
+        {
+            "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "monitoring"}},
+            "podSelector": {"matchLabels": {"app": "prometheus"}},  # B19:l5: the scraper only
+        },
     ]
 
 
@@ -381,3 +386,108 @@ def test_t45_every_policy_selects_pods_of_this_release_only(docs):
         if name.endswith("default-deny-ingress"):
             continue
         assert pol["spec"]["podSelector"]["matchLabels"]["app.kubernetes.io/instance"] == FN
+
+
+# ---------------------------------------------------------------- B19 rework (chart LOWs, restore Job)
+
+
+def test_b19_l1_postgres_pod_template_has_no_version_or_chart_label(docs):
+    # a chart or API release must not change the PostgreSQL pod template (no restart of the database)
+    sts = one(docs, "StatefulSet", f"{FN}-postgres")
+    labels = pod_labels(sts)
+    assert labels == {**sts["spec"]["selector"]["matchLabels"], "app": FN}
+    assert "helm.sh/chart" not in yaml.safe_dump(sts["spec"]["template"])
+    assert "app.kubernetes.io/version" not in yaml.safe_dump(sts["spec"]["template"])
+    assert {"helm.sh/chart", "app.kubernetes.io/version"} <= set(sts["metadata"]["labels"])
+
+
+def test_b19_l3_every_value_the_api_template_reads_is_in_values_yaml():
+    api = yaml.safe_load((CHART / "values.yaml").read_text())["api"]
+    assert api["migrateWaitSeconds"] == 300 and api["logLevel"] == "info"
+
+
+def test_b19_l3_api_port_is_the_port_the_image_binds(chart_tmp):
+    assert "api.port must be 8080" in fails_with(chart_tmp, "--set", "api.port=8081")
+
+
+def test_b19_l4_no_node_ports_and_loadbalancer_only(docs, chart_tmp):
+    svc = one(docs, "Service", f"{FN}-api")
+    assert svc["spec"]["allocateLoadBalancerNodePorts"] is False
+    assert "service.type must be LoadBalancer" in fails_with(chart_tmp, "--set", "service.type=NodePort")
+
+
+def test_b19_l6_backup_job_has_a_connect_timeout(docs):
+    cj = one(docs, "CronJob", f"{FN}-backup")
+    assert env_of(_container(pod_spec(cj), "backup"))["PGCONNECT_TIMEOUT"] == "15"
+
+
+def test_b19_l8_postgres_services_are_cluster_internal_only(docs):
+    for name in (f"{FN}-postgres", f"{FN}-postgres-headless"):
+        spec = one(docs, "Service", name)["spec"]
+        assert spec.get("type", "ClusterIP") == "ClusterIP", name
+        for field in ("externalIPs", "loadBalancerIP", "loadBalancerSourceRanges", "externalName"):
+            assert field not in spec, (name, field)
+        assert all("nodePort" not in p for p in spec["ports"]), name
+
+
+def test_b19_l8_application_has_no_cascading_finalizer():
+    app = yaml.safe_load((REPO / "kubernetes" / "application.yaml").read_text())
+    assert "finalizers" not in app["metadata"]
+
+
+# B19:r3 - the restore Job (kubernetes/restore-job.yaml): applied by hand while Argo CD auto-sync is
+# suspended, outside the chart so Argo CD never creates, reverts or prunes it.
+
+RESTORE_JOB = REPO / "kubernetes" / "restore-job.yaml"
+
+
+@pytest.fixture(scope="module")
+def restore_job():
+    (job,) = [d for d in yaml.load_all(RESTORE_JOB.read_text(), Loader=_NoDupLoader) if d]
+    return job
+
+
+def test_b19_r3_restore_job_pods_pass_the_postgres_network_policy(docs, restore_job):
+    peers = _policies(docs)[f"{FN}-postgres"]["spec"]["ingress"][0]["from"]
+    backup_peer = next(
+        p
+        for p in peers
+        if p.get("podSelector", {}).get("matchLabels", {}).get("app.kubernetes.io/component") == "backup"
+    )
+    assert restore_job["kind"] == "Job" and restore_job["metadata"]["namespace"] == NS
+    assert matches(
+        backup_peer["podSelector"]["matchLabels"], restore_job["spec"]["template"]["metadata"]["labels"]
+    )
+
+
+def test_b19_r3_restore_job_object_is_not_tracked_by_argo(restore_job):
+    # label tracking uses app.kubernetes.io/instance on the top-level object; the pods have an ownerReference
+    labels = restore_job["metadata"].get("labels", {})
+    assert "app.kubernetes.io/instance" not in labels
+    assert not any(
+        k.startswith("argocd.argoproj.io/") for k in restore_job["metadata"].get("annotations", {})
+    )
+
+
+def test_b19_r3_restore_job_runs_restore_sh_as_admin_with_the_chart_objects(docs, restore_job):
+    cj = one(docs, "CronJob", f"{FN}-backup")
+    backup_pod = pod_spec(cj)
+    spec = restore_job["spec"]
+    pod = spec["template"]["spec"]
+    (c,) = pod["containers"]
+    assert spec["backoffLimit"] == 0 and pod["restartPolicy"] == "Never"
+    assert c["image"] == _container(backup_pod, "backup")["image"]
+    assert c["command"] == ["bash", "/scripts/restore.sh"]
+    assert c["args"][-1].startswith("/backup/msm-") and "--force" not in c["args"]
+    env = env_of(c)
+    assert env["PGUSER"] == "msm_admin" and env["PGHOST"] == f"{FN}-postgres" and env["PGPORT"] == "5432"
+    assert env["PGDATABASE"] == "msm_restore_test"  # the drill target; a real restore names a fresh database
+    assert secret_refs(c) == {(SECRET_DB, "admin-password")}
+    assert pod["securityContext"] == backup_pod["securityContext"]
+    assert c["securityContext"] == _container(backup_pod, "backup")["securityContext"]
+    assert pod["automountServiceAccountToken"] is False
+    vols = {v["name"]: v for v in pod["volumes"]}
+    assert vols["scripts"]["configMap"]["name"] == f"{FN}-scripts"
+    assert vols["backup"]["persistentVolumeClaim"]["claimName"] == f"{FN}-backup"
+    mounts = {m["mountPath"]: m for m in c["volumeMounts"]}
+    assert mounts["/backup"].get("readOnly") is True and mounts["/scripts"]["readOnly"] is True

@@ -13,6 +13,7 @@ import hashlib
 import os
 import secrets
 import shutil
+import time
 from pathlib import Path
 
 import factories as f
@@ -173,6 +174,34 @@ def test_five_runs_keep_three_and_only_dump_files_are_ever_deleted(tools, source
     assert [r[0] for r in runs(conn)] == ["ok"] * 5
 
 
+def test_stale_leftovers_of_killed_runs_are_removed_fresh_and_foreign_files_kept(tools, source):
+    # B19:l6: a killed run leaves its .part, a failed rename an orphan .sha256; only those (exact name
+    # pattern, older than a day, .sha256 without its dump) are removed;
+    # a fresh one may belong to a running job
+    dsn, _conn, password = source
+    bdir = tools / "backup"
+    old = {
+        "msm-20250101T000000Z.dump.part": True,
+        "msm-20250103T000000Z.dump.sha256": True,
+        "msm-manual.dump.part": False,
+        "notes.part": False,
+        "msm-20250105T000000Z.dump": False,
+        "msm-20250105T000000Z.dump.sha256": False,
+    }
+    fresh = ["msm-20250102T000000Z.dump.part", "msm-20250104T000000Z.dump.sha256"]
+    two_days_ago = time.time() - 2 * 86400
+    for name in [*old, *fresh]:
+        (bdir / name).write_text("x\n")
+    for name in old:
+        os.utime(bdir / name, (two_days_ago, two_days_ago))
+    res = run_backup(tools, dsn, password)
+    assert res.returncode == 0, res.stderr
+    left = set(listing(tools))
+    assert not left & {n for n, stale in old.items() if stale}
+    assert {n for n, stale in old.items() if not stale} | set(fresh) <= left
+    assert "removed stale msm-20250101T000000Z.dump.part" in res.stderr
+
+
 @pytest.mark.parametrize("keep", ["0", "00", "-1", "abc", "3x", " 3"])
 def test_an_invalid_keep_deletes_nothing_and_exits_1(tools, source, keep):
     dsn, conn, password = source
@@ -239,14 +268,45 @@ def test_restore_into_an_empty_database_gives_equal_counts(dumped, pg_server):
         pg_server.drop_db(target)
 
 
-def test_restore_over_the_database_returns_it_to_the_dump(dumped):
+def test_restore_over_the_database_needs_force_and_returns_it_to_the_dump(dumped):
+    # B19:r2: replacing a non-empty database is a separate, explicit switch (--yes --force -> --clean)
     tmp, dsn, conn, dump, at_dump = dumped
     f.host(conn, "mr-delta-box")
     conn.execute("DELETE FROM event")
     assert counts(dsn) != at_dump
-    res = run_restore(tmp, dsn, "--yes", str(dump))
+    res = run_restore(tmp, dsn, "--yes", "--force", str(dump))
     assert res.returncode == 0, res.stderr
     assert counts(dsn) == at_dump
+    db = conninfo.conninfo_to_dict(dsn)["dbname"]
+    assert f"database {db}" in res.stderr and "NOT EMPTY" in res.stderr
+
+
+def test_yes_alone_refuses_a_non_empty_target_and_changes_nothing(dumped):
+    # B19:r2: a drill started with the pod's usual PGDATABASE must not replace the production data
+    tmp, dsn, conn, dump, at_dump = dumped
+    f.host(conn, "mr-delta-box")
+    before = counts(dsn)
+    assert before != at_dump
+    res = run_restore(tmp, dsn, "--yes", str(dump))
+    assert res.returncode == 1, res.stderr
+    db = conninfo.conninfo_to_dict(dsn)["dbname"]
+    assert "not empty" in res.stderr and f"database {db}" in res.stderr and "--force" in res.stderr
+    assert counts(dsn) == before
+
+
+def test_the_target_is_named_before_the_restore_starts(dumped, pg_server):
+    tmp, _dsn, _conn, dump, _at_dump = dumped
+    target = pg_server.create_db()
+    try:
+        res = run_restore(tmp, target, "--yes", str(dump))
+        assert res.returncode == 0, res.stderr
+        db = conninfo.conninfo_to_dict(target)["dbname"]
+        lines = res.stderr.splitlines()
+        first_target = next(i for i, ln in enumerate(lines) if f"target: database {db}" in ln)
+        assert "empty" in lines[first_target]
+        assert first_target < next(i for i, ln in enumerate(lines) if "restored into" in ln)
+    finally:
+        pg_server.drop_db(target)
 
 
 def test_restore_without_yes_only_verifies(dumped, pg_server):
@@ -286,7 +346,17 @@ def test_a_corrupt_dump_is_refused_with_exit_1_and_changes_nothing(dumped, pg_se
         pg_server.drop_db(target)
 
 
-@pytest.mark.parametrize("args", [[], ["--yes"], ["--force", "x.dump"], ["a.dump", "b.dump"]])
+@pytest.mark.parametrize(
+    "args",
+    [
+        [],
+        ["--yes"],
+        ["--force", "x.dump"],
+        ["--yes", "--force"],
+        ["a.dump", "b.dump"],
+        ["--yes", "--yes", "x.dump"],
+    ],
+)
 def test_restore_usage_exit_2(tools, fresh_db, args):
     assert run_restore(tools, fresh_db, *args).returncode == 2
 

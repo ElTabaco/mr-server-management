@@ -4,6 +4,9 @@ API LoadBalancer (plan 1.12, D4): MetalLB fixed IP (metallb.io/loadBalancerIPs),
 ranges come from the external values file (PENDING(deploy) otherwise); a /0 range is refused.
 */ -}}
 {{- $fn := include "msm.fullname" . -}}
+{{- if ne .Values.service.type "LoadBalancer" -}}
+{{- fail "service.type must be LoadBalancer (MetalLB, source ranges; no NodePort / ClusterIP for the API)" -}}
+{{- end -}}
 {{- $ip := include "msm.pending" (dict "value" .Values.service.loadBalancerIP "key" "service.loadBalancerIP") -}}
 {{- if and $ip (not (regexMatch "^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])$" $ip)) -}}
 {{- fail "service.loadBalancerIP must be an IPv4 address" -}}
@@ -27,6 +30,8 @@ metadata:
     metallb.io/loadBalancerIPs: {{ $ip | quote }}
 spec:
   type: {{ .Values.service.type }}
+  # No NodePort (B19:l4): MetalLB does not need it, and loadBalancerSourceRanges would not apply to it.
+  allocateLoadBalancerNodePorts: false
   externalTrafficPolicy: {{ .Values.service.externalTrafficPolicy }}
   loadBalancerSourceRanges:
     {{- toYaml $ranges | nindent 4 }}

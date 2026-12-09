@@ -53,6 +53,9 @@ spec:
                   value: {{ $pg.database | quote }}
                 - name: PGUSER
                   value: msm_backup
+                # an unreachable database fails the run in seconds, not after the TCP timeout (B19:l6)
+                - name: PGCONNECT_TIMEOUT
+                  value: "15"
                 - name: PGPASSWORD
                   valueFrom:
                     secretKeyRef:

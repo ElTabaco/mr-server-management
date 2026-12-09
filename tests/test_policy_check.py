@@ -201,6 +201,24 @@ def _pending_left(docs):
     )
 
 
+def _pg_external_ip(docs):
+    _find(docs, "Service", "management-postgres")["spec"]["externalIPs"] = ["192.0.2.9"]
+
+
+def _pg_node_port(docs):
+    _find(docs, "Service", "postgres-headless")["spec"]["ports"][0]["nodePort"] = 30432
+
+
+def _lb_node_ports(docs):
+    del _find(docs, "Service", "-api")["spec"]["allocateLoadBalancerNodePorts"]
+
+
+def _app_finalizer(docs):
+    app = yaml.safe_load((REPO / "kubernetes" / "application.yaml").read_text())
+    app["metadata"]["finalizers"] = ["resources-finalizer.argocd.argoproj.io"]
+    docs.append(app)
+
+
 DOCTORED = {
     "latest": (_image_latest, "fixed tag"),
     "no-digest": (_image_no_digest, "@sha256"),
@@ -228,7 +246,16 @@ DOCTORED = {
     "pg-replicas": (_pg_replicas, "replicas"),
     "no-default-deny": (_no_default_deny, "default-deny"),
     "pending": (_pending_left, "PENDING"),
+    "pg-external-ip": (_pg_external_ip, "externalIPs"),  # B19:l8
+    "pg-node-port": (_pg_node_port, "nodePort"),
+    "lb-node-ports": (_lb_node_ports, "allocateLoadBalancerNodePorts"),  # B19:l4
+    "app-finalizer": (_app_finalizer, "finalizer"),  # B19:l8
 }
+
+
+def test_the_application_manifest_passes(pc):
+    app = yaml.safe_load((REPO / "kubernetes" / "application.yaml").read_text())
+    assert pc.check([app], require_default_deny=False) == []
 
 
 @pytest.mark.parametrize("rule", sorted(DOCTORED))

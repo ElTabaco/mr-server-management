@@ -150,12 +150,12 @@ else
 fi
 
 step "kubeconform (Kubernetes $K8S_VERSION schemas + Argo CD CRD)"
-manifests=("$OUT/ci.yaml" "$OUT/app-test.yaml")
+manifests=("$OUT/ci.yaml" "$OUT/app-test.yaml" "$ROOT/kubernetes/restore-job.yaml")
 [ "$PROD_RENDERED" = "1" ] && manifests+=("$OUT/prod.yaml" "$OUT/app-prod.yaml")
 if "${KC[@]}" "${manifests[@]}"; then pass "kubeconform"; else bad "kubeconform"; fi
 
 step "policy checks (pinned images, PSA restricted, Retain + hard NFS, LB rules, no admin secret in api)"
-policy_inputs=("$OUT/ci.yaml")
+policy_inputs=("$OUT/ci.yaml" "$OUT/app-test.yaml" "$ROOT/kubernetes/restore-job.yaml")
 [ "$PROD_RENDERED" = "1" ] && policy_inputs+=("$OUT/prod.yaml")
 if "$PYTHON" "$ROOT/scripts/policy_check.py" "${policy_inputs[@]}"; then pass "policy checks"; else bad "policy checks"; fi
 

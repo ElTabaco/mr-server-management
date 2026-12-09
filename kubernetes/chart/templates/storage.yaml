@@ -15,6 +15,9 @@ timeout can corrupt PostgreSQL files).
 {{- if not (has "hard" .Values.nfs.mountOptions) -}}
 {{- fail "nfs.mountOptions must contain hard (D1: never a soft NFS mount for PostgreSQL)" -}}
 {{- end -}}
+{{- if has "soft" .Values.nfs.mountOptions -}}
+{{- fail "nfs.mountOptions: never soft, also not next to hard (for NFS the later option wins; D1)" -}}
+{{- end -}}
 {{- $base = trimSuffix "/" $base -}}
 {{- range $name, $mode := dict "pgdata" "ReadWriteOnce" "backup" "ReadWriteMany" }}
 {{- $size := required (printf "storage.%s.size is required" $name) (index $.Values.storage $name "size") }}

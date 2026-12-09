@@ -6,6 +6,9 @@ Liveness /livez (process only), readiness /health (503 until the DB answers and 
 Secrets are referenced by name; the chart never renders a Secret.
 */ -}}
 {{- $fn := include "msm.fullname" . -}}
+{{- if ne (int .Values.api.port) 8080 -}}
+{{- fail "api.port must be 8080 (the image binds uvicorn to 8080; probes, Service and NetworkPolicy use api.port)" -}}
+{{- end -}}
 {{- $image := include "msm.image" (dict "image" .Values.api.image "key" "api.image") -}}
 {{- $db := .Values.secrets.database -}}
 {{- $dbEnv := list (dict "name" "MSM_DB_HOST" "value" (printf "%s-postgres" $fn)) (dict "name" "MSM_DB_PORT" "value" (toString .Values.postgres.port)) (dict "name" "MSM_DB_NAME" "value" .Values.postgres.database) -}}
@@ -50,7 +53,7 @@ spec:
             - name: MSM_MIGRATIONS_DIR
               value: /app/migrations
             - name: MSM_MIGRATE_WAIT_SECONDS
-              value: {{ .Values.api.migrateWaitSeconds | default 300 | quote }}
+              value: {{ .Values.api.migrateWaitSeconds | quote }}
             {{- range $var, $key := dict "MSM_DB_ADMIN_PASSWORD" "admin-password" "MSM_DB_APP_PASSWORD" "app-password" "MSM_DB_GRAFANA_PASSWORD" "grafana-password" "MSM_DB_BACKUP_PASSWORD" "backup-password" }}
             - name: {{ $var }}
               valueFrom:
@@ -89,7 +92,7 @@ spec:
                   name: {{ .Values.secrets.api }}
                   key: ro-token
             - name: MSM_LOG_LEVEL
-              value: {{ .Values.api.logLevel | default "info" | quote }}
+              value: {{ .Values.api.logLevel | quote }}
           ports:
             - name: http
               containerPort: {{ .Values.api.port }}

@@ -20,8 +20,13 @@ api:
     pullPolicy: IfNotPresent
   # -- One replica, Recreate (the API is stateless but migrations run in its initContainer).
   replicas: 1
-  # -- Container port of uvicorn (msm_api.main) and of the LoadBalancer Service.
+  # -- Container port of uvicorn (msm_api.main) and of the LoadBalancer Service. FIXED: the image binds 8080,
+  #    any other value fails the render.
   port: 8080
+  # -- Seconds the migrate initContainer waits for PostgreSQL to accept connections (MSM_MIGRATE_WAIT_SECONDS).
+  migrateWaitSeconds: 300
+  # -- uvicorn / application log level (MSM_LOG_LEVEL).
+  logLevel: info
   # -- Image user (Dockerfile USER 10001:10001); read-only root filesystem.
   securityContext:
     runAsUser: 10001
@@ -78,7 +83,8 @@ storage:
     size: 20Gi
 
 service:
-  # -- MetalLB LoadBalancer for the API (LAN only, plain HTTP).
+  # -- MetalLB LoadBalancer for the API (LAN only, plain HTTP). Only LoadBalancer is accepted; no NodePorts
+  #    are allocated (allocateLoadBalancerNodePorts false - loadBalancerSourceRanges do not cover a NodePort).
   type: LoadBalancer
   # -- Fixed LoadBalancer IP (metallb.io/loadBalancerIPs). REQUIRED - external values file.
   loadBalancerIP: ""
@@ -92,6 +98,10 @@ networkPolicy:
   lanCidrs: []
   # -- Namespace of Prometheus and Grafana (scrape of /metrics, Grafana's read-only DB access).
   monitoringNamespace: monitoring
+  # -- Pod labels of the scraper in monitoringNamespace that may reach the API port (Prometheus of
+  #    mr-do-observer). An empty map admits every pod of that namespace.
+  scrapePodLabels:
+    app: prometheus
 
 backup:
   # -- Nightly pg_dump (D1) as role msm_backup; 14 dumps kept on the backup PV.

@@ -94,6 +94,7 @@ set_keys="$(printf '%s\n' "$VALUES" | awk -v sq="'" '
         if (!match(line, keyre)) next
         k = substr(line, 1, RLENGTH); sub(/:[ ]?$/, "", k); gsub("[\"" sq "]", "", k)
         v = substr(line, RLENGTH + 1); sub(/[ ]+#.*$/, "", v); gsub(/^[ ]+|[ ]+$/, "", v)
+        sub(/^#.*$/, "", v)                       # `key: # comment` is an empty value (B19:l7)
         if (pending != "" && ind > pind) print pending
         pending = ""
         while (depth > 0 && ind <= indent[depth]) depth--
@@ -124,12 +125,20 @@ manifest() {
         }'
 }
 
+# Name the cluster before anything is compared or applied (B19:l7): apply / diff use the current context.
+show_context() {
+    local ctx
+    ctx="$(kubectl config current-context 2> /dev/null)" || die "no current kubectl context"
+    echo "apply.sh: kubectl context: $ctx"
+}
+
 case "$MODE" in
     print)
         manifest
         exit 0
         ;;
     diff)
+        show_context
         rc=0
         manifest | kubectl diff -f - || rc=$?
         # kubectl diff: 0 = no differences, 1 = differences shown, >1 = error
@@ -139,6 +148,7 @@ case "$MODE" in
         ;;
 esac
 
+show_context
 manifest | kubectl apply --dry-run=server -f - > /dev/null || die "server-side dry run failed, nothing applied"
 manifest | kubectl apply -f -
 

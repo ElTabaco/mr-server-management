@@ -54,7 +54,9 @@ Egress is not restricted (documented decision). The LoadBalancer IP is set by `m
 | `api.image.digest` | `""` REQUIRED (G02) | `sha256:<64 hex>` of that tag; the pod pulls `tag@digest` |
 | `api.image.pullPolicy` | `IfNotPresent` | |
 | `api.replicas` | `1` | Deployment replicas (strategy `Recreate`) |
-| `api.port` | `8080` | container port, Service port, probe and scrape port (the image binds 8080) |
+| `api.port` | `8080` | container port, Service port, probe and scrape port; FIXED - the image binds 8080, another value fails the render |
+| `api.migrateWaitSeconds` | `300` | `MSM_MIGRATE_WAIT_SECONDS` of the migrate initContainer |
+| `api.logLevel` | `info` | `MSM_LOG_LEVEL` of the api container |
 | `api.securityContext.runAsUser` | `10001` | image user (Dockerfile `USER 10001:10001`) |
 | `api.securityContext.runAsGroup` | `10001` | image group |
 | `api.resources.requests.cpu` | `50m` | |
@@ -78,12 +80,13 @@ Egress is not restricted (documented decision). The LoadBalancer IP is set by `m
 | `nfs.mountOptions` | `nfsvers=4.1`, `hard`, `timeo=600`, `retrans=3` | `hard` is enforced, `soft` refused (D1; template + `policy_check.py`) |
 | `storage.pgdata.size` | `10Gi` | PV/PVC `mr-server-management-pgdata` (ReadWriteOnce); NFS does not enforce sizes |
 | `storage.backup.size` | `20Gi` | PV/PVC `mr-server-management-backup` (ReadWriteMany) |
-| `service.type` | `LoadBalancer` | MetalLB, LAN only, plain HTTP |
+| `service.type` | `LoadBalancer` | MetalLB, LAN only, plain HTTP; any other type fails the render; `allocateLoadBalancerNodePorts: false` (no NodePort) |
 | `service.loadBalancerIP` | `""` REQUIRED | fixed MetalLB IP (`metallb.io/loadBalancerIPs`), e.g. `192.168.x.x` |
 | `service.loadBalancerSourceRanges` | `[]` REQUIRED | client CIDRs, e.g. `192.168.x.0/24` |
 | `service.externalTrafficPolicy` | `Local` | keeps the client source address |
 | `networkPolicy.lanCidrs` | `[]` REQUIRED | CIDRs allowed to the API pod on 8080 (default-deny ingress otherwise) |
 | `networkPolicy.monitoringNamespace` | `monitoring` | Prometheus scrape + Grafana DB access |
+| `networkPolicy.scrapePodLabels.app` | `prometheus` | pod labels (`scrapePodLabels`) of the namespace allowed to the API port; an empty map admits every pod of the namespace |
 | `backup.schedule` | `30 3 * * *` | CronJob schedule (cluster time zone, UTC) |
 | `backup.keep` | `14` | dumps kept (`KEEP` of `backup.sh`; an invalid value deletes nothing and fails) |
 | `secrets.database` | `server-management-db` | Secret name (keys below) |
@@ -181,12 +184,16 @@ Kubernetes; in the cluster the probes rule).
 | `PGDATA` | `/var/lib/postgresql/18/docker` | data directory below the NFS PV |
 | `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER` | `mr-server-management-postgres`, `5432`, `msm`, `msm_backup` | libpq connection of `backup.sh` / `restore.sh` |
 | `PGPASSWORD` | Secret `server-management-db/backup-password` | never on a command line |
+| `PGCONNECT_TIMEOUT` | `15` | an unreachable database fails the run in seconds |
 | `BACKUP_DIR` | `/backup` | dump directory of `backup.sh` |
 | `KEEP` | `14` (`backup.keep`) | dumps kept, integer >= 1 |
 | `HOME` | `/tmp` | writable home on the read-only root filesystem |
 
 Backup CronJob: `concurrencyPolicy: Forbid`, `backoffLimit: 1`, `startingDeadlineSeconds: 3600`,
 `activeDeadlineSeconds: 3600`, 3 successful / 3 failed jobs kept. Steps and restore: [docs/backup-restore.md](docs/backup-restore.md).
+The restore Job `kubernetes/restore-job.yaml` (not in the chart, applied by hand while Argo CD auto-sync is
+suspended) uses the same image and contexts with `PGUSER=msm_admin`, `PGPASSWORD` from
+`server-management-db/admin-password`, `PGDATABASE=msm_restore_test` (drill default) and the backup PVC read-only.
 
 ### CLI `inventory` and wrappers (Hermes host)
 

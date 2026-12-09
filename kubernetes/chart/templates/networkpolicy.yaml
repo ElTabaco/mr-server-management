@@ -47,6 +47,11 @@ spec:
         - namespaceSelector:
             matchLabels:
               {{- toYaml $monitoring | nindent 14 }}
+          {{- with .Values.networkPolicy.scrapePodLabels }}
+          podSelector:
+            matchLabels:
+              {{- toYaml . | nindent 14 }}
+          {{- end }}
       ports:
         - protocol: TCP
           port: {{ .Values.api.port }}
