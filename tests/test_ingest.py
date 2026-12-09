@@ -325,6 +325,37 @@ def test_survey_ingest_of_a_real_host_survey_run(api, tmp_path):
     assert "127.0.0.1" not in out + err
 
 
+def test_survey_ingest_of_sub_mib_and_zero_size_filesystems(api, tmp_path):
+    """host-survey.sh with a stubbed df (0 KiB, 512 KiB, 1 GiB, 1 GiB + 1 KiB): the ingest accepts the file
+    whatever the runner mounts; the 0-KiB volume has no size, the 512-KiB one 1 MiB, partial MiB round up."""
+    from subproc import REPO, run_tool
+    from test_survey_scripts import fake_df
+
+    url, _admin = api
+    for d in ("home", "t", "scripts"):
+        (tmp_path / d).mkdir()
+    copy = tmp_path / "scripts" / "host-survey.sh"
+    shutil.copy(REPO / "survey" / "host-survey.sh", copy)
+    copy.chmod(0o500)
+    ip_bin = _fake_ip(tmp_path, _first_real_interface() or "example0")
+    env = {"HOME": str(tmp_path / "home"), "TMPDIR": str(tmp_path / "t")}
+    env["PATH"] = f"{fake_df(tmp_path)}:{ip_bin}:{os.environ.get('PATH', os.defpath)}"
+    res = run_tool("stub", [str(copy)], env, tmp_path, cwd=tmp_path)
+    assert res.returncode == 0, res.stderr
+    lines = [json.loads(x) for x in res.stdout.splitlines()]
+    path = tmp_path / "df-survey.jsonl"
+    path.write_text("".join(json.dumps({**d, "host": GAMMA}) + "\n" for d in lines), encoding="utf-8")
+    code, out, err = _run(tmp_path, url, ["survey-ingest", GAMMA, str(path)])
+    assert code == 0, out + err
+    vols = {v["mount"]: v for v in _host(url, GAMMA)["storage"]}
+    mib = 1024 * 1024
+    zero = vols["/mnt/example-zero"]
+    assert zero["fs"] == "efivarfs" and zero.get("size_bytes") is None
+    assert vols["/mnt/example-half"]["size_bytes"] == 1 * mib
+    assert vols["/mnt/example-gib"]["size_bytes"] == 1024 * mib
+    assert vols["/mnt/example-gib-plus"]["size_bytes"] == 1025 * mib
+
+
 def test_the_facts_route_writes_facts_and_interfaces_in_one_transaction(api):
     """B16:s1: a refused interface list leaves the hardware / os / storage of the same request unwritten."""
     url, _admin = api

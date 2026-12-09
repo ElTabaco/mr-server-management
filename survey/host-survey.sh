@@ -108,11 +108,13 @@ if has df; then
     FSLIST=$(df -PT 2>/dev/null | awk -v skip="$PSEUDO" 'NR != 1 && $2 !~ skip { print $2, $3, $7 }')
 fi
 if [ -n "$FSLIST" ]; then
+    # size_mb is a positive integer or null (the ingest refuses 0): KiB rounded UP to whole MiB, so a real
+    # filesystem below 1 MiB (e.g. efivarfs) is 1, never 0; a filesystem reporting size 0 has no size (null).
     printf '%s\n' "$FSLIST" | while read -r FS SIZE_KB MOUNT; do
         SIZE_MB=""
         case "$SIZE_KB" in
             '' | *[!0-9]*) ;;
-            *) SIZE_MB=$((SIZE_KB / 1024)) ;;
+            *) [ "$SIZE_KB" -gt 0 ] && SIZE_MB=$(((SIZE_KB + 1023) / 1024)) ;;
         esac
         emit storage "\"mount\":$(js "$MOUNT"),\"fs\":$(js "$FS"),\"size_mb\":$(jn "$SIZE_MB")"
     done
