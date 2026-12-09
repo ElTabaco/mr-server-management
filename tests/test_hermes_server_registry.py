@@ -100,7 +100,8 @@ def test_init_of_a_new_record_for_an_alias_posts_it(api, tmp_path):
     url, admin = api
     admin.execute("DELETE FROM llm_server WHERE record_name = 'delta-server'")
     paths = _install(tmp_path, url)
-    res = _wrapper(tmp_path, url, ["init", "delta-server"])
+    args = ["init", "delta-server", "--host", "192.0.2.21", "--ssh-user", "ops", "--auth-method", "publickey"]
+    res = _wrapper(tmp_path, url, args)
     assert res.returncode == 0, res.stderr
     row = admin.execute(
         "SELECT h.name FROM llm_server l JOIN host h ON h.id = l.host_id WHERE l.record_name = 'delta-server'"
@@ -113,11 +114,31 @@ def test_init_of_a_new_record_for_an_alias_posts_it(api, tmp_path):
 def test_set_append_lock_unlock_round_trip_through_the_api(api, tmp_path):
     url, admin = api
     paths = _install(tmp_path, url)
-    steps = [
-        (["set", BETA, "objective", "omega objective"], lambda r: r["objective"] == "omega objective"),
-        (["append", BETA, "runtime.flags", "--omega"], lambda r: r["runtime"]["flags"][-1] == "--omega"),
-        (["lock", BETA, "omega-job"], lambda r: r["lock"]["workload_lock"] == "omega-job"),
-        (["unlock", BETA, "--authorization", "owner says ok"], lambda r: r["lock"]["workload_lock"] is None),
+    steps = [  # B14:g2: argv and record layout of the owner's server-registry
+        (
+            ["set", BETA, "optimization.objective", "omega objective"],
+            lambda r: r["optimization"]["objective"] == "omega objective",
+        ),
+        (
+            ["append", BETA, "history.lessons_learned", "omega"],
+            lambda r: r["history"]["lessons_learned"][-1] == "omega",
+        ),
+        (
+            ["unlock", BETA, "--authorization", "owner says ok"],
+            lambda r: r["state"]["workload_lock"] is False,
+        ),
+        (
+            ["lock", BETA, "--owner", "hermes", "--reason", "omega-job"],
+            lambda r: r["state"]["lock_reason"] == "omega-job",
+        ),
+        (
+            ["authorize-workload", BETA, "--workload", "omega", "--authorization", "owner ok omega"],
+            lambda r: r["state"]["authorized_workload"] == "omega",
+        ),
+        (
+            ["verify", BETA, "--alias", "example-alias", "--result", "ok"],
+            lambda r: r["verification"]["last_verification_result"] == "ok",
+        ),
     ]
     for args, check in steps:
         res = _wrapper(tmp_path, url, args)
@@ -125,10 +146,14 @@ def test_set_append_lock_unlock_round_trip_through_the_api(api, tmp_path):
         assert check(_record(url, BETA)), args
         _regenerated(url, paths)
     auth = admin.execute(
-        "SELECT detail->>'authorization' FROM event WHERE kind = 'llm-authorization' ORDER BY id DESC LIMIT 1"
-    ).fetchone()
-    assert auth == ("owner says ok",)  # --authorization went to the PUT
-    assert "last_verified: 2026-01-15\n" in Path(paths["llm_registry"]).read_text(encoding="utf-8")
+        "SELECT detail->>'field', detail->>'authorization' FROM event"
+        " WHERE kind = 'llm-authorization' ORDER BY id"
+    ).fetchall()
+    assert auth == [  # --authorization went to the PUT
+        ("state.workload_lock", "owner says ok"),
+        ("state.authorized_workload", "owner ok omega"),
+    ]
+    assert "last_verified_at: 2026-02-01\n" in Path(paths["llm_registry"]).read_text(encoding="utf-8")
 
 
 def test_a_date_stays_a_date_in_the_core_tmp_file(api, tmp_path):
@@ -136,7 +161,7 @@ def test_a_date_stays_a_date_in_the_core_tmp_file(api, tmp_path):
     _install(tmp_path, url)
     res = _wrapper(tmp_path, url, ["show", BETA])
     assert res.returncode == 0, res.stderr
-    assert json.loads(res.stdout)["last_verified"] == "<date 2026-01-15>"
+    assert json.loads(res.stdout)["verification"]["last_verified_at"] == "<date 2026-01-15>"
 
 
 RACE_CORE = """
@@ -152,7 +177,7 @@ def call(method, body=None, etag=None):
     with urllib.request.urlopen(req, timeout=10) as resp:
         return json.loads(resp.read()), resp.headers.get("ETag")
 record, etag = call("GET")
-record["objective"] = "changed by another writer"
+record["optimization"]["objective"] = "changed by another writer"
 call("PUT", {"record": record}, etag)
 sys.argv[0] = "core"
 runpy.run_path(os.path.join(os.path.dirname(os.path.abspath(__file__)), "stub-core.py"), run_name="__main__")
@@ -165,16 +190,16 @@ def test_a_concurrent_edit_is_exit_3(api, tmp_path):
     race.write_text(RACE_CORE, encoding="utf-8")
     _install(tmp_path, url, core=race)
     shutil.copy(STUB, tmp_path / "bin" / "stub-core.py")
-    res = _wrapper(tmp_path, url, ["set", BETA, "objective", "mine"])
+    res = _wrapper(tmp_path, url, ["set", BETA, "optimization.objective", "mine"])
     assert res.returncode == 3, res.stderr
     assert "concurrent edit" in res.stderr
-    assert _record(url, BETA)["objective"] == "changed by another writer"
+    assert _record(url, BETA)["optimization"]["objective"] == "changed by another writer"
 
 
 def test_offline_writes_exit_4_before_the_core_and_reads_are_stale(api, tmp_path):
     url, _admin = api
     _install(tmp_path, url)
-    res = _wrapper(tmp_path, dead_url(), ["set", BETA, "objective", "x"])
+    res = _wrapper(tmp_path, dead_url(), ["set", BETA, "optimization.objective", "x"])
     assert res.returncode == 4, res.stderr
     assert "argv=" not in res.stderr  # the core never ran
     res = _wrapper(tmp_path, dead_url(), ["list"])
@@ -241,3 +266,108 @@ def test_the_client_sends_if_match(monkeypatch):
 def test_the_wrapper_has_no_live_default():
     text = WRAPPER.read_text(encoding="utf-8")
     assert "/opt/data" not in text and "/opt/hermes" not in text and "DEFAULT" not in text
+
+
+# ---------------------------------------------------------------- B14 rework (g1, g3/B14-D1, g4)
+
+
+@pytest.mark.parametrize(
+    "mark",
+    [["--mark", "benchmark_completed"], ["--mark=benchmark_completed"], ["--ma", "benchmark_completed"]],
+    ids=["mark", "mark=", "abbrev"],
+)
+def test_b14_g1_a_checklist_mark_is_pushed_although_the_core_exits_1(api, tmp_path, mark):
+    url, _admin = api
+    paths = _install(tmp_path, url)
+    assert _record(url, BETA)["checklist"]["benchmark_completed"] is False
+    res = _wrapper(tmp_path, url, ["checklist", BETA, *mark])
+    assert res.returncode == 1, res.stderr  # items are still open: the core's own exit code
+    assert _record(url, BETA)["checklist"]["benchmark_completed"] is True
+    _regenerated(url, paths)
+
+
+@pytest.mark.parametrize(
+    "auth", [["--authorization=owner says ok"], ["--auth", "owner says ok"]], ids=["equals", "abbrev"]
+)
+def test_b14_g1_the_authorization_is_found_in_every_form_the_core_accepts(api, tmp_path, auth):
+    url, admin = api
+    _install(tmp_path, url)
+    res = _wrapper(tmp_path, url, ["unlock", BETA, *auth])
+    assert res.returncode == 0, res.stderr
+    assert _record(url, BETA)["state"]["workload_lock"] is False
+    row = admin.execute(
+        "SELECT detail->>'authorization' FROM event WHERE kind = 'llm-authorization' ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    assert row == ("owner says ok",)
+
+
+def test_b14_g1_an_abbreviated_mark_offline_is_a_write_and_refused(api, tmp_path):
+    url, _admin = api
+    _install(tmp_path, url)
+    res = _wrapper(tmp_path, dead_url(), ["checklist", BETA, "--ma", "benchmark_completed"])
+    assert res.returncode == 4 and "argv=" not in res.stderr
+
+
+@pytest.fixture(scope="module")
+def no_yaml_python(tmp_path_factory) -> str:
+    """An interpreter WITHOUT PyYAML (a bare venv of this interpreter's base) - like /usr/bin/python3 on the
+    Hermes host (B14:g3)."""
+    tmp = tmp_path_factory.mktemp("noyaml")
+    venv = tmp / "venv"
+    res = run_tool("python", [sys.executable, "-m", "venv", "--without-pip", str(venv)], {}, tmp)
+    assert res.returncode == 0, res.stderr
+    return str(venv / "bin" / "python")
+
+
+def _wrapper_with(tmp: Path, python: str, url: str, args: list[str]):
+    env = {
+        "SERVER_REGISTRY": str(tmp / "unused-by-api-backend.yaml"),
+        "SERVER_MANAGEMENT_API_URL": url,
+        "SERVER_MANAGEMENT_API_TOKEN": RW,
+    }
+    return run_tool("server-registry", [python, str(tmp / "bin" / "server-registry"), *args], env, tmp)
+
+
+def _sibling_python(tmp: Path, python: str | None) -> None:
+    path = tmp / "bin" / "server-registry.msm.json"
+    sib = json.loads(path.read_text(encoding="utf-8"))
+    if python is None:
+        sib.pop("python", None)
+    else:
+        sib["python"] = python
+    path.write_text(json.dumps(sib), encoding="utf-8")
+
+
+def test_b14_g3_without_pyyaml_the_wrapper_reexecs_under_the_sibling_python(api, tmp_path, no_yaml_python):
+    url, _admin = api
+    _install(tmp_path, url)
+    _sibling_python(tmp_path, sys.executable)
+    res = _wrapper_with(tmp_path, no_yaml_python, url, ["list"])
+    assert res.returncode == 0, res.stderr
+    assert BETA in res.stdout.split()
+    res = _wrapper_with(tmp_path, no_yaml_python, url, ["set", BETA, "optimization.objective", "omega"])
+    assert res.returncode == 0, res.stderr
+    assert _record(url, BETA)["optimization"]["objective"] == "omega"
+
+
+def test_b14_g3_without_pyyaml_and_without_a_sibling_python_one_line_no_traceback(
+    api, tmp_path, no_yaml_python
+):
+    url, _admin = api
+    _install(tmp_path, url)
+    _sibling_python(tmp_path, None)
+    res = _wrapper_with(tmp_path, no_yaml_python, url, ["list"])
+    assert res.returncode == 1 and "Traceback" not in res.stderr and "PyYAML" in res.stderr
+    res = _wrapper_with(tmp_path, no_yaml_python, url, ["set", BETA, "optimization.objective", "omega"])
+    assert res.returncode == 4 and "Traceback" not in res.stderr
+
+
+def test_b14_g4_an_api_error_of_the_first_get_is_one_line(api, tmp_path):
+    url, _admin = api
+    _install(tmp_path, url)
+    env = {"SERVER_REGISTRY": str(tmp_path / "x.yaml"), "SERVER_MANAGEMENT_API_URL": url}
+    env["SERVER_MANAGEMENT_API_TOKEN"] = "t" * 40  # unknown token -> 401
+    res = run_tool(
+        "server-registry", [sys.executable, str(tmp_path / "bin" / "server-registry"), "list"], env, tmp_path
+    )
+    assert res.returncode == 1 and "Traceback" not in res.stderr

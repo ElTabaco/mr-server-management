@@ -69,7 +69,7 @@ def test_llm_records_attach_by_record_name_or_alias_and_keep_file_order():
     beta, delta = _host(doc, "mr-beta-server"), _host(doc, "mr-delta-server")
     assert (beta["llm"]["record_name"], beta["llm"]["sort_order"]) == ("mr-beta-server", 10)
     assert (delta["llm"]["record_name"], delta["llm"]["sort_order"]) == ("delta-server", 20)  # alias key
-    assert beta["llm"]["revision"] == 1 and beta["llm"]["checklist"]["model_loaded"] is True
+    assert beta["llm"]["revision"] == 1 and beta["llm"]["checklist"]["model_installed"] is True
     assert _host(doc, "mr-alpha-server")["llm"] is None
 
 
@@ -78,7 +78,7 @@ def test_llm_hardware_os_and_events_are_sourced_from_the_llm_registry():
     beta = _host(doc, "mr-beta-server")
     assert beta["hardware"]["cpu"] == "example-cpu-2"
     assert {s["ref"] for s in beta["hardware"]["sources"].values()} == {"import:llm_registry"}
-    assert set(beta["os"]["sources"]) == {"os_name", "os_version", "kernel"}
+    assert set(beta["os"]["sources"]) == {"os_name", "kernel"}
     assert [(e["action"], e["source"]) for e in beta["events"]] == [
         ("deploy", "import:llm_registry"),
         ("tune", "import:llm_registry"),
@@ -99,7 +99,7 @@ def test_a_record_naming_no_known_host_adds_a_host_named_by_its_key():
 
 
 def test_a_record_whose_server_host_differs_is_an_ip_conflict():
-    changed = _text("servers.yaml").replace("host: 192.0.2.21", "host: 192.0.2.99")
+    changed = _text("servers.yaml").replace("address: 192.0.2.21", "address: 192.0.2.99")
     _, report = builder.build(_sources(llm_registry=changed))
     conflict = next(c for c in report.conflicts if c.field == "hosts.mr-delta-server.ip")
     assert conflict.sources["llm_registry"] == "192.0.2.99" and conflict.chosen == "192.0.2.21"

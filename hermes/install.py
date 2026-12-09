@@ -42,6 +42,7 @@ import datetime as dt
 import difflib
 import fcntl
 import hashlib
+import importlib.util
 import json
 import os
 import shlex
@@ -49,6 +50,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import sysconfig
 import tempfile
 import time
 
@@ -324,7 +326,37 @@ def install_venv(prefix, lib):
     pth = os.path.join(site, "msm-lib.pth")
     if not os.path.isfile(pth) or read(pth) != (lib + "\n").encode():
         put(pth, (lib + "\n").encode(), 0o644)
+    ensure_yaml(python, site)
     return python
+
+
+YAML_PROBE = "import yaml"
+
+
+def ensure_yaml(python, site):
+    """B14-D1: the wrappers' API paths need PyYAML; the venv must import it before any tool is replaced.
+    When the interpreter running this installer is itself a venv that has it, its site-packages are linked
+    (msm-base.pth, as --system-site-packages does for a base interpreter); otherwise the owner installs the
+    hash-pinned lock."""
+
+    def has_yaml():
+        res = subprocess.run([python, "-c", YAML_PROBE], capture_output=True, check=False)  # noqa: S603
+        return res.returncode == 0
+
+    if has_yaml():
+        return
+    own = sysconfig.get_paths()["purelib"]
+    base = os.path.join(site, "msm-base.pth")
+    if sys.prefix != sys.base_prefix and importlib.util.find_spec("yaml") is not None:
+        put(base, (own + "\n").encode(), 0o644)
+        if has_yaml():
+            return
+    lock = os.path.join(REPO, "requirements", "cli-yaml.lock")
+    raise Stop(
+        EXIT_ERROR,
+        f"PyYAML is missing in the venv (nothing replaced): run `{python} -m ensurepip` and "
+        f"`{python} -m pip install --require-hashes --no-deps -r {lock}`, then install again",
+    )
 
 
 def write_if_changed(path, data, mode):
@@ -383,7 +415,8 @@ def install(args):
     install_lib(lib)
     python = install_venv(prefix, lib)
     write_if_changed(os.path.join(prefix, "bin", "inventory"), launcher_text(config, python).encode(), 0o755)
-    sibling = json.dumps({"msm_config": config, "lib_dir": lib}, indent=1, sort_keys=True).encode() + b"\n"
+    sibling = {"msm_config": config, "lib_dir": lib, "python": python}  # B14-D1: the venv with PyYAML
+    sibling = json.dumps(sibling, indent=1, sort_keys=True).encode() + b"\n"
     hosts = [n for n, _s in registry_hosts(artifact_paths(cfg)["lock_registry"])]
     for role in TOOLS:
         directory = os.path.dirname(manifest[role]["path"])

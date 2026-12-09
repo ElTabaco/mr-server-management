@@ -102,7 +102,7 @@ def test_llm_records_of_plan_1_15():
     delta = _host("mr-delta-server")["llm"]
     assert beta["record_name"] == "mr-beta-server" and delta["record_name"] == "delta-server"
     assert len(beta["record"]["history"]["changes"]) == 2 and beta["record"]["history"]["failures"] == []
-    assert beta["record"]["last_verified"] == {"$yaml": "date", "v": "2026-01-15"}
+    assert beta["record"]["verification"]["last_verified_at"] == {"$yaml": "date", "v": "2026-01-15"}
     assert delta["record"]["history"]["failures"] == "none"
     assert len(delta["record"]) < len(beta["record"])
     for rec in (beta, delta):
@@ -146,7 +146,7 @@ def test_natural_keys_and_import_sources_in_the_expected_snapshot():
             assert all(e["source"] == "import:llm_registry" for e in host["events"])
     beta = next(h for h in expected["hosts"] if h["name"] == "mr-beta-server")
     assert beta["hardware"]["cpu"] == "example-cpu-2" and beta["os"]["kernel"] == "6.12.0-example"
-    assert beta["llm"]["model"] == "example-model-a" and beta["llm"]["checklist"]["model_loaded"] is True
+    assert beta["llm"]["model"] == "example-model-a" and beta["llm"]["checklist"]["model_installed"] is True
     assert [e["action"] for e in beta["events"]] == ["deploy", "tune"]
 
 

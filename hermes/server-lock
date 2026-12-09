@@ -21,6 +21,7 @@ LOCKOPS = ("unlock", "relock", "add")
 FAIL_CLOSED = ("check", "refuse")
 EXIT_LOCKED, EXIT_USAGE, EXIT_OFFLINE = 3, 2, 4
 SIBLING = "server-lock.msm.json"
+REEXEC = "MSM_SERVER_LOCK_REEXEC"
 
 
 def _here():
@@ -61,7 +62,7 @@ def _sibling():
         lib, conf = cfg["lib_dir"], cfg["msm_config"]
     except (OSError, ValueError, KeyError, TypeError):
         return None
-    if not (isinstance(lib, str) and isinstance(conf, str)):
+    if not (isinstance(lib, str) and isinstance(conf, str) and isinstance(cfg.get("python", ""), str)):
         return None
     if not (os.path.isfile(os.path.join(lib, "msm_inventory", "__init__.py")) and os.path.isfile(conf)):
         return None
@@ -99,9 +100,27 @@ def _add(cli, environ, args):
     return 1 if regen.after_write(ctx) else 0
 
 
+def _reexec_for_yaml(cfg, argv):
+    """B14-D1: unlock / relock / add regenerate servers.yaml, which needs PyYAML. When this interpreter (the
+    shebang's) lacks it, re-exec once under the sibling's `python` (the venv hermes/install.py creates). Returns
+    only when nothing was exec'd."""
+    import importlib.util
+
+    python = cfg.get("python")
+    if not python or os.environ.get(REEXEC) or importlib.util.find_spec("yaml") is not None:
+        return
+    if os.path.isfile(python) and os.access(python, os.X_OK):
+        os.environ[REEXEC] = "1"
+        try:
+            os.execv(python, [python, os.path.realpath(__file__), *argv[1:]])  # noqa: S606 - the installed venv
+        except OSError as exc:
+            _say(f"the sibling python cannot be run ({type(exc).__name__}); continuing here")
+
+
 def _lockops(cmd, argv):
     cfg = _sibling()
     if cfg is not None:
+        _reexec_for_yaml(cfg, argv)
         sys.path.insert(0, cfg["lib_dir"])
         try:
             from msm_inventory import cli

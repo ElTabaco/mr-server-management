@@ -202,7 +202,7 @@ def test_servers_yaml_style():
     header = DATASET["texts"]["llm_registry.header"]
     assert lines[: len(header)] == header and header[-1] == ""  # B10-D2: blank line after the header
     assert "\n  mr-beta-server:\n" in src and "\n  delta-server:\n" in src
-    assert "    last_verified: 2026-01-15\n" in src  # unquoted date scalar
+    assert "      last_verified_at: 2026-01-15\n" in src  # unquoted date scalar
     assert "      failures: none\n" in src and "      failures: []\n" in src
     assert src.count("    - at: ") == 3
     # server-registry.py's own dump (width 100: PyYAML folds long quoted text at the first space past the

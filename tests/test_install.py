@@ -108,7 +108,8 @@ def test_install_into_a_tmp_prefix(lay):
     assert lay.server_registry.read_bytes() == (REPO / "hermes" / "server-registry").read_bytes()
     for sibling in (lay.bin / "server-lock.msm.json", lay.skill / "server-registry.msm.json"):
         doc = json.loads(sibling.read_text(encoding="utf-8"))
-        assert doc == {"msm_config": str(lay.config), "lib_dir": str(lay.lib)}
+        python = str(lay.prefix / "venv" / "bin" / "python")  # B14-D1: the interpreter with PyYAML
+        assert doc == {"msm_config": str(lay.config), "lib_dir": str(lay.lib), "python": python}
     assert (lay.lib / "msm_inventory" / "lockops.py").is_file()
     assert {h: lay.check(h).returncode for h in lay.hosts()} == codes  # the wrapper answers like before
     launcher = lay.prefix / "bin" / "inventory"
@@ -195,3 +196,75 @@ def test_run_tool_refuses_a_config_naming_a_path_outside_tmp(lay, tmp_path_facto
     lay.config.write_text(json.dumps(doc), encoding="utf-8")
     with pytest.raises(RunToolRefused):
         lay.pre_switch_copy()
+
+
+# ---------------------------------------------------------------- B14-D1: interpreter without PyYAML
+
+
+def _no_yaml_python(tmp: Path) -> str:
+    """A bare venv of this interpreter's base under tmp: no PyYAML (like /usr/bin/python3 on the host)."""
+    import sys
+
+    venv = tmp / "noyaml"
+    res = run_tool("python", [sys.executable, "-m", "venv", "--without-pip", str(venv)], {}, tmp)
+    assert res.returncode == 0, res.stderr
+    return str(venv / "bin" / "python")
+
+
+def _unlock_in_copy(lay, name: str) -> None:
+    reg = lay.lock / "registry.yaml"
+    lines, out, mine = reg.read_text(encoding="utf-8").split("\n"), [], False
+    values = {
+        "state": "UNLOCKED",
+        "unlocked_for": "omega-task",
+        "unlocked_by_text": "omega",
+        "unlocked_at": "x",
+    }
+    for line in lines:
+        if line.startswith("  - name: "):
+            mine = json.loads(line[len("  - name: ") :]) == name
+        key = line[4:].split(":", 1)[0]
+        if mine and line.startswith("    ") and key in values:
+            line = f"    {key}: {json.dumps(values[key])}"
+        out.append(line)
+    reg.write_text("\n".join(out), encoding="utf-8")
+
+
+def _imports_yaml(tmp: Path, python: str) -> bool:
+    """run_tool kind stub needs an executable under tmp (a venv python resolves outside it): a sh script."""
+    probe = tmp / "probe-yaml"
+    probe.write_text(f'#!/bin/sh\nexec "{python}" -c "import yaml"\n', encoding="utf-8")
+    probe.chmod(0o700)
+    return run_tool("stub", [str(probe)], {}, tmp).returncode == 0
+
+
+def test_b14_d1_the_installed_venv_has_pyyaml(lay):
+    assert lay.pre_switch_copy().returncode == 0
+    assert lay.install().returncode == 0
+    venv_python = str(lay.prefix / "venv" / "bin" / "python")
+    assert _imports_yaml(lay.tmp, venv_python)
+
+
+def test_b14_d1_check_and_relock_work_under_an_interpreter_without_pyyaml(lay):
+    assert lay.pre_switch_copy().returncode == 0
+    assert lay.install().returncode == 0
+    python = _no_yaml_python(lay.tmp)
+    assert not _imports_yaml(lay.tmp, python)  # really without
+    env = {"SERVER_LOCK_DIR": str(lay.lock)}
+
+    def run(*args, extra=None):
+        return run_tool(
+            "server-lock", [python, str(lay.server_lock), *args], {**env, **(extra or {})}, lay.tmp
+        )
+
+    assert {h: run("check", h, "-q").returncode for h in lay.hosts()} == dict.fromkeys(lay.hosts(), 3)
+    _unlock_in_copy(lay, ALPHA)
+    assert run("check", ALPHA, "-q").returncode == 0  # never 3 for an allowed host
+    assert run("refuse", ALPHA).returncode == 3
+    res = run(
+        "relock",
+        ALPHA,
+        extra={"SERVER_MANAGEMENT_API_URL": "http://127.0.0.1:9", "SERVER_MANAGEMENT_API_TOKEN": "t" * 40},
+    )
+    assert res.returncode == 0 and "Traceback" not in res.stderr, res.stderr
+    assert run("check", ALPHA, "-q").returncode == 3  # never 0 for a locked one

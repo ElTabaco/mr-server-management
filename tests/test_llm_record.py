@@ -11,23 +11,44 @@ from msm_inventory import llm_record, snapshot, yamltags
 
 
 def full_record() -> dict:
-    """Inline tagged record with every section kind (no fixture files; the dataset comes in T58A)."""
+    """Inline tagged record in the layout of the owner's server-registry (B14:g2): server / access /
+    hardware / llm / optimization / state mapping / verification / checklist / history (no fixture files)."""
     return yamltags.to_tagged(
         {
-            "server": {"host": "192.0.2.20", "ssh": "mr-beta"},
-            "model": {"name": "example-model-a", "quantization": "Q4_K_M", "context": 32768},
-            "runtime": {
-                "backend": "llama.cpp",
-                "endpoint": "http://192.0.2.20:8080/v1",
-                "flags": ["--a", "--b"],
+            "server": {
+                "name": "mr-beta-server",
+                "hostname": "mr-beta",
+                "address": "192.0.2.20",
+                "operating_system": "Debian 13",
+                "kernel": "6.12.0",
             },
-            "hardware": {"cpu": "example-cpu-1", "cpu_cores": 16, "memory_mb": 65536, "gpu": "example-gpu"},
-            "os": {"name": "Debian", "version": "13", "kernel": "6.12.0"},
-            "objective": "example objective",
-            "state": "serving",
-            "llm_active": True,
-            "lock": {"workload_lock": "example-task", "authorized_workload": "inference", "owner": "ops"},
-            "checklist": {"model_loaded": True, "endpoint_ok": False, "benchmarked": True},
+            "access": {
+                "ssh_user": "ops",
+                "auth_method": "publickey",
+                "credential_ref": None,
+                "key_ref": None,
+            },
+            "hardware": {"cpu": "example-cpu-1", "cpu_threads": 16, "ram": "64 GiB", "gpu": "example-gpu"},
+            "llm": {
+                "model": "example-model-a",
+                "quantization": "Q4_K_M",
+                "backend": "llama.cpp",
+                "context": 32768,
+                "other_parameters": ["--a", "--b"],
+                "endpoint": "http://192.0.2.20:8080/v1",
+            },
+            "optimization": {"objective": "example objective", "benchmark": None},
+            "state": {
+                "state": "LLM_ACTIVE",
+                "llm_active": True,
+                "workload_lock": True,
+                "authorized_workload": "inference",
+                "lock_owner": "ops",
+                "lock_reason": "example-task",
+                "lock_created_at": "2026-01-10T09:00:00Z",
+            },
+            "verification": {"last_verified_at": dt.date(2026, 1, 15), "last_verification_result": "ok"},
+            "checklist": {"model_installed": True, "benchmark_completed": False, "model_selected": True},
             "history": {
                 "changes": [
                     {"at": dt.date(2026, 1, 10), "action": "deploy", "detail": "first"},
@@ -45,9 +66,9 @@ def full_record() -> dict:
 def small_record() -> dict:
     return yamltags.to_tagged(
         {
-            "server": {"host": "192.0.2.21"},
-            "model": {"name": "example-model-b", "context": "32k"},  # str context stays a literal
-            "state": "idle",
+            "server": {"name": "delta-server", "address": "192.0.2.21"},
+            "llm": {"model": "example-model-b", "context": "32k"},  # str context stays a literal
+            "state": {"state": "AVAILABLE", "workload_lock": False},
             "history": {"failures": "none"},
         }
     )
@@ -71,24 +92,23 @@ def test_split_shape():
     assert parts["columns"]["llm_server"] == {
         "model": "example-model-a",
         "quantization": "Q4_K_M",
-        "context_length": 32768,
         "backend": "llama.cpp",
+        "context_length": 32768,
         "endpoint": "http://192.0.2.20:8080/v1",
         "objective": "example objective",
-        "state": "serving",
+        "state": "LLM_ACTIVE",
         "llm_active": True,
-        "workload_lock": "example-task",
         "authorized_workload": "inference",
         "lock_owner": "ops",
+        "lock_reason": "example-task",
+    }  # state.workload_lock is a boolean in the owner's tool: it stays literal (the column is text)
+    assert parts["columns"]["hardware"] == {"cpu": "example-cpu-1", "gpu": "example-gpu"}
+    assert parts["columns"]["os_info"] == {"os_name": "Debian 13", "kernel": "6.12.0"}
+    assert parts["checklist"] == {
+        "model_installed": True,
+        "benchmark_completed": False,
+        "model_selected": True,
     }
-    assert parts["columns"]["hardware"] == {
-        "cpu": "example-cpu-1",
-        "cpu_cores": 16,
-        "memory_mb": 65536,
-        "gpu": "example-gpu",
-    }
-    assert parts["columns"]["os_info"] == {"os_name": "Debian", "os_version": "13", "kernel": "6.12.0"}
-    assert parts["checklist"] == {"model_loaded": True, "endpoint_ok": False, "benchmarked": True}
     assert [(e["kind"], e["ord"], e["action"], e["at_text"]) for e in parts["events"]] == [
         ("llm-history", 0, "deploy", "2026-01-10"),
         ("llm-history", 1, "tune", "2026-01-15"),
@@ -127,7 +147,7 @@ def test_layout_keeps_history_shape_str_vs_list():
 def test_mistyped_values_stay_literal_in_the_layout():
     parts = llm_record.split(small_record())
     assert "context_length" not in parts["columns"]["llm_server"]
-    assert dict(dict(parts["layout"])["model"])["context"] == "32k"
+    assert dict(dict(parts["layout"])["llm"])["context"] == "32k"
 
 
 def test_tags_and_literal_lists_survive_and_the_layout_is_a_valid_snapshot_llm():
@@ -149,13 +169,13 @@ def test_tags_and_literal_lists_survive_and_the_layout_is_a_valid_snapshot_llm()
 def test_rebuild_with_changed_columns_reflects_them():
     parts = llm_record.split(full_record())
     parts["columns"]["llm_server"]["state"] = "maintenance"
-    parts["checklist"]["endpoint_ok"] = True
+    parts["checklist"]["benchmark_completed"] = True
     parts["events"].append(
         {"kind": "llm-history", "ord": 2, "detail": {"path": "history.failures", "item": {"at": "x"}}}
     )
     back = llm_record.rebuild(parts)
-    assert back["state"] == "maintenance"
-    assert back["checklist"]["endpoint_ok"] is True
+    assert back["state"]["state"] == "maintenance"
+    assert back["checklist"]["benchmark_completed"] is True
     assert back["history"]["failures"] == [{"at": "x"}]
 
 

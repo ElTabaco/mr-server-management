@@ -24,31 +24,26 @@ import copy
 
 __all__ = ["CHECKLIST_REF", "COLUMN_MAP", "EVENTS_REF", "HISTORY_KIND", "RecordError", "rebuild", "split"]
 
-COLUMN_MAP: dict[str, str] = {
-    "model.name": "llm_server.model",
-    "model.quantization": "llm_server.quantization",
-    "model.context": "llm_server.context_length",
-    "runtime.backend": "llm_server.backend",
-    "runtime.endpoint": "llm_server.endpoint",
-    "objective": "llm_server.objective",
-    "state": "llm_server.state",
-    "llm_active": "llm_server.llm_active",
-    "lock.workload_lock": "llm_server.workload_lock",
-    "lock.authorized_workload": "llm_server.authorized_workload",
-    "lock.owner": "llm_server.lock_owner",
-    "lock.reason": "llm_server.lock_reason",
-    "hardware.vendor": "hardware.vendor",
-    "hardware.model": "hardware.model",
+COLUMN_MAP: dict[str, str] = {  # B14:g2: the record layout of the owner's server-registry (_blank_record)
+    "server.operating_system": "os_info.os_name",
+    "server.kernel": "os_info.kernel",
+    "llm.model": "llm_server.model",
+    "llm.quantization": "llm_server.quantization",
+    "llm.backend": "llm_server.backend",
+    "llm.context": "llm_server.context_length",
+    "llm.endpoint": "llm_server.endpoint",
+    "optimization.objective": "llm_server.objective",
+    "state.state": "llm_server.state",
+    "state.llm_active": "llm_server.llm_active",
+    "state.authorized_workload": "llm_server.authorized_workload",
+    "state.lock_owner": "llm_server.lock_owner",
+    "state.lock_reason": "llm_server.lock_reason",
     "hardware.cpu": "hardware.cpu",
-    "hardware.cpu_cores": "hardware.cpu_cores",
-    "hardware.memory_mb": "hardware.memory_mb",
     "hardware.gpu": "hardware.gpu",
-    "hardware.arch": "hardware.arch",
-    "os.name": "os_info.os_name",
-    "os.version": "os_info.os_version",
-    "os.kernel": "os_info.kernel",
-    "os.arch": "os_info.arch",
 }
+# state.workload_lock is a boolean there and llm_server.workload_lock is text: it stays literal in the layout
+# and
+# the API's lock rule reads the record itself (msm_api.routes.llm).
 _INT_COLUMNS = {"llm_server.context_length", "hardware.cpu_cores", "hardware.memory_mb"}
 _BOOL_COLUMNS = {"llm_server.llm_active"}
 CHECKLIST_REF = "llm_server.checklist"

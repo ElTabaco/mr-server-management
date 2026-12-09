@@ -388,22 +388,10 @@
    },
    "hardware": {
     "cpu": "example-cpu-2",
-    "cpu_cores": 16,
-    "memory_mb": 65536,
     "gpu": "example-gpu-1",
     "attributes": {},
     "sources": {
      "cpu": {
-      "kind": "import",
-      "ref": "import:llm_registry",
-      "at": "2026-01-01T00:00:00Z"
-     },
-     "cpu_cores": {
-      "kind": "import",
-      "ref": "import:llm_registry",
-      "at": "2026-01-01T00:00:00Z"
-     },
-     "memory_mb": {
       "kind": "import",
       "ref": "import:llm_registry",
       "at": "2026-01-01T00:00:00Z"
@@ -416,17 +404,11 @@
     }
    },
    "os": {
-    "os_name": "Debian",
-    "os_version": "13",
+    "os_name": "Debian 13",
     "kernel": "6.12.0-example",
     "attributes": {},
     "sources": {
      "os_name": {
-      "kind": "import",
-      "ref": "import:llm_registry",
-      "at": "2026-01-01T00:00:00Z"
-     },
-     "os_version": {
       "kind": "import",
       "ref": "import:llm_registry",
       "at": "2026-01-01T00:00:00Z"
@@ -445,79 +427,80 @@
     "revision": 1,
     "model": "example-model-a",
     "quantization": "Q4_K_M",
-    "context_length": 32768,
     "backend": "llama.cpp",
+    "context_length": 32768,
     "endpoint": "http://192.0.2.20:8080/v1",
     "objective": "example inference objective",
-    "state": "serving",
+    "state": "LLM_ACTIVE",
     "llm_active": true,
-    "authorized_workload": "inference",
     "lock_owner": "hermes",
+    "lock_reason": "example inference workload",
     "checklist": {
-     "model_loaded": true,
-     "endpoint_verified": true,
-     "benchmarked": false
+     "server_identity_recorded": true,
+     "hardware_discovered": true,
+     "software_backend_discovered": true,
+     "optimization_objective_known": true,
+     "model_candidates_evaluated": true,
+     "user_approved_model_selection": true,
+     "model_selected": true,
+     "model_installed": true,
+     "configuration_optimized": true,
+     "benchmark_completed": false,
+     "final_configuration_validated": false,
+     "workload_lock_state_established": false,
+     "server_record_updated": false,
+     "lessons_learned_recorded": false,
+     "subagent_knowledge_improved": false,
+     "final_report_presented": false
     },
     "layout": [
      [
       "server",
       [
        [
-        "host",
+        "name",
+        "mr-beta-server"
+       ],
+       [
+        "hostname",
+        "mr-beta"
+       ],
+       [
+        "address",
         "192.0.2.20"
        ],
        [
-        "ssh",
-        "mr-beta"
-       ]
-      ]
-     ],
-     [
-      "model",
-      [
-       [
-        "name",
+        "operating_system",
         {
-         "$ref": "llm_server.model"
+         "$ref": "os_info.os_name"
         }
        ],
        [
-        "quantization",
+        "kernel",
         {
-         "$ref": "llm_server.quantization"
-        }
-       ],
-       [
-        "context",
-        {
-         "$ref": "llm_server.context_length"
+         "$ref": "os_info.kernel"
         }
        ]
       ]
      ],
      [
-      "runtime",
+      "access",
       [
        [
-        "backend",
-        {
-         "$ref": "llm_server.backend"
-        }
+        "ssh_user",
+        "ops"
        ],
        [
-        "endpoint",
-        {
-         "$ref": "llm_server.endpoint"
-        }
+        "auth_method",
+        "publickey"
        ],
        [
-        "flags",
-        {
-         "$literal": [
-          "--example-flag",
-          "--threads 8"
-         ]
-        }
+        "credential_ref",
+        null
+       ],
+       [
+        "key_ref",
+        null
        ]
       ]
      ],
@@ -531,88 +514,182 @@
         }
        ],
        [
-        "cpu_cores",
-        {
-         "$ref": "hardware.cpu_cores"
-        }
+        "cpu_threads",
+        16
        ],
        [
-        "memory_mb",
-        {
-         "$ref": "hardware.memory_mb"
-        }
+        "ram",
+        "64 GiB"
+       ],
+       [
+        "ram_speed",
+        null
        ],
        [
         "gpu",
         {
          "$ref": "hardware.gpu"
         }
-       ]
-      ]
-     ],
-     [
-      "os",
-      [
-       [
-        "name",
-        {
-         "$ref": "os_info.os_name"
-        }
        ],
        [
-        "version",
-        {
-         "$ref": "os_info.os_version"
-        }
-       ],
-       [
-        "kernel",
-        {
-         "$ref": "os_info.kernel"
-        }
-       ]
-      ]
-     ],
-     [
-      "objective",
-      {
-       "$ref": "llm_server.objective"
-      }
-     ],
-     [
-      "state",
-      {
-       "$ref": "llm_server.state"
-      }
-     ],
-     [
-      "llm_active",
-      {
-       "$ref": "llm_server.llm_active"
-      }
-     ],
-     [
-      "lock",
-      [
-       [
-        "workload_lock",
+        "gpu_vram",
         null
        ],
        [
-        "authorized_workload",
+        "storage",
+        null
+       ]
+      ]
+     ],
+     [
+      "software",
+      [
+       [
+        "llama_cpp",
+        "example-build"
+       ],
+       [
+        "ollama",
+        null
+       ],
+       [
+        "other_runtimes",
+        null
+       ]
+      ]
+     ],
+     [
+      "llm",
+      [
+       [
+        "model",
         {
-         "$ref": "llm_server.authorized_workload"
+         "$ref": "llm_server.model"
         }
        ],
        [
-        "owner",
+        "architecture",
+        null
+       ],
+       [
+        "quantization",
+        {
+         "$ref": "llm_server.quantization"
+        }
+       ],
+       [
+        "backend",
+        {
+         "$ref": "llm_server.backend"
+        }
+       ],
+       [
+        "context",
+        {
+         "$ref": "llm_server.context_length"
+        }
+       ],
+       [
+        "gpu_offload",
+        null
+       ],
+       [
+        "cpu_threads",
+        null
+       ],
+       [
+        "other_parameters",
+        "--example-flag --threads 8"
+       ],
+       [
+        "alias",
+        "example-alias"
+       ],
+       [
+        "endpoint",
+        {
+         "$ref": "llm_server.endpoint"
+        }
+       ]
+      ]
+     ],
+     [
+      "optimization",
+      [
+       [
+        "objective",
+        {
+         "$ref": "llm_server.objective"
+        }
+       ],
+       [
+        "benchmark",
+        null
+       ],
+       [
+        "selected_reason",
+        null
+       ]
+      ]
+     ],
+     [
+      "state",
+      [
+       [
+        "state",
+        {
+         "$ref": "llm_server.state"
+        }
+       ],
+       [
+        "llm_active",
+        {
+         "$ref": "llm_server.llm_active"
+        }
+       ],
+       [
+        "workload_lock",
+        true
+       ],
+       [
+        "authorized_workload",
+        null
+       ],
+       [
+        "lock_owner",
         {
          "$ref": "llm_server.lock_owner"
         }
        ],
        [
-        "reason",
-        null
+        "lock_reason",
+        {
+         "$ref": "llm_server.lock_reason"
+        }
+       ],
+       [
+        "lock_created_at",
+        "2026-01-10T09:00:00Z"
+       ]
+      ]
+     ],
+     [
+      "verification",
+      [
+       [
+        "last_verified_at",
+        {
+         "$yaml": "date",
+         "v": "2026-01-15"
+        }
+       ],
+       [
+        "last_verification_result",
+        "ok"
+       ],
+       [
+        "last_verification_alias_served",
+        "example-alias"
        ]
       ]
      ],
@@ -620,19 +697,97 @@
       "checklist",
       [
        [
-        "model_loaded",
+        "server_identity_recorded",
         {
          "$ref": "llm_server.checklist"
         }
        ],
        [
-        "endpoint_verified",
+        "hardware_discovered",
         {
          "$ref": "llm_server.checklist"
         }
        ],
        [
-        "benchmarked",
+        "software_backend_discovered",
+        {
+         "$ref": "llm_server.checklist"
+        }
+       ],
+       [
+        "optimization_objective_known",
+        {
+         "$ref": "llm_server.checklist"
+        }
+       ],
+       [
+        "model_candidates_evaluated",
+        {
+         "$ref": "llm_server.checklist"
+        }
+       ],
+       [
+        "user_approved_model_selection",
+        {
+         "$ref": "llm_server.checklist"
+        }
+       ],
+       [
+        "model_selected",
+        {
+         "$ref": "llm_server.checklist"
+        }
+       ],
+       [
+        "model_installed",
+        {
+         "$ref": "llm_server.checklist"
+        }
+       ],
+       [
+        "configuration_optimized",
+        {
+         "$ref": "llm_server.checklist"
+        }
+       ],
+       [
+        "benchmark_completed",
+        {
+         "$ref": "llm_server.checklist"
+        }
+       ],
+       [
+        "final_configuration_validated",
+        {
+         "$ref": "llm_server.checklist"
+        }
+       ],
+       [
+        "workload_lock_state_established",
+        {
+         "$ref": "llm_server.checklist"
+        }
+       ],
+       [
+        "server_record_updated",
+        {
+         "$ref": "llm_server.checklist"
+        }
+       ],
+       [
+        "lessons_learned_recorded",
+        {
+         "$ref": "llm_server.checklist"
+        }
+       ],
+       [
+        "subagent_knowledge_improved",
+        {
+         "$ref": "llm_server.checklist"
+        }
+       ],
+       [
+        "final_report_presented",
         {
          "$ref": "llm_server.checklist"
         }
@@ -642,6 +797,10 @@
      [
       "history",
       [
+       [
+        "integration_date",
+        "2026-01-10T09:00:00Z"
+       ],
        [
         "changes",
         {
@@ -653,15 +812,20 @@
         {
          "$ref": "event.detail"
         }
+       ],
+       [
+        "fixes",
+        {
+         "$ref": "event.detail"
+        }
+       ],
+       [
+        "lessons_learned",
+        {
+         "$ref": "event.detail"
+        }
        ]
       ]
-     ],
-     [
-      "last_verified",
-      {
-       "$yaml": "date",
-       "v": "2026-01-15"
-      }
      ]
     ]
    },
@@ -828,7 +992,7 @@
     "model": "example-model-b",
     "quantization": "Q5_K_M",
     "context_length": 8192,
-    "state": "idle",
+    "state": "AVAILABLE",
     "llm_active": false,
     "checklist": {},
     "layout": [
@@ -836,20 +1000,32 @@
       "server",
       [
        [
-        "host",
+        "name",
+        "delta-server"
+       ],
+       [
+        "hostname",
+        null
+       ],
+       [
+        "address",
         "192.0.2.21"
        ],
        [
-        "ssh",
-        "delta-server"
+        "operating_system",
+        null
+       ],
+       [
+        "kernel",
+        null
        ]
       ]
      ],
      [
-      "model",
+      "llm",
       [
        [
-        "name",
+        "model",
         {
          "$ref": "llm_server.model"
         }
@@ -870,15 +1046,40 @@
      ],
      [
       "state",
-      {
-       "$ref": "llm_server.state"
-      }
-     ],
-     [
-      "llm_active",
-      {
-       "$ref": "llm_server.llm_active"
-      }
+      [
+       [
+        "state",
+        {
+         "$ref": "llm_server.state"
+        }
+       ],
+       [
+        "llm_active",
+        {
+         "$ref": "llm_server.llm_active"
+        }
+       ],
+       [
+        "workload_lock",
+        false
+       ],
+       [
+        "authorized_workload",
+        null
+       ],
+       [
+        "lock_owner",
+        null
+       ],
+       [
+        "lock_reason",
+        null
+       ],
+       [
+        "lock_created_at",
+        null
+       ]
+      ]
      ],
      [
       "history",

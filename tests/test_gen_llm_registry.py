@@ -38,7 +38,7 @@ def _header(snap) -> dict:
 def test_render_is_byte_equal_to_the_fixture_incl_unquoted_date():
     text = render_llm_registry(EXPECTED)
     assert text == GOLDEN
-    assert "    last_verified: 2026-01-15\n" in text
+    assert "      last_verified_at: 2026-01-15\n" in text
 
 
 def test_output_reparses_to_the_rebuilt_records():

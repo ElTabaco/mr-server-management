@@ -44,7 +44,7 @@ def test_unquoted_date_arrives_as_a_date_tag():
     beta = next(
         r for r in llm_registry.parse(TEXT).records if r.record_name == LLM_HOSTS[0]["llm"]["record_name"]
     )
-    assert beta.record["last_verified"] == {"$yaml": "date", "v": "2026-01-15"}
+    assert beta.record["verification"]["last_verified_at"] == {"$yaml": "date", "v": "2026-01-15"}
 
 
 def test_split_output_equals_the_expected_snapshot_llm_entries():
@@ -114,12 +114,15 @@ def test_no_split_or_rebuild_implementation_outside_llm_record():
             "      context: 32768\n",
             "      context: 32768\n      context: 1\n",
         ),  # duplicate key (safe_load keeps last)
-        ("    state: serving\n", "    state: [unclosed\n"),  # invalid YAML
-        ("    state: serving\n", "    state: !!python/object:os.system x\n"),  # unsafe tag
-        ("    state: serving\n", "    # a comment that a regeneration would drop\n    state: serving\n"),
+        ("      state: LLM_ACTIVE\n", "      state: [unclosed\n"),  # invalid YAML
+        ("      state: LLM_ACTIVE\n", "      state: !!python/object:os.system x\n"),  # unsafe tag
+        (
+            "      state: LLM_ACTIVE\n",
+            "      # a comment that a regeneration would drop\n      state: LLM_ACTIVE\n",
+        ),
         ("  mr-beta-server:\n", "  Bad Name:\n"),  # record name rule
-        ("    state: serving\n", "    state: !!binary aGVsbG8=\n"),  # bytes have no wire form
-        ("    state: serving\n", "    $ref: x\n    state: serving\n"),  # reserved key
+        ("      state: LLM_ACTIVE\n", "      state: !!binary aGVsbG8=\n"),  # bytes have no wire form
+        ("      state: LLM_ACTIVE\n", "      $ref: x\n      state: LLM_ACTIVE\n"),  # reserved key
     ],
 )
 def test_bad_documents_raise_parse_error(old, new):
@@ -138,7 +141,7 @@ def test_record_that_is_not_a_mapping_fails_closed_with_its_line():
 def test_parse_error_never_echoes_the_value():
     planted = "zz-planted-yaml-value"
     with pytest.raises(ParseError) as exc:
-        llm_registry.parse(_replace("    state: serving\n", f"    state: [{planted}\n"))
+        llm_registry.parse(_replace("      state: LLM_ACTIVE\n", f"      state: [{planted}\n"))
     assert planted not in str(exc.value)
 
 

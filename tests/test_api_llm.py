@@ -1,7 +1,7 @@
 """T17: LLM endpoints (plan 1.6 LLM record contract, A1, e8, c2-a1) - GET /v1/llm-registry {document,
 revisions}, GET/PUT /v1/llm/{record_name} (ETag / If-Match), POST /v1/llm {record_name, host, record}.
 Records are the tagged wire form (yamltags); split/rebuild only through msm_inventory.llm_record.
-Clearing lock.workload_lock or changing lock.authorized_workload needs a non-blank authorization (event row
+Clearing state.workload_lock or changing state.authorized_workload needs a non-blank authorization (event row
 with the verbatim text). The API runs as msm_app."""
 
 import copy
@@ -69,7 +69,8 @@ def test_get_record_equals_the_dataset_record_incl_tags(env):
         assert r.status_code == 200
         assert r.json() == entry["record"]
         assert r.headers["etag"] == '"1"'
-    assert _get(client, "mr-beta-server").json()["last_verified"] == {"$yaml": "date", "v": "2026-01-15"}
+    verification = _get(client, "mr-beta-server").json()["verification"]
+    assert verification["last_verified_at"] == {"$yaml": "date", "v": "2026-01-15"}
     r = _get(client, "mr-omega-server")
     assert r.status_code == 404 and r.json() == {"error": "record-not-found"}
 
@@ -87,12 +88,12 @@ def test_registry_document_equals_the_dataset_document(env):
 def test_hardware_table_edit_appears_via_ref(env):
     client, admin = env
     hid = admin.execute("SELECT id FROM host WHERE name = 'mr-beta-server'").fetchone()[0]
-    sources = f.restamp(admin, "hardware", hid, ["memory_mb"], kind="survey", ref="survey:example")
+    sources = f.restamp(admin, "hardware", hid, ["gpu"], kind="survey", ref="survey:example")
     admin.execute(
-        "UPDATE hardware SET memory_mb = 131072, sources = %s WHERE host_id = %s",
+        "UPDATE hardware SET gpu = 'example-gpu-9', sources = %s WHERE host_id = %s",
         (Jsonb(sources), hid),
     )
-    assert _get(client, "mr-beta-server").json()["hardware"]["memory_mb"] == 131072
+    assert _get(client, "mr-beta-server").json()["hardware"]["gpu"] == "example-gpu-9"
 
 
 # ---------------------------------------------------------------- PUT
@@ -101,14 +102,14 @@ def test_hardware_table_edit_appears_via_ref(env):
 def test_put_needs_a_current_if_match(env):
     client, _ = env
     rec = _record()
-    rec["state"] = "maintenance"
+    rec["state"]["state"] = "MAINTENANCE"
     r = _put(client, "mr-beta-server", {"record": rec}, None)
     assert r.status_code == 428
     r = _put(client, "mr-beta-server", {"record": rec}, '"7"')
     assert r.status_code == 409 and r.json()["error"] == "revision-mismatch"
     r = _put(client, "mr-beta-server", {"record": rec}, '"1"')
     assert r.status_code == 200, r.text
-    assert r.headers["etag"] == '"2"' and r.json()["state"] == "maintenance"
+    assert r.headers["etag"] == '"2"' and r.json()["state"]["state"] == "MAINTENANCE"
     assert _put(client, "mr-beta-server", {"record": rec}, '"1"').status_code == 409  # stale now
     assert _get(client, "mr-beta-server").json() == rec
     assert _put(client, "mr-omega-server", {"record": rec}, '"1"').status_code == 404
@@ -118,9 +119,9 @@ def test_put_needs_a_current_if_match(env):
 def test_put_round_trips_history_columns_and_tags(env):
     client, admin = env
     rec = _record()
-    rec["model"]["context"] = 65536
+    rec["llm"]["context"] = 65536
     rec["history"]["failures"] = [{"at": "2026-12-01T00:00:00Z", "action": "oom", "detail": "example"}]
-    rec["last_verified"] = {"$yaml": "date", "v": "2026-12-08"}
+    rec["verification"]["last_verified_at"] = {"$yaml": "date", "v": "2026-12-08"}
     rec["hardware"]["gpu"] = "example-gpu-2"
     r = _put(client, "mr-beta-server", {"record": rec}, '"1"')
     assert r.status_code == 200, r.text
@@ -159,22 +160,22 @@ def test_put_refuses_bad_records(env, record):
 
 
 def test_clear_workload_lock_and_change_authorized_workload_need_authorization(env):
+    """B14:g2: the lock lives in the `state` mapping of the owner's layout; workload_lock is a boolean."""
     client, admin = env
     rec = _record()
-    rec["lock"]["workload_lock"] = "benchmark"  # setting a lock needs no authorization
-    assert _put(client, "mr-beta-server", {"record": rec}, '"1"').status_code == 200
+    assert rec["state"]["workload_lock"] is True
     cleared = copy.deepcopy(rec)
-    cleared["lock"]["workload_lock"] = None
-    r = _put(client, "mr-beta-server", {"record": cleared}, '"2"')
+    cleared["state"]["workload_lock"] = False
+    r = _put(client, "mr-beta-server", {"record": cleared}, '"1"')
     assert r.status_code == 422 and r.json()["error"] == "authorization-required"
-    r = _put(client, "mr-beta-server", {"record": cleared, "authorization": "  "}, '"2"')
+    r = _put(client, "mr-beta-server", {"record": cleared, "authorization": "  "}, '"1"')
     assert r.status_code == 422
     changed = copy.deepcopy(rec)
-    changed["lock"]["authorized_workload"] = "benchmark"
-    assert _put(client, "mr-beta-server", {"record": changed}, '"2"').status_code == 422
-    r = _put(client, "mr-beta-server", {"record": cleared, "authorization": AUTH}, '"2"')
+    changed["state"]["authorized_workload"] = "benchmark"
+    assert _put(client, "mr-beta-server", {"record": changed}, '"1"').status_code == 422
+    r = _put(client, "mr-beta-server", {"record": cleared, "authorization": AUTH}, '"1"')
     assert r.status_code == 200, r.text
-    assert r.json()["lock"]["workload_lock"] is None
+    assert r.json()["state"]["workload_lock"] is False
     rows = admin.execute(
         "SELECT h.name, e.kind, e.action, e.detail FROM event e JOIN host h ON h.id = e.host_id"
         " WHERE e.kind = 'llm-authorization' ORDER BY e.id"
@@ -184,10 +185,13 @@ def test_clear_workload_lock_and_change_authorized_workload_need_authorization(e
             "mr-beta-server",
             "llm-authorization",
             "workload-lock-clear",
-            {"record_name": "mr-beta-server", "field": "lock.workload_lock", "authorization": AUTH},
+            {"record_name": "mr-beta-server", "field": "state.workload_lock", "authorization": AUTH},
         )
     ]
     assert _get(client, "mr-beta-server").json() == cleared  # the authorization event is not history
+    relocked = copy.deepcopy(cleared)
+    relocked["state"]["workload_lock"] = True  # setting a lock needs no authorization
+    assert _put(client, "mr-beta-server", {"record": relocked}, '"2"').status_code == 200
 
 
 # ---------------------------------------------------------------- POST
@@ -235,19 +239,27 @@ def _auth_events(admin) -> list:
 
 def _locked(client) -> dict:
     rec = _record()
-    rec["lock"]["workload_lock"] = "benchmark"
+    assert rec["state"]["workload_lock"] is True
+    rec["state"]["lock_reason"] = "benchmark"  # no authorization needed
     assert _put(client, "mr-beta-server", {"record": rec}, '"1"').status_code == 200
     return rec
 
 
-@pytest.mark.parametrize("value", [False, 0, [], {}, "", " ", "\t", "\u200b\u2060\ufeff"])
-@pytest.mark.parametrize("field", ["workload_lock", "authorized_workload"])
-def test_lock_fields_take_only_null_or_text(env, field, value):
-    """B9:r1: only JSON null (or a missing key) clears; every other falsy/blank value -> 422, with or without
-    an authorization; nothing written, no event."""
+BAD_LOCK_VALUES = {
+    "workload_lock": [0, 1, [], {}, "", " ", "yes", "\u200b"],  # boolean or null only (the owner's tool)
+    "authorized_workload": [False, 0, [], {}, "", " ", "\t", "\u200b\u2060\ufeff"],
+}
+
+
+@pytest.mark.parametrize(
+    ("field", "value"), [(f, v) for f, values in BAD_LOCK_VALUES.items() for v in values]
+)
+def test_lock_fields_take_only_their_types(env, field, value):
+    """B9:r1 / B14:g2: state.workload_lock is a boolean or null, state.authorized_workload null or text with a
+    letter or digit; anything else -> 422, with or without an authorization; nothing written, no event."""
     client, admin = env
     rec = _locked(client)
-    rec["lock"][field] = value
+    rec["state"][field] = value
     for body in ({"record": rec}, {"record": rec, "authorization": AUTH}):
         r = _put(client, "mr-beta-server", body, '"2"')
         assert r.status_code == 422 and r.json()["error"] == "invalid-record", (value, r.text)
@@ -260,11 +272,11 @@ def test_lock_fields_take_only_null_or_text(env, field, value):
     assert new.status_code == 422
 
 
-@pytest.mark.parametrize("lock_non_mapping", [False, [], "x"])
-def test_lock_must_be_a_mapping(env, lock_non_mapping):
+@pytest.mark.parametrize("state_non_mapping", [False, [], "x"])
+def test_state_must_be_a_mapping(env, state_non_mapping):
     client, admin = env
     rec = _locked(client)
-    rec["lock"] = lock_non_mapping
+    rec["state"] = state_non_mapping
     r = _put(client, "mr-beta-server", {"record": rec, "authorization": AUTH}, '"2"')
     assert r.status_code == 422 and _revision(admin) == 2 and _auth_events(admin) == []
 
@@ -272,27 +284,30 @@ def test_lock_must_be_a_mapping(env, lock_non_mapping):
 def test_missing_workload_lock_key_is_a_clear_and_needs_authorization(env):
     client, admin = env
     rec = _locked(client)
-    del rec["lock"]["workload_lock"]
+    del rec["state"]["workload_lock"]
     r = _put(client, "mr-beta-server", {"record": rec}, '"2"')
     assert r.status_code == 422 and r.json()["error"] == "authorization-required"
     assert _revision(admin) == 2 and _auth_events(admin) == []
     r = _put(client, "mr-beta-server", {"record": rec, "authorization": AUTH}, '"2"')
     assert r.status_code == 200, r.text
     assert [a for a, _ in _auth_events(admin)] == ["workload-lock-clear"]
-    assert admin.execute(
-        "SELECT workload_lock FROM llm_server WHERE record_name = 'mr-beta-server'"
-    ).fetchone() == (None,)
 
 
-def test_missing_lock_mapping_clears_both_with_one_event_each(env):
+def test_missing_state_mapping_clears_with_one_event_per_field(env):
     client, admin = env
     rec = _locked(client)
-    del rec["lock"]
-    assert _put(client, "mr-beta-server", {"record": rec}, '"2"').status_code == 422
-    r = _put(client, "mr-beta-server", {"record": rec, "authorization": AUTH}, '"2"')
+    rec["state"]["authorized_workload"] = "inference"
+    assert _put(client, "mr-beta-server", {"record": rec, "authorization": AUTH}, '"2"').status_code == 200
+    del rec["state"]
+    assert _put(client, "mr-beta-server", {"record": rec}, '"3"').status_code == 422
+    r = _put(client, "mr-beta-server", {"record": rec, "authorization": AUTH}, '"3"')
     assert r.status_code == 200, r.text
     events = _auth_events(admin)
-    assert sorted(a for a, _ in events) == ["authorized-workload-change", "workload-lock-clear"]
+    assert sorted(a for a, _ in events) == [
+        "authorized-workload-change",
+        "authorized-workload-change",
+        "workload-lock-clear",
+    ]
     assert all(d["authorization"] == AUTH for _, d in events)
 
 
@@ -301,7 +316,7 @@ def test_authorization_without_a_letter_or_digit_is_refused(env, text):
     """B9:r9: zero-width or punctuation-only authorization -> 422."""
     client, admin = env
     rec = _locked(client)
-    rec["lock"]["workload_lock"] = None
+    rec["state"]["workload_lock"] = False
     r = _put(client, "mr-beta-server", {"record": rec, "authorization": text}, '"2"')
     assert r.status_code == 422 and _revision(admin) == 2 and _auth_events(admin) == []
 
@@ -310,7 +325,7 @@ def test_weak_if_match_never_matches(env):
     """B9:r10: If-Match compares the strong tag only."""
     client, admin = env
     rec = _record()
-    rec["state"] = "maintenance"
+    rec["state"]["state"] = "MAINTENANCE"
     r = _put(client, "mr-beta-server", {"record": rec}, 'W/"1"')
     assert r.status_code == 409 and _revision(admin) == 1
 

@@ -126,9 +126,10 @@ def test_the_yaml_date_tag_survives_the_db_round_trip(env):
     client, admin = env
     assert _import(client).status_code == 200
     beta = next(h for h in _export(client)["hosts"] if h["name"] == "mr-beta-server")
-    assert ["last_verified", {"$yaml": "date", "v": "2026-01-15"}] in beta["llm"]["layout"]
+    verification = dict(dict(beta["llm"]["layout"])["verification"])
+    assert verification["last_verified_at"] == {"$yaml": "date", "v": "2026-01-15"}
     stored = admin.execute("SELECT layout FROM llm_server WHERE record_name = 'mr-beta-server'").fetchone()[0]
-    assert ["last_verified", {"$yaml": "date", "v": "2026-01-15"}] in stored
+    assert dict(dict(stored)["verification"])["last_verified_at"] == {"$yaml": "date", "v": "2026-01-15"}
 
 
 # ---------------------------------------------------------------- refusals before the DB is touched

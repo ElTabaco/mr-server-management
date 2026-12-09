@@ -271,9 +271,12 @@ class _Builder:
     def _attach_llm(self, rec: LlmRecord, i: int) -> None:
         server = rec.record.get("server")
         server = server if isinstance(server, dict) else {}
-        ip = server.get("host") if _is_ipv4(server.get("host")) else None
-        ssh = server.get("ssh") if isinstance(server.get("ssh"), str) else None
-        tokens = [t for t in (ssh, ip) if t]
+        # B14:g2: the owner's server-registry layout is server.{name, hostname, address};
+        # server.{host, ssh} is accepted too
+        address = next((server.get(k) for k in ("address", "host") if _is_ipv4(server.get(k))), None)
+        ip = address
+        names = [server.get(k) for k in ("ssh", "hostname", "name")]
+        tokens = list(dict.fromkeys(t for t in (*names, ip) if isinstance(t, str) and t))
         host, shared = self._resolve("llm_registry", rec.record_name, tokens)
         if host is None:
             for t in shared:

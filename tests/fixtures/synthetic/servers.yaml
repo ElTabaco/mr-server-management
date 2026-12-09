@@ -4,40 +4,74 @@
 servers:
   mr-beta-server:
     server:
-      host: 192.0.2.20
-      ssh: mr-beta
-    model:
-      name: example-model-a
-      quantization: Q4_K_M
-      context: 32768
-    runtime:
-      backend: llama.cpp
-      endpoint: http://192.0.2.20:8080/v1
-      flags:
-      - --example-flag
-      - --threads 8
+      name: mr-beta-server
+      hostname: mr-beta
+      address: 192.0.2.20
+      operating_system: Debian 13
+      kernel: 6.12.0-example
+    access:
+      ssh_user: ops
+      auth_method: publickey
+      credential_ref: null
+      key_ref: null
     hardware:
       cpu: example-cpu-2
-      cpu_cores: 16
-      memory_mb: 65536
+      cpu_threads: 16
+      ram: 64 GiB
+      ram_speed: null
       gpu: example-gpu-1
-    os:
-      name: Debian
-      version: '13'
-      kernel: 6.12.0-example
-    objective: example inference objective
-    state: serving
-    llm_active: true
-    lock:
-      workload_lock: null
-      authorized_workload: inference
-      owner: hermes
-      reason: null
+      gpu_vram: null
+      storage: null
+    software:
+      llama_cpp: example-build
+      ollama: null
+      other_runtimes: null
+    llm:
+      model: example-model-a
+      architecture: null
+      quantization: Q4_K_M
+      backend: llama.cpp
+      context: 32768
+      gpu_offload: null
+      cpu_threads: null
+      other_parameters: --example-flag --threads 8
+      alias: example-alias
+      endpoint: http://192.0.2.20:8080/v1
+    optimization:
+      objective: example inference objective
+      benchmark: null
+      selected_reason: null
+    state:
+      state: LLM_ACTIVE
+      llm_active: true
+      workload_lock: true
+      authorized_workload: null
+      lock_owner: hermes
+      lock_reason: example inference workload
+      lock_created_at: '2026-01-10T09:00:00Z'
+    verification:
+      last_verified_at: 2026-01-15
+      last_verification_result: ok
+      last_verification_alias_served: example-alias
     checklist:
-      model_loaded: true
-      endpoint_verified: true
-      benchmarked: false
+      server_identity_recorded: true
+      hardware_discovered: true
+      software_backend_discovered: true
+      optimization_objective_known: true
+      model_candidates_evaluated: true
+      user_approved_model_selection: true
+      model_selected: true
+      model_installed: true
+      configuration_optimized: true
+      benchmark_completed: false
+      final_configuration_validated: false
+      workload_lock_state_established: false
+      server_record_updated: false
+      lessons_learned_recorded: false
+      subagent_knowledge_improved: false
+      final_report_presented: false
     history:
+      integration_date: '2026-01-10T09:00:00Z'
       changes:
       - at: '2026-01-10T09:00:00Z'
         action: deploy
@@ -46,17 +80,27 @@ servers:
         action: tune
         detail: example context increase
       failures: []
-    last_verified: 2026-01-15
+      fixes: []
+      lessons_learned: []
   delta-server:
     server:
-      host: 192.0.2.21
-      ssh: delta-server
-    model:
-      name: example-model-b
+      name: delta-server
+      hostname: null
+      address: 192.0.2.21
+      operating_system: null
+      kernel: null
+    llm:
+      model: example-model-b
       quantization: Q5_K_M
       context: 8192
-    state: idle
-    llm_active: false
+    state:
+      state: AVAILABLE
+      llm_active: false
+      workload_lock: false
+      authorized_workload: null
+      lock_owner: null
+      lock_reason: null
+      lock_created_at: null
     history:
       changes:
       - at: '2026-01-12T08:00:00Z'

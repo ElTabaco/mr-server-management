@@ -6,10 +6,10 @@
 - GET /v1/llm/{record_name} -> the tagged record + ETag "<revision>"; unknown -> 404 record-not-found.
 - PUT /v1/llm/{record_name} {record, authorization?}: If-Match required (missing -> 428, not the current
   revision -> 409 revision-mismatch; If-Match is compared strongly - a weak W/ tag never matches). Clearing
-  lock.workload_lock (a set value -> JSON null or an absent key / absent `lock`) or changing
-  lock.authorized_workload needs an `authorization` with a letter or digit (else 422
-  authorization-required); `lock` must be a mapping and both keys null or text with a letter or digit - any
-  other falsy/blank value (false, 0, [], {}, "", whitespace) is 422 invalid-record (B9:r1); each such
+  state.workload_lock (true -> false, null or an absent key / absent `state`; the owner's layout, B14:g2) or
+  changing state.authorized_workload needs an `authorization` with a letter or digit (else 422
+  authorization-required); `state` must be a mapping, workload_lock null or a boolean, authorized_workload
+  null or text with a letter or digit - any other value is 422 invalid-record (B9:r1); each such
   change is recorded as an event (kind llm-authorization, host of the record, detail {record_name, field,
   authorization: verbatim}) - not part of the record. Answer: the stored record + ETag "<revision + 1>".
 - POST /v1/llm {record_name, host, record} -> 201 + ETag "1"; record_name taken -> 409 exists; host = name or
@@ -62,7 +62,6 @@ FACT_COLS = {
     "os_info": ("os_name", "os_version", "kernel", "arch"),
 }
 AUTH_KIND = "llm-authorization"
-LOCK_KEYS = ("workload_lock", "authorized_workload")
 _COLS = sql.SQL(", ").join(map(sql.Identifier, LLM_COLS))
 SELECT_ROW = sql.SQL(
     "SELECT host_id, record_name, revision, sort_order, checklist, layout, {} FROM llm_server"
@@ -149,18 +148,21 @@ def _split(record: object) -> dict:
 
 
 def _check_lock(record: dict) -> None:
-    """B9:r1: `lock` is absent or a mapping; lock.workload_lock / lock.authorized_workload are absent,
-    JSON null or text with a letter or digit - no other falsy/blank value, so the column always mirrors
-    the record."""
-    if "lock" not in record:
+    """B9:r1 / B14:g2: the workload lock is the `state` mapping of the owner's server-registry layout. `state`
+    is absent or a mapping; state.workload_lock is absent, JSON null or a boolean; state.authorized_workload
+    is absent, JSON null or text with a letter or digit - no other value, so a clear is always
+    recognisable."""
+    if "state" not in record:
         return
-    lock = record["lock"]
-    if not isinstance(lock, dict) or "$yaml" in lock:
-        raise _bad("$.record.lock", "structure", "must be a mapping")
-    for key in LOCK_KEYS:
-        value = lock.get(key)
-        if value is not None and not (isinstance(value, str) and has_text(value)):
-            raise _bad(f"$.record.lock.{key}", "structure", "null or text with a letter or digit")
+    state = record["state"]
+    if not isinstance(state, dict) or "$yaml" in state:
+        raise _bad("$.record.state", "structure", "must be a mapping")
+    lock = state.get("workload_lock")
+    if lock is not None and not isinstance(lock, bool):
+        raise _bad("$.record.state.workload_lock", "structure", "null or a boolean")
+    value = state.get("authorized_workload")
+    if value is not None and not (isinstance(value, str) and has_text(value)):
+        raise _bad("$.record.state.authorized_workload", "structure", "null or text with a letter or digit")
 
 
 def _stamp(request: Request) -> dict:
@@ -305,17 +307,17 @@ def _llm_values(parts: dict) -> tuple:
 
 
 def _lock_value(record: dict, key: str) -> object:
-    lock = record.get("lock")
-    return lock.get(key) if isinstance(lock, dict) else None
+    state = record.get("state")
+    return state.get(key) if isinstance(state, dict) else None
 
 
 def _authorization_needed(old: dict, new: dict) -> list[tuple[str, str]]:
-    """_check_lock ran on NEW: a value is set iff it is not None; set -> null/absent is a clear."""
+    """_check_lock ran on NEW: workload_lock true -> anything else is a clear (B14:g2)."""
     needed = []
-    if _lock_value(old, "workload_lock") is not None and _lock_value(new, "workload_lock") is None:
-        needed.append(("lock.workload_lock", "workload-lock-clear"))
+    if _lock_value(old, "workload_lock") is True and _lock_value(new, "workload_lock") is not True:
+        needed.append(("state.workload_lock", "workload-lock-clear"))
     if _lock_value(old, "authorized_workload") != _lock_value(new, "authorized_workload"):
-        needed.append(("lock.authorized_workload", "authorized-workload-change"))
+        needed.append(("state.authorized_workload", "authorized-workload-change"))
     return needed
 
 
