@@ -15,6 +15,9 @@ Schedule `30 3 * * *` (`backup.schedule`), `concurrencyPolicy: Forbid`, `backoff
 `PGPASSWORD` (never on a command line). `kubernetes/chart/files/backup.sh` (ConfigMap `mr-server-management-scripts`,
 mounted read-only at `/scripts`):
 
+0. wait for PostgreSQL: `pg_isready -q -t 2` once a second, up to `PG_WAIT_SECONDS` (default 60). k3s's
+   NetworkPolicy controller admits a new pod only ~0.5 s after its start and refuses the connection until then;
+   when the time is up the run fails with `PostgreSQL not reachable after N s`;
 1. `pg_dump -Fc` -> `/backup/msm-<UTC>.dump.part` (umask 077);
 2. `pg_restore --list` of the part (a readable archive);
 3. `msm-<UTC>.dump.sha256` (sha256sum format);
@@ -42,6 +45,8 @@ it).
   while `schema_migrations` says the old head (the migrate initContainer then fails on `already exists`). Use it
   only when the dump and the database are on the same migration head.
 
+With `--yes`, `restore.sh` first waits for PostgreSQL like `backup.sh` (`PG_WAIT_SECONDS`, default 60; exit 1
+`PostgreSQL not reachable after N s`, nothing changed). The check-only mode never connects.
 The target (host, port, database, empty or not) is printed before anything changes. Every restore runs
 `--single-transaction --exit-on-error`: all or nothing. Connection from libpq env (`PGHOST`, `PGPORT`,
 `PGDATABASE`, `PGUSER=msm_admin`, `PGPASSWORD` from `server-management-db/admin-password`). Exit 0 verified (and

@@ -49,9 +49,11 @@ def tools(tmp_path):
         pytest.skip("no PostgreSQL client binaries (PG_BIN or pg_dump on PATH)")
     bindir = tmp_path / "bin"
     bindir.mkdir()
-    for tool in ("pg_dump", "pg_restore", "psql"):
+    for tool in ("pg_dump", "pg_restore", "psql", "pg_isready"):
         prefix = f"LD_LIBRARY_PATH='{libs}' " if libs else ""
-        (bindir / tool).write_text(f"#!/bin/sh\n{prefix}exec '{pg_bin}/{tool}' \"$@\"\n")
+        (bindir / tool).write_text(
+            f'#!/bin/sh\necho {tool} >> "$TOOL_CALLS"\n{prefix}exec \'{pg_bin}/{tool}\' "$@"\n'
+        )
         (bindir / tool).chmod(0o700)
     # date stub: one stamp per call (20260101T0000NNZ), state in tmp
     (bindir / "date").write_text(
@@ -108,6 +110,7 @@ def _backup_env(tmp: Path, dsn: str, password: str | None, **extra) -> dict[str,
     if password is not None:
         env["PGPASSWORD"] = password
     env |= {"BACKUP_DIR": str(tmp / "backup"), "DATE_STUB_STATE": str(tmp / "date.state")}
+    env["TOOL_CALLS"] = str(tmp / "calls.log")
     env["PATH"] = f"{tmp / 'bin'}:{os.environ.get('PATH', os.defpath)}"
     return env | extra
 
@@ -117,9 +120,30 @@ def run_backup(tmp: Path, dsn: str, password: str | None, **extra):
     return run_tool("bash", ["bash", str(tmp / "backup.sh")], env, tmp, cwd=tmp, timeout=120)
 
 
-def run_restore(tmp: Path, dsn: str, *args: str):
+def run_restore(tmp: Path, dsn: str, *args: str, **extra: str):
     env = _libpq_env(dsn) | {"PATH": f"{tmp / 'bin'}:{os.environ.get('PATH', os.defpath)}"}
+    env |= {"TOOL_CALLS": str(tmp / "calls.log")} | extra
     return run_tool("bash", ["bash", str(tmp / "restore.sh"), *args], env, tmp, cwd=tmp, timeout=120)
+
+
+def stub_pg_isready(tmp: Path, fail_times: int | None) -> None:
+    """Replace the pg_isready wrapper: exit 2 (no response, like a NetworkPolicy REJECT) on the first
+    `fail_times` calls, then 0; None = never ready. Each call and its arguments go to the calls log."""
+    stub = tmp / "bin" / "pg_isready"
+    limit = -1 if fail_times is None else fail_times
+    stub.write_text(
+        "#!/bin/sh\n"
+        'echo "pg_isready $*" >> "$TOOL_CALLS"\n'
+        'n=$(grep -c "^pg_isready" "$TOOL_CALLS")\n'
+        f'if [ {limit} -lt 0 ] || [ "$n" -le {limit} ]; then exit 2; fi\n'
+        "exit 0\n"
+    )
+    stub.chmod(0o700)
+
+
+def calls(tmp: Path) -> list[str]:
+    log = tmp / "calls.log"
+    return log.read_text().splitlines() if log.exists() else []
 
 
 def listing(tmp: Path) -> list[str]:
@@ -244,6 +268,49 @@ def test_the_backup_role_cannot_write_other_tables(source):
         conn.execute("RESET ROLE")
 
 
+# ---------------------------------------------------------------- wait for the database (G10)
+# k3s's NetworkPolicy controller admits a new pod ~0.5 s after its start; until then the connection is
+# refused. backup.sh and restore.sh therefore poll pg_isready (bounded by PG_WAIT_SECONDS) before their first
+# connection.
+
+
+def test_backup_waits_until_postgres_answers_then_dumps(tools, source):
+    dsn, conn, password = source
+    stub_pg_isready(tools, 2)
+    res = run_backup(tools, dsn, password)
+    assert res.returncode == 0, res.stderr
+    log = calls(tools)
+    probes = [c for c in log if c.startswith("pg_isready")]
+    assert len(probes) == 3 and all("-t 2" in c for c in probes)
+    first_db = next(i for i, c in enumerate(log) if c in ("pg_dump", "psql"))
+    assert first_db > max(i for i, c in enumerate(log) if c.startswith("pg_isready"))
+    assert listing(tools) == ["msm-20260101T000001Z.dump", "msm-20260101T000001Z.dump.sha256"]
+    assert [r[0] for r in runs(conn)] == ["ok"]
+
+
+def test_backup_gives_up_after_pg_wait_seconds_with_a_clear_message(tools, source):
+    dsn, conn, password = source
+    stub_pg_isready(tools, None)
+    t0 = time.monotonic()
+    res = run_backup(tools, dsn, password, PG_WAIT_SECONDS="3")
+    elapsed = time.monotonic() - t0
+    assert res.returncode == 1, res.stderr
+    assert "PostgreSQL not reachable after 3 s" in res.stderr
+    assert 2 <= elapsed < 8  # bounded: PG_WAIT_SECONDS, not one 2 s pg_isready per second
+    assert "pg_dump" not in calls(tools)
+    assert listing(tools) == []
+    ((status, _n, _s, _h, msg),) = runs(conn)  # the failure is recorded (best effort) as usual
+    assert status == "failed" and "PostgreSQL not reachable after 3 s" in msg
+
+
+@pytest.mark.parametrize("wait", ["0", "00", "-1", "abc", "1.5", " 3"])
+def test_backup_refuses_an_invalid_pg_wait_seconds(tools, source, wait):
+    dsn, _conn, password = source
+    res = run_backup(tools, dsn, password, PG_WAIT_SECONDS=wait)
+    assert res.returncode == 1 and "PG_WAIT_SECONDS must be an integer >= 1" in res.stderr
+    assert "pg_dump" not in calls(tools) and listing(tools) == []
+
+
 # ---------------------------------------------------------------- restore
 
 
@@ -359,6 +426,60 @@ def test_a_corrupt_dump_is_refused_with_exit_1_and_changes_nothing(dumped, pg_se
 )
 def test_restore_usage_exit_2(tools, fresh_db, args):
     assert run_restore(tools, fresh_db, *args).returncode == 2
+
+
+def test_restore_waits_until_postgres_answers_then_restores(dumped, pg_server):
+    tmp, _dsn, _conn, dump, at_dump = dumped
+    target = pg_server.create_db()
+    try:
+        (tmp / "calls.log").unlink()
+        stub_pg_isready(tmp, 2)
+        res = run_restore(tmp, target, "--yes", str(dump))
+        assert res.returncode == 0, res.stderr
+        log = calls(tmp)
+        probes = [i for i, c in enumerate(log) if c.startswith("pg_isready")]
+        assert len(probes) == 3 and all("-t 2" in log[i] for i in probes)
+        assert log.index("psql") > max(probes)  # the first connection comes after the wait
+        assert counts(target) == at_dump
+    finally:
+        pg_server.drop_db(target)
+
+
+def test_restore_gives_up_after_pg_wait_seconds_and_changes_nothing(dumped, pg_server):
+    tmp, _dsn, _conn, dump, _at_dump = dumped
+    target = pg_server.create_db()
+    try:
+        (tmp / "calls.log").unlink()
+        stub_pg_isready(tmp, None)
+        t0 = time.monotonic()
+        res = run_restore(tmp, target, "--yes", str(dump), PG_WAIT_SECONDS="3")
+        elapsed = time.monotonic() - t0
+        assert res.returncode == 1, res.stderr
+        assert "PostgreSQL not reachable after 3 s" in res.stderr
+        assert 2 <= elapsed < 8
+        assert "psql" not in calls(tmp)
+        assert counts(target) == {}
+    finally:
+        pg_server.drop_db(target)
+
+
+def test_restore_verify_only_needs_no_database(dumped):
+    # without --yes nothing connects, so nothing waits (a check of a dump works with the database down)
+    tmp, _dsn, _conn, dump, _at_dump = dumped
+    (tmp / "calls.log").unlink()
+    stub_pg_isready(tmp, None)
+    res = run_restore(tmp, "dbname=msm_unused host=/nonexistent", str(dump), PG_WAIT_SECONDS="1")
+    assert res.returncode == 0 and "verified" in res.stderr, res.stderr
+    assert not [c for c in calls(tmp) if c.startswith("pg_isready")]
+
+
+@pytest.mark.parametrize("wait", ["0", "abc"])
+def test_restore_refuses_an_invalid_pg_wait_seconds(dumped, wait):
+    tmp, dsn, _conn, dump, _at_dump = dumped
+    (tmp / "calls.log").unlink()
+    res = run_restore(tmp, dsn, "--yes", str(dump), PG_WAIT_SECONDS=wait)
+    assert res.returncode == 1 and "PG_WAIT_SECONDS must be an integer >= 1" in res.stderr
+    assert "psql" not in calls(tmp) and calls(tmp).count("pg_restore") == 1  # only the --list check
 
 
 # ---------------------------------------------------------------- shellcheck

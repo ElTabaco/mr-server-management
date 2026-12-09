@@ -11,14 +11,16 @@
 # empty or not) is printed before anything is changed. A real restore goes into a FRESH database (drop/create
 # msm, then --yes): --force keeps objects of a newer migration that the dump does not know.
 # Connection from the libpq environment (PGHOST, PGPORT, PGDATABASE, PGUSER = the admin role msm_admin,
-# PGPASSWORD from the Secret) - never on the command line. Argo CD self-heal reverts a manual scale-down:
-# suspend auto-sync first (docs/backup-restore.md), then scale the API to 0.
+# PGPASSWORD from the Secret) - never on the command line. PG_WAIT_SECONDS (integer >= 1, default 60): with
+# --yes, wait that long for PostgreSQL (pg_isready) before the first connection (NetworkPolicy start delay).
+# Argo CD self-heal reverts a manual scale-down: suspend auto-sync first (docs/backup-restore.md), then scale
+# the API to 0.
 # Exit 0 = verified (and restored with --yes); 1 = corrupt/unreadable dump, non-empty target without --force or
 # restore failed (with --single-transaction nothing was changed); 2 = usage.
 set -euo pipefail
 
 usage() {
-    sed -n '2,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
+    sed -n '2,19p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
     exit 2
 }
 die() {
@@ -54,6 +56,16 @@ echo "restore: $dump verified (sha256 $got)" >&2
 
 db="${PGDATABASE:?PGDATABASE must be set}"
 where="database $db on host ${PGHOST:-local socket} port ${PGPORT:-5432}"
+# k3s's NetworkPolicy controller admits a new pod's IP only ~0.5 s after the container started; until then
+# PostgreSQL refuses the connection. Wait (bounded) until it answers before the first connection.
+wait_s="${PG_WAIT_SECONDS:-60}"
+[[ "$wait_s" =~ ^[0-9]+$ ]] && [ "$((10#$wait_s))" -ge 1 ] || die "PG_WAIT_SECONDS must be an integer >= 1"
+wait_s=$((10#$wait_s))
+deadline=$((SECONDS + wait_s))
+until pg_isready -q -t 2; do
+    [ "$SECONDS" -lt "$deadline" ] || die "PostgreSQL not reachable after $wait_s s ($where); nothing changed"
+    sleep 1
+done
 # user relations of the target: everything outside pg_catalog, information_schema, pg_toast and temp schemas
 relations="$(psql -X -q -At -v ON_ERROR_STOP=1 --no-password -d "$db" -c "SELECT count(*) FROM pg_class c
     JOIN pg_namespace n ON n.oid = c.relnamespace

@@ -194,6 +194,7 @@ Kubernetes; in the cluster the probes rule).
 | `PGCONNECT_TIMEOUT` | `15` | an unreachable database fails the run in seconds |
 | `BACKUP_DIR` | `/backup` | dump directory of `backup.sh` |
 | `KEEP` | `14` (`backup.keep`) | dumps kept, integer >= 1 |
+| `PG_WAIT_SECONDS` | `60` (script default, not set by the chart) | `backup.sh` / `restore.sh --yes`: wait up to this many seconds for PostgreSQL (`pg_isready -t 2` once a second) before the first connection, integer >= 1; then exit 1 with `PostgreSQL not reachable after N s` (the NetworkPolicy admits a new pod only ~0.5 s after its start) |
 | `HOME` | `/tmp` | writable home on the read-only root filesystem |
 
 Backup CronJob: `concurrencyPolicy: Forbid`, `backoffLimit: 1`, `startingDeadlineSeconds: 3600`,

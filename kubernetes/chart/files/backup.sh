@@ -7,6 +7,8 @@
 #   BACKUP_DIR   directory on the backup PV (default /backup)
 #   KEEP         number of dumps to keep, an integer >= 1 (default 14). An invalid KEEP deletes nothing and
 #                fails the run before any dump.
+#   PG_WAIT_SECONDS  how long to wait for PostgreSQL before the first connection, an integer >= 1 (default 60):
+#                pg_isready -t 2 once a second; the NetworkPolicy admits a new pod only ~0.5 s after its start.
 # Steps: pg_dump -Fc -> msm-<UTC>.dump.part -> pg_restore --list (readable archive) -> msm-<UTC>.dump.sha256 ->
 # rename to msm-<UTC>.dump -> delete all but the newest KEEP files named exactly msm-YYYYMMDDTHHMMSSZ.dump
 # (and their .sha256; nothing else is ever deleted) -> INSERT one backup_run row (status ok).
@@ -18,6 +20,7 @@ umask 077
 
 BACKUP_DIR="${BACKUP_DIR:-/backup}"
 KEEP="${KEEP:-14}"
+PG_WAIT_SECONDS="${PG_WAIT_SECONDS:-60}"
 NAME_RE='^msm-[0-9]{8}T[0-9]{6}Z\.dump$'
 
 log() { printf 'backup: %s\n' "$*" >&2; }
@@ -53,6 +56,11 @@ case "$KEEP" in
 esac
 [ "$((10#$KEEP))" -ge 1 ] || fail "KEEP must be an integer >= 1 (nothing deleted)"
 KEEP=$((10#$KEEP))
+case "$PG_WAIT_SECONDS" in
+    '' | *[!0-9]*) fail "PG_WAIT_SECONDS must be an integer >= 1" ;;
+esac
+[ "$((10#$PG_WAIT_SECONDS))" -ge 1 ] || fail "PG_WAIT_SECONDS must be an integer >= 1"
+PG_WAIT_SECONDS=$((10#$PG_WAIT_SECONDS))
 [ -d "$BACKUP_DIR" ] && [ -w "$BACKUP_DIR" ] || fail "BACKUP_DIR is not a writable directory"
 [ ! -e "$BACKUP_DIR/$name" ] && [ ! -e "$part" ] || fail "$name exists already"
 
@@ -65,6 +73,15 @@ for f in "${stale[@]}"; do
         rm -f -- "${BACKUP_DIR:?}/$f"
         log "removed stale $f"
     fi
+done
+
+# k3s's NetworkPolicy controller admits a new pod's IP only ~0.5 s after the container started; until then
+# PostgreSQL refuses the connection. Wait (bounded) until it answers before the first connection.
+deadline=$((SECONDS + PG_WAIT_SECONDS))
+until pg_isready -q -t 2; do
+    [ "$SECONDS" -lt "$deadline" ] ||
+        fail "PostgreSQL not reachable after $PG_WAIT_SECONDS s (host ${PGHOST:-local socket} port ${PGPORT:-5432})"
+    sleep 1
 done
 
 created_part=1
