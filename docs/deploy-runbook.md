@@ -25,6 +25,11 @@ Tag `v0.1.0` on main -> `image.yml` pushes `ghcr.io/eltabaco/mr-server-managemen
 GHCR package public (D9; the chart has no pull-secret value). Pin PR: `api.image.tag: "0.1.0"` and `api.image.digest`
 from the step summary; CI green, leak scan, merge.
 
+Cross-check the digest before the pin PR: an ANONYMOUS `HEAD /v2/eltabaco/mr-server-management-api/manifests/0.1.0`
+(OCI index accept header, pull token from `https://ghcr.io/token`) returns it as `Docker-Content-Digest`, and an
+anonymous pull of that digest works (the package is public). A failed or retried release never reuses a tag:
+`image-version.sh` refuses an existing version, so the retry is `v0.1.1` (and the pin follows it).
+
 ### G03 - Unlock node-a
 
 **OWNER** unlocks node-a (task `server-management-deploy`) with the CURRENT server-lock (before the switch the
@@ -51,18 +56,50 @@ main -> 0 PENDING, 0 FAIL.
 
 ### G07 - Secrets
 
-Generate the database passwords (admin, app, grafana, backup) and the API tokens (rw, ro; >= 32 characters) in
-the Hermes secret store (`hermes_secrets.set_secret`). Create `server-management-db` and `server-management-api`
-in ns `server-management` and `server-inventory-grafana-db` (key `password` = the grafana password) in ns
-`monitoring`, each value over SSH stdin with `--from-file=<key>=/dev/stdin`. Verify key names and lengths only,
-never print values.
+The Secrets need ns `server-management` before Argo CD exists for the app (G08 creates the Application). Create the
+namespace FIRST, with exactly the `managedNamespaceMetadata` labels of
+[kubernetes/application.yaml](../kubernetes/application.yaml) (Pod Security `restricted` from the first second),
+by server-side apply: Argo CD (`CreateNamespace=true`) then adopts the existing namespace. Argo CD's docs require
+the metadata of a namespace it adopts to be server-side applied, otherwise it may remove existing labels - so no
+client-side `kubectl apply`, no `kubectl create namespace` + `kubectl label`. The manifest goes over SSH stdin to
+`kubectl apply --server-side -f -`; a label change in application.yaml must be made here too
+(`tests/test_docs_links.py` compares both):
+
+```yaml
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: server-management
+  labels:
+    app.kubernetes.io/part-of: mr-server-management
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/audit: restricted
+```
+
+Check: `kubectl get namespace server-management --show-labels` shows these five labels plus the automatic
+`kubernetes.io/metadata.name`, nothing else.
+
+Then generate the database passwords (admin, app, grafana, backup) and the API tokens (rw, ro; >= 32 characters)
+in the Hermes secret store (`hermes_secrets.set_secret`). Create `server-management-db` and
+`server-management-api` in ns `server-management` and `server-inventory-grafana-db` (key `password` = the grafana
+password) in ns `monitoring`, each value over SSH stdin with `--from-file=<key>=/dev/stdin`. Verify key names and
+lengths only, never print values.
 
 ### G08 - Apply (deploy gate)
 
 Deploy gate (k8s-deployment-operations rule 9): PR merged, main pulled, `STRICT=1` validation on main, LB IP still
-free, namespace/Application/PVs absent. Present the apply command, the objects Argo CD creates, the impact and the
-rollback; **OWNER go**. `VALUES_FILE=<file> kubernetes/apply.sh --diff`, then `kubernetes/apply.sh`. Verify: Synced
-+ Healthy at the merge SHA, PVCs Bound, 0 restarts, migrations at head, the api container has no admin secret.
+free, Application/PVs absent, namespace `server-management` present only as created in G07 (its five labels, the
+Secrets, no other objects). Present the apply command, the objects Argo CD creates, the impact and the rollback;
+**OWNER go**. `VALUES_FILE=<file> kubernetes/apply.sh --diff`, then `kubernetes/apply.sh`. Verify: Synced + Healthy
+at the merge SHA, PVCs Bound, 0 restarts, migrations at head, the api container has no admin secret.
+
+Then verify that Argo CD adopted the G07 namespace, with
+`kubectl get namespace server-management -o yaml --show-managed-fields`: the labels are still exactly the
+`managedNamespaceMetadata` labels (plus `kubernetes.io/metadata.name`), the `managedFields` name an Argo CD
+manager next to the G07 one, and `creationTimestamp` is the G07 one (adopted, not recreated). Labels missing or
+changed -> stop and fix `application.yaml` / the namespace before G09.
 
 ### G09 - Smoke from Hermes
 

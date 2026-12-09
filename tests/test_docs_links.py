@@ -11,6 +11,7 @@ import re
 from pathlib import Path
 
 import pytest
+import yaml
 
 REPO = Path(__file__).resolve().parents[1]
 DOCS = REPO / "docs"
@@ -171,3 +172,34 @@ def test_the_runbook_offers_no_image_pull_secret_the_chart_lacks():
     chart = REPO / "kubernetes" / "chart"
     assert not any("imagePullSecret" in f.read_text(encoding="utf-8") for f in chart.rglob("*.yaml"))
     assert "imagePullSecret" not in _text("deploy-runbook.md")
+
+
+def _argo_namespace_labels() -> dict:
+    app = yaml.safe_load((REPO / "kubernetes" / "application.yaml").read_text(encoding="utf-8"))
+    assert "CreateNamespace=true" in app["spec"]["syncPolicy"]["syncOptions"]
+    return app["spec"]["syncPolicy"]["managedNamespaceMetadata"]["labels"]
+
+
+def test_runbook_g07_precreates_the_namespace_with_exactly_the_argo_labels_before_the_secrets():
+    """P2-D2: the Secrets of G07 need ns server-management before Argo CD creates it in G08. The runbook
+    creates it first (server-side apply, so Argo CD can adopt its metadata) with exactly the
+    managedNamespaceMetadata labels of kubernetes/application.yaml - PSA restricted from the first second."""
+    text = _text("deploy-runbook.md")
+    g07 = text.split("### G07", 1)[1].split("### G08", 1)[0]
+    blocks = re.findall(r"^```yaml\n(.*?)^```", g07, re.M | re.S)
+    namespaces = [d for b in blocks for d in yaml.safe_load_all(b) if d and d.get("kind") == "Namespace"]
+    assert len(namespaces) == 1, namespaces
+    ns = namespaces[0]
+    assert ns["metadata"]["name"] == "server-management"
+    assert ns["metadata"]["labels"] == _argo_namespace_labels()
+    assert set(ns["metadata"]) == {"name", "labels"}
+    assert "kubectl apply --server-side" in g07
+    assert g07.index("kind: Namespace") < g07.index("server-management-db")
+    assert g07.index("kind: Namespace") < g07.index("server-inventory-grafana-db")
+
+
+def test_runbook_g08_verifies_that_argo_adopted_the_namespace():
+    text = _text("deploy-runbook.md")
+    g08 = text.split("### G08", 1)[1].split("### G09", 1)[0]
+    assert "adopt" in g08 and "managedNamespaceMetadata" in g08
+    assert "kubectl get namespace server-management" in g08 and "managedFields" in g08

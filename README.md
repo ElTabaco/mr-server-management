@@ -50,8 +50,8 @@ Egress is not restricted (documented decision). The LoadBalancer IP is set by `m
 | Key | Default | Meaning |
 |---|---|---|
 | `api.image.repository` | `ghcr.io/eltabaco/mr-server-management-api` | API image (D9, built by `.github/workflows/image.yml`) |
-| `api.image.tag` | `""` REQUIRED (G02) | release tag `X.Y.Z`; never `latest` (the image helper refuses it) |
-| `api.image.digest` | `""` REQUIRED (G02) | `sha256:<64 hex>` of that tag; the pod pulls `tag@digest` |
+| `api.image.tag` | `"0.1.0"` (pinned by G02) | release tag `X.Y.Z` = Chart `appVersion`; never `latest` (the image helper refuses it); empty -> PENDING(deploy) |
+| `api.image.digest` | `sha256:048194d21c11ca4d0089b4db97b8de4bc7f0f8fd0f4f00062f72268f2318ed54` | registry index digest of that tag; the pod pulls `tag@digest`; empty -> PENDING(deploy) |
 | `api.image.pullPolicy` | `IfNotPresent` | |
 | `api.replicas` | `1` | Deployment replicas (strategy `Recreate`) |
 | `api.port` | `8080` | container port, Service port, probe and scrape port; FIXED - the image binds 8080, another value fails the render |
