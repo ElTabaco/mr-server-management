@@ -1,0 +1,83 @@
+{{- /*
+NetworkPolicies (plan 1.12): default-deny ingress for every pod of the namespace; the API accepts the LAN CIDRs
+(client address kept by externalTrafficPolicy Local) and the monitoring namespace (Prometheus scrape) on its port;
+PostgreSQL accepts the API pods (incl. the migrate initContainer), the backup job pods and Grafana pods
+(app: grafana) of the monitoring namespace on 5432. Egress stays open (DNS, image pulls run outside the pod).
+*/ -}}
+{{- $fn := include "msm.fullname" . -}}
+{{- $lan := .Values.networkPolicy.lanCidrs -}}
+{{- $_ := include "msm.pending" (dict "value" $lan "key" "networkPolicy.lanCidrs") -}}
+{{- range $lan -}}
+{{- if not (regexMatch "^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])/([1-9]|[12][0-9]|3[0-2])$" (toString .)) -}}
+{{- fail "networkPolicy.lanCidrs entries must be IPv4 CIDRs with a prefix length 1-32" -}}
+{{- end -}}
+{{- end -}}
+{{- $monitoring := dict "kubernetes.io/metadata.name" .Values.networkPolicy.monitoringNamespace -}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fn }}-default-deny-ingress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "msm.labels" . | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fn }}-api
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "msm.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "msm.selectorLabels" (dict "ctx" . "component" "api") | nindent 6 }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        {{- range $lan }}
+        - ipBlock:
+            cidr: {{ . | quote }}
+        {{- end }}
+        - namespaceSelector:
+            matchLabels:
+              {{- toYaml $monitoring | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.api.port }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fn }}-postgres
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "msm.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "msm.selectorLabels" (dict "ctx" . "component" "postgres") | nindent 6 }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "msm.selectorLabels" (dict "ctx" . "component" "api") | nindent 14 }}
+        - podSelector:
+            matchLabels:
+              {{- include "msm.selectorLabels" (dict "ctx" . "component" "backup") | nindent 14 }}
+        - namespaceSelector:
+            matchLabels:
+              {{- toYaml $monitoring | nindent 14 }}
+          podSelector:
+            matchLabels:
+              app: grafana
+      ports:
+        - protocol: TCP
+          port: {{ .Values.postgres.port }}
