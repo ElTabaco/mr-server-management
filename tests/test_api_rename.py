@@ -297,3 +297,21 @@ def test_an_alias_cannot_be_renamed_and_become_the_new_name_at_once(env):
     )
     assert r.status_code == 422 and r.json()["error"] == "invalid-rename"
     assert _export(client) == before
+
+
+def test_the_leading_name_of_the_hosts_own_ssh_comment_follows_the_rename(env):
+    """T59B: the ssh_config parser attributes a host comment by its first line `# <name|alias>`; a comment
+    that keeps the old name makes the generated config unparseable (generation refused). Only that leading
+    token of the host's OWN ssh_config comment lines is rewritten; other text stays free text."""
+    client, admin = env
+    eid = _host_id(admin, "mr-eta-device")
+    admin.execute(
+        "UPDATE artifact_entry SET comment_before = %s WHERE host_id = %s AND artifact = 'ssh_config'",
+        (["# mr-eta-device: example container host", "# mr-eta is also the jump to mr-eta-device"], eid),
+    )
+    r = _rename(client, "mr-eta-device", {"new_name": "mr-omega-device", "secret_refs": "keep"})
+    assert r.status_code == 200, r.text
+    row = admin.execute(
+        "SELECT comment_before FROM artifact_entry WHERE host_id = %s AND artifact = 'ssh_config'", (eid,)
+    ).fetchone()[0]
+    assert row == ["# mr-omega-device: example container host", "# mr-eta is also the jump to mr-eta-device"]

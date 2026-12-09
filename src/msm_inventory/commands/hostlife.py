@@ -1,6 +1,7 @@
 """Host life-cycle commands (plan 1.7 rules 10 and 11, D11, A3, c2-e1, c2-e2, c3-a1; T59A, T59B).
 
     delete HOST [--force]
+    rename OLD NEW [--alias A=B ...] [--secret-refs keep|rename]
 
 delete (rule 10): (1) `lock sync` must succeed, else exit 4 and nothing else happens; (2) the terms (name,
 aliases and the former names of the host's rename events - B10:n1) are written to
@@ -13,7 +14,14 @@ backups and cache purged, API + local mention scan = 0 -> pending-purge.json rem
 after (3) keeps the file; the next `lock sync` finishes steps 4-7 (exit 1 until then). The pre-switch copy
 (config pre_switch_dir) is never touched: only the name-free notice `pre-switch copy retains mentions in <n>
 files (docs/decommission.md)`. No message of this command prints a term after the host is gone; the mention
-list of a refused delete does."""
+list of a refused delete does.
+
+rename (rule 11, c2-e1): (1) `lock sync` must succeed, else exit 4; (2) POST /v1/hosts/OLD/rename {new_name,
+aliases {A: B}, secret_refs}: 409 relock-first / name-taken / reserved-name -> exit 3, 409
+secret-refs-decision -> exit 2 (`--secret-refs keep|rename` required, the refs are listed), 404 -> exit 1,
+422 -> exit 2; (3) generate all --live with renames {old: new} (registry floor rule 7); (4) follow-ups: the
+API list plus every `### <old>` prose heading of the configured Server-Groups file with its line number. The
+old-name audit.log lines stay (history, before the cursor)."""
 
 from __future__ import annotations
 
@@ -35,6 +43,14 @@ def register(subparsers) -> None:
     p.add_argument("host")
     p.add_argument("--force", action="store_true", help="delete although other records mention the host")
     p.set_defaults(func=cmd_delete)
+    p = subparsers.add_parser("rename", help="rename a host (and aliases) everywhere (c2-e1)")
+    p.add_argument("old")
+    p.add_argument("new")
+    p.add_argument("--alias", action="append", default=[], metavar="A=B", help="rename alias A to B")
+    p.add_argument(
+        "--secret-refs", choices=("keep", "rename"), help="keep or rename refs holding an old token"
+    )
+    p.set_defaults(func=cmd_rename)
 
 
 def _q(name: str) -> str:
@@ -141,3 +157,72 @@ def cmd_delete(ctx, args) -> int:
     return ctx.fail(
         "delete: local purge incomplete; pending-purge.json kept, the next `lock sync` finishes it"
     )
+
+
+def _alias_map(pairs: list[str]) -> dict[str, str] | None:
+    out = {}
+    for pair in pairs:
+        old, sep, new = pair.partition("=")
+        if not sep or not old or not new or old in out:
+            return None
+        out[old] = new
+    return out
+
+
+def _prose_headings(ctx, olds: list[str]) -> list[str]:
+    path = ctx.config.paths.get("server_groups")
+    if not path:
+        return []
+    try:
+        with open(path, encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+    except (OSError, UnicodeDecodeError):
+        return ["Server-Groups file cannot be read: check its `### <old name>` headings by hand"]
+    out = []
+    for no, line in enumerate(lines, 1):
+        words = line[4:].split() if line.startswith("### ") else []
+        if words and words[0] in olds:
+            out.append(f"Server-Groups line {no}: prose heading `{line}` still names the old host")
+    return out
+
+
+def cmd_rename(ctx, args) -> int:
+    aliases = _alias_map(args.alias)
+    if aliases is None:
+        return ctx.fail("rename: --alias takes OLD=NEW (each old alias once)", 2)
+    if _sync_first(ctx) != EXIT_OK:
+        return ctx.fail("rename: `lock sync` must succeed first (nothing renamed)", EXIT_OFFLINE)
+    body = {"new_name": args.new, "aliases": aliases}
+    if args.secret_refs:
+        body["secret_refs"] = args.secret_refs
+    try:
+        answer = ctx.client().request("POST", f"/hosts/{_q(args.old)}/rename", body)
+    except api_client.ApiError as exc:
+        detail = exc.body if isinstance(exc.body, dict) else {}
+        if exc.error == "secret-refs-decision":
+            for ref in detail.get("refs") or []:
+                ctx.print(f"secret ref: {ref}")
+            return ctx.fail("rename: these secret refs hold an old token - pass --secret-refs keep|rename", 2)
+        if exc.status == 404:
+            return ctx.fail("rename: host not found")
+        if exc.status == 409:
+            return ctx.fail(f"rename refused: {exc.error or exc.status}", EXIT_REFUSED)
+        if exc.status == 422:
+            return ctx.fail(f"rename refused: {exc.error or 'invalid'} (check the names)", 2)
+        raise
+    renamed = (answer or {}).get("renamed") or {} if isinstance(answer, dict) else {}
+    old = renamed.get("old") if isinstance(renamed.get("old"), str) else args.old
+    renames = {old: args.new, **{a: b for a, b in aliases.items() if a != b}}
+    ctx.print(f"renamed {old} -> {args.new}")
+    code = regen_after(ctx, renames)
+    for item in (answer or {}).get("followups") or [] if isinstance(answer, dict) else []:
+        ctx.print("followup: " + json.dumps(item, ensure_ascii=False, sort_keys=True))
+    for line in _prose_headings(ctx, list(renames)):
+        ctx.print(f"followup: {line}")
+    return code
+
+
+def regen_after(ctx, renames: dict[str, str]) -> int:
+    from msm_inventory import regen
+
+    return EXIT_ERROR if regen.after_write(ctx, renames=renames) else EXIT_OK
