@@ -9,6 +9,7 @@ in CI.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 from pathlib import Path
 
@@ -491,3 +492,25 @@ def test_b19_r3_restore_job_runs_restore_sh_as_admin_with_the_chart_objects(docs
     assert vols["backup"]["persistentVolumeClaim"]["claimName"] == f"{FN}-backup"
     mounts = {m["mountPath"]: m for m in c["volumeMounts"]}
     assert mounts["/backup"].get("readOnly") is True and mounts["/scripts"]["readOnly"] is True
+
+
+def test_g02_default_values_pin_the_released_api_image_by_digest(chart_tmp):
+    """G02: values.yaml pins the released API image (tag = Chart appVersion, sha256 digest); a render with
+    only the environment values (no api.image override) pulls repository:tag@digest in the api and migrate
+    containers."""
+    values = yaml.safe_load((CHART / "values.yaml").read_text(encoding="utf-8"))["api"]["image"]
+    chart = yaml.safe_load((CHART / "Chart.yaml").read_text(encoding="utf-8"))
+    assert re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", values["tag"]), values["tag"]
+    assert values["tag"] == chart["appVersion"]
+    assert re.fullmatch(r"sha256:[0-9a-f]{64}", values["digest"]), values["digest"]
+    env_only = yaml.safe_load((CHART / "ci" / "test-values.yaml").read_text(encoding="utf-8"))
+    env_only.pop("api")
+    vf = chart_tmp / "env-only-values.yaml"
+    vf.write_text(yaml.safe_dump(env_only), encoding="utf-8")
+    res = helm_template(chart_tmp, "-f", vf.name, test_values=False)
+    assert res.returncode == 0, res.stderr
+    docs = [d for d in yaml.load_all(res.stdout, Loader=_NoDupLoader) if d]
+    spec = pod_spec(one(docs, "Deployment", f"{FN}-api"))
+    want = f"{values['repository']}:{values['tag']}@{values['digest']}"
+    assert _container(spec, "api")["image"] == want
+    assert _container(spec, "migrate", key="initContainers")["image"] == want

@@ -74,7 +74,7 @@ fi
 # Without external values every environment value is missing: helm lint (lint mode logs `fail` instead of
 # stopping) must report exactly the PENDING(deploy) keys - as a SET (B18-n1: sort -u) - and nothing else.
 step "PENDING(deploy) keys without external values"
-EXPECTED_PENDING="api.image.digest api.image.tag networkPolicy.lanCidrs nfs.basePath nfs.server service.loadBalancerIP service.loadBalancerSourceRanges"
+EXPECTED_PENDING="networkPolicy.lanCidrs nfs.basePath nfs.server service.loadBalancerIP service.loadBalancerSourceRanges"
 helm lint "$CHART" > "$OUT/lint-bare.txt" 2>&1 || true
 pending="$(sed -n 's/.*PENDING(deploy): \([A-Za-z0-9_.]*\).*/\1/p' "$OUT/lint-bare.txt" | sort -u | tr '\n' ' ' | sed 's/ $//')"
 others="$(grep -c 'funcMap fail' "$OUT/lint-bare.txt" || true)"
