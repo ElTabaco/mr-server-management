@@ -8,9 +8,12 @@
   Writes UNLOCKED (unlocked_for = task, unlocked_by_text = authorization verbatim, unlocked_at = ts) and the
   journal line {ts, action: unlock, host, by (default "api"), task, authorization, previous_state
   [, previous_task]} (source api) through msm_lock_change - state and audit row in ONE transaction.
-- POST /v1/hosts/{name}/lock/relock {by, reason?}: UNLOCKED -> LOCKED (unlocked_* cleared) with the line
+- POST /v1/hosts/{name}/lock/relock {by, reason?, ts?}: UNLOCKED -> LOCKED (unlocked_* cleared) with the line
   {ts, action: relock, host, by, previous_state, previous_task[, reason]}; an already LOCKED host -> 200
-  {changed: false}, nothing written (a replayed queued relock is idempotent).
+  {changed: false}, nothing written (a replayed queued relock is idempotent). `ts` (B16) = the ts of the
+  queued local relock line: used when it is not older than the unlock it ends, so the replay journals the
+  same line as the local audit.log (same natural key) in any later second; a ts later than now + 120 s or
+  not a UTC second -> 422. relock-all accepts and checks `ts` but writes its own now.
 - POST /v1/lock/relock-all {by, reason?}: every UNLOCKED host as above, each line with "all": true; best
   effort per host (B9:r8): each step runs in a savepoint, a vanished host or a database error of one step is
   listed as {host, changed: false, error} and the others are relocked; never 404.
@@ -72,6 +75,7 @@ class UnlockBody(_Strict):
 class RelockBody(_Strict):
     by: str
     reason: str | None = None
+    ts: str | None = None  # B16: the ts of a queued local relock line (replay)
 
 
 class AuditEntry(_Strict):
@@ -138,6 +142,37 @@ def _texts(values: dict, required: tuple = ()) -> None:
 
 def _ts() -> str:
     return dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+TS_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+TS_SKEW = dt.timedelta(seconds=120)
+
+
+def _utc(text: object) -> dt.datetime | None:
+    if not isinstance(text, str) or len(text) != len("2000-01-01T00:00:00Z"):
+        return None
+    try:
+        return dt.datetime.strptime(text, TS_FORMAT).replace(tzinfo=dt.UTC)
+    except ValueError:
+        return None
+
+
+def _check_ts(given: str | None) -> None:
+    """B16: a queued relock's ts must be a real UTC second, not later than now + TS_SKEW (else 422)."""
+    if given is None:
+        return
+    when = _utc(given)
+    if when is None or when > dt.datetime.now(dt.UTC) + TS_SKEW:
+        raise _Refused(422, "invalid-request", issues=[_issue("$.ts", "structure", "a past UTC second")])
+
+
+def _relock_ts(given: str | None, unlocked_at: object) -> str:
+    """The ts of a relock line: the queued GIVEN ts when it is not older than the unlock it ends (the replay
+    then journals the local line itself, same natural key); otherwise now."""
+    when, since = _utc(given), _utc(unlocked_at)
+    if when is None or (since is not None and when < since) or when > dt.datetime.now(dt.UTC) + TS_SKEW:
+        return _ts()
+    return given
 
 
 def _host(conn, name: str) -> tuple[int, str]:
@@ -207,11 +242,20 @@ def _change(conn, hid: int, name: str, new: tuple, line: dict) -> dict:
     return {"host": name, "state": state, "lock_seq": seq, "changed": True, "line": line, "natural_key": nkey}
 
 
-def _relock(conn, hid: int, name: str, by: str, reason: str | None, every: bool = False) -> dict:
+def _relock(
+    conn, hid: int, name: str, by: str, reason: str | None, every: bool = False, ts: str | None = None
+) -> dict:
     state, task, seq = _state(conn, hid)
     if state == "LOCKED":
         return {"host": name, "state": state, "lock_seq": seq, "changed": False}
-    line = {"ts": _ts(), "action": "relock", "host": name, "by": by, "previous_state": state}
+    row = conn.execute("SELECT unlocked_at_text FROM host_lock WHERE host_id = %s", (hid,)).fetchone()
+    line = {
+        "ts": _relock_ts(ts, row[0] if row else None),
+        "action": "relock",
+        "host": name,
+        "by": by,
+        "previous_state": state,
+    }
     if task is not None:
         line["previous_task"] = task
     if every:
@@ -282,11 +326,13 @@ def unlock(request: Request, name: str, body: dict = Body(...)):  # noqa: B008
 def relock(request: Request, name: str, body: dict = Body(...)):  # noqa: B008
     def write():
         data = _parse(RelockBody, body)
+        ts = data.pop("ts")
+        _check_ts(ts)
         _texts(data, required=("by",))
         with request.app.state.db.connection() as conn:
             conn.execute(LOCK_TX)
             hid, real = _host(conn, name)
-            return _relock(conn, hid, real, data["by"], data["reason"])
+            return _relock(conn, hid, real, data["by"], data["reason"], ts=ts)
 
     return _run(write)
 
@@ -311,6 +357,7 @@ def _relock_one(conn, hid: int, name: str, by: str, reason: str | None) -> dict:
 def relock_all(request: Request, body: dict = Body(...)):  # noqa: B008
     def write():
         data = _parse(RelockBody, body)
+        _check_ts(data.pop("ts"))  # accepted for the queue format; relock-all lines carry the route's now
         _texts(data, required=("by",))
         with request.app.state.db.connection() as conn:
             conn.execute(LOCK_TX)

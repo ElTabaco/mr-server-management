@@ -328,6 +328,8 @@ def _quarantine(paths: Paths, entry: dict) -> None:
 def _send(client: api_client.Client, entry: dict) -> list[dict]:
     """Replay one queue entry; the per-host errors of relock-all (empty = every host done)."""
     body = {"by": entry.get("by") or BY}
+    if isinstance(entry.get("ts"), str):
+        body["ts"] = entry["ts"]
     if entry.get("reason"):
         body["reason"] = entry["reason"]
     if entry.get("all"):
@@ -522,7 +524,9 @@ def _relock_local(
             if reason:
                 line["reason"] = reason
             _append_audit(paths, line)
-        queued = {"qseq": _next_qseq(paths), "by": by, "ts": _now()}
+        # B16 flake: the entry carries the ts of the local line, so the replayed API relock journals the same
+        # line (same natural key -> known at the push) even when the replay runs in a later second
+        queued = {"qseq": _next_qseq(paths), "by": by, "ts": line["ts"] if done else _now()}
         if host is None:
             queued.update({"all": True, "host": None, "hosts": [t["name"] for t in targets]})
         elif known_locally:

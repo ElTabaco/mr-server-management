@@ -365,6 +365,7 @@ def _check_repo(tmp_path: Path, name: str, content: str):
         "addr " + "172." + "20.1.5\n",
         "net " + "192.168." + "1.0/24\n",
         "mac " + ":".join(["b8", "27", "eb", "01", "02", "03"]) + "\n",
+        "mac " + ":".join(["00", "00", "00", "00", "00", "01"]) + "\n",
         "nfs " + "tower" + ".local\n",
         "secret " + "BOB" + "_SUDO_PASSWORD\n",
         "login " + "HOME_NAS" + "_SSH_PASSWORD\n",
@@ -395,6 +396,7 @@ def test_check_no_real_values_allows_synthetic_and_placeholders(tmp_path):
     content = (
         "doc 192.0.2.10 198.51.100.10 203.0.113.5 172.32.0.1 192.168.x.x <node-a-ip>\n"
         "mac 00:00:5e:00:53:01\n"
+        "lo mac 00:00:00:00:00:00 (B16:s1: the loopback MAC of a real survey)\n"
         "nas nasName.local and threading.local()\n"
         "MR_ALPHA_SUDO_PASSWORD MR_DELTA_SSH_PASSWORD EXAMPLE_SUDO_PASSWORD\n"
         "mr-alpha-server mr-gamma-nas mr-epsilon-device mr-omega-device mr-server-management node-a node-b\n"

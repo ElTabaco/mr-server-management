@@ -194,6 +194,33 @@ def test_clear_workload_lock_and_change_authorized_workload_need_authorization(e
     assert _put(client, "mr-beta-server", {"record": relocked}, '"2"').status_code == 200
 
 
+def test_b16_g5_taking_the_lock_may_set_the_workload_without_authorization(env):
+    """B16:g5 (live `server-registry lock NAME --owner O --reason R --workload W`): the PUT that takes the
+    lock (workload_lock not true -> true) may set authorized_workload when it was null; any other change
+    still needs an authorization."""
+    client, _admin = env
+    rec = _record()
+    rec["state"]["workload_lock"] = False
+    rec["state"]["authorized_workload"] = None
+    assert _put(client, "mr-beta-server", {"record": rec, "authorization": AUTH}, '"1"').status_code == 200
+    locked = copy.deepcopy(rec)
+    locked["state"]["workload_lock"] = True
+    locked["state"]["authorized_workload"] = "omega"
+    r = _put(client, "mr-beta-server", {"record": locked}, '"2"')
+    assert r.status_code == 200, r.text
+    changed = copy.deepcopy(locked)
+    changed["state"]["authorized_workload"] = "eta"  # on a locked record: still needs the authorization
+    r = _put(client, "mr-beta-server", {"record": changed}, '"3"')
+    assert r.status_code == 422 and r.json()["error"] == "authorization-required"
+    relock = copy.deepcopy(locked)  # unlocked with a workload set: taking the lock cannot swap it unasked
+    relock["state"]["workload_lock"] = False
+    assert _put(client, "mr-beta-server", {"record": relock, "authorization": AUTH}, '"3"').status_code == 200
+    relock["state"]["workload_lock"] = True
+    relock["state"]["authorized_workload"] = "eta"
+    r = _put(client, "mr-beta-server", {"record": relock}, '"4"')
+    assert r.status_code == 422 and r.json()["error"] == "authorization-required"
+
+
 # ---------------------------------------------------------------- POST
 
 

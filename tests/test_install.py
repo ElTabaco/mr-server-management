@@ -270,6 +270,38 @@ def test_b14_d1_check_and_relock_work_under_an_interpreter_without_pyyaml(lay):
     assert run("check", ALPHA, "-q").returncode == 3  # never 0 for a locked one
 
 
+@pytest.mark.parametrize("body", ["exit 1", "kill -9 $$"])
+def test_b16_k5_relock_stays_local_when_the_sibling_python_fails_at_start(lay, body):
+    """B16:k5: relock must not depend on the venv interpreter starting. The sibling `python` exits 1 (or dies)
+    at start-up -> the wrapper still relocks through the core: registry LOCKED, check = 3."""
+    assert lay.pre_switch_copy().returncode == 0
+    assert lay.install().returncode == 0
+    python = _no_yaml_python(lay.tmp)
+    broken = lay.tmp / "broken-python"
+    broken.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+    broken.chmod(0o700)
+    sibling = lay.server_lock.parent / "server-lock.msm.json"
+    doc = json.loads(sibling.read_text(encoding="utf-8"))
+    doc["python"] = str(broken)
+    sibling.write_text(json.dumps(doc), encoding="utf-8")
+    env = {"SERVER_LOCK_DIR": str(lay.lock)}
+
+    def run(*args, extra=None):
+        return run_tool(
+            "server-lock", [python, str(lay.server_lock), *args], {**env, **(extra or {})}, lay.tmp
+        )
+
+    _unlock_in_copy(lay, ALPHA)
+    assert run("check", ALPHA, "-q").returncode == 0
+    res = run(
+        "relock",
+        ALPHA,
+        extra={"SERVER_MANAGEMENT_API_URL": "http://127.0.0.1:9", "SERVER_MANAGEMENT_API_TOKEN": "t" * 40},
+    )
+    assert run("check", ALPHA, "-q").returncode == 3, res.stderr  # LOCKED whatever the sibling python did
+    assert "core relock" in res.stderr
+
+
 # ---------------------------------------------------------------- B15 rework
 
 

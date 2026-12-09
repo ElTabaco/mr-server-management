@@ -2,7 +2,10 @@
 os_info, storage_volume - which the host routes do not write.
 
 Body: {"hardware"?: {<column>: value, ..., "sources"?: {<column>: Source}}, "os"?: {...},
-"storage"?: [{mount, fs, size_bytes, export_rule, purpose, sources?}, ...]}. hardware / os are MERGED onto the
+"storage"?: [{mount, fs, size_bytes, export_rule, purpose, sources?}, ...], "interfaces"?: [the host's full
+interface list, as PATCH /v1/hosts/{name} takes it]} - every part in ONE transaction (B16:s1): any refusal
+(422 of a part, or the host route's answer for `interfaces`) leaves nothing written.
+hardware / os are MERGED onto the
 stored row (a given column replaces the stored value; JSON null clears it and its source); storage, when
 given,
 replaces the host's volumes. A new or changed value takes the client's source, else the api stamp; an
@@ -21,6 +24,7 @@ from psycopg.types.json import Jsonb
 
 from msm_api import mentions, snapshot_io
 from msm_api.models import Source
+from msm_api.routes import hosts
 from msm_api.routes.resources import _db, _issue, _Refused, _run, _secrets, _stamp
 from msm_inventory import validate as v
 
@@ -126,8 +130,10 @@ def put_facts(request: Request, name: str, body: dict = Body(...)):  # noqa: B00
     stamp = _stamp(request)
 
     def write():
-        if not isinstance(body, dict) or not body or set(body) - {*TABLES, "storage"}:
-            raise _Refused(422, ERROR, issues=[_issue("$", "structure", "hardware, os and/or storage")])
+        if not isinstance(body, dict) or not body or set(body) - {*TABLES, "storage", "interfaces"}:
+            raise _Refused(
+                422, ERROR, issues=[_issue("$", "structure", "hardware, os, storage and/or interfaces")]
+            )
         with _db(request) as conn:
             found = mentions.resolve(conn, name)
             if found is None:
@@ -142,6 +148,13 @@ def put_facts(request: Request, name: str, body: dict = Body(...)):  # noqa: B00
                     _write_row(conn, table, cols, hid, row, sources)
             if "storage" in body:
                 _storage(conn, hid, body["storage"], stamp)
+            if "interfaces" in body:  # B16:s1: the host's interface list, same transaction (PATCH rules)
+                try:
+                    return hosts.update_in(conn, current, {"interfaces": body["interfaces"]}, True, stamp)
+                except hosts._Refused as exc:  # noqa: SLF001 - the host route's refusal, answered as is
+                    refused = _Refused(422, ERROR)
+                    refused.response = exc.response
+                    raise refused from None
             return _host(conn, current)
 
     return _run(write)

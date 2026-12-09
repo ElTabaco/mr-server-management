@@ -9,8 +9,10 @@ compared
 with the stored host (GET /v1/hosts/HOST): absent -> written with the source `survey:<host>@<at>`; equal ->
 nothing; different -> a CONFLICT, printed with the stored value's source kind and never overwritten unless
 `--prefer survey` (then written and re-stamped). hardware / os / storage go to PUT /v1/hosts/HOST/facts,
-interfaces to PATCH /v1/hosts/HOST. Exit 0, or 1 while a conflict stays open (the gap report lists it too).
---dry-run prints the plan and writes nothing.
+interfaces go out in ONE request, PUT /v1/hosts/HOST/facts, which the API applies in one transaction (B16:s1:
+a refusal leaves nothing written). Exit 0, or 1 while a conflict stays open (the gap report lists it too).
+--dry-run prints the plan and writes nothing. The file is parsed strictly first (survey.parse: caps, types,
+line numbers, never a value); host-controlled text is printed JSON-escaped (B16:s2).
 
 extract-notes: the structured parts of the vault file (and of <skills>/<skill>/references/*.md) ->
 msm-proposals/1 (msm_inventory.ingest.notes), written to --out (0600). Free prose is the agent's part
@@ -34,6 +36,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import urllib.parse
 
 from msm_inventory import atomic, regen, secret_guard, sources, validate
@@ -86,25 +89,42 @@ def _api(ctx, fn) -> int:
 # ---------------------------------------------------------------- survey-ingest
 
 
+def _printable(text: object) -> str:
+    """B16:s2: host-controlled text on the terminal: JSON-escaped (control characters as \\uXXXX)."""
+    return json.dumps(str(text), ensure_ascii=True)[1:-1]
+
+
+def _read_capped(path: str, cap: int) -> str:
+    with open(path, "rb") as fh:
+        data = fh.read(cap + 1)
+    if len(data) > cap:
+        raise survey.SurveyError(f"the survey file is larger than {cap} bytes")
+    return data.decode("utf-8")
+
+
 def cmd_survey_ingest(ctx, args) -> int:
     try:
-        parsed = survey.parse(_read(args.file), args.host)
+        parsed = survey.parse(_read_capped(args.file, survey.MAX_BYTES), args.host)
+        source = sources.parse(parsed.ref, at=parsed.at)
     except (OSError, UnicodeDecodeError) as exc:
         return ctx.fail(f"survey file cannot be read ({type(exc).__name__})", EXIT_USAGE)
     except survey.SurveyError as exc:
         return ctx.fail(f"survey refused: {exc}", EXIT_USAGE)
-    source = sources.parse(parsed.ref, at=parsed.at)
+    except sources.SourceError:
+        return ctx.fail("survey refused: HOST is not a name a survey source can carry", EXIT_USAGE)
 
     def go() -> int:
         host = ctx.client().get(f"/hosts/{_q(args.host)}")
         plan = survey.plan(host, parsed.facts, source, args.prefer == "survey")
         for path, old, new in plan.changes:
             ctx.print(
-                f"set {path} = {json.dumps(new)}" + ("" if old is None else f" (was {json.dumps(old)})")
+                f"set {_printable(path)} = {json.dumps(new)}"
+                + ("" if old is None else f" (was {json.dumps(old)})")
             )
         for path, old, kind, new in plan.conflicts:
             ctx.print(
-                f"conflict {path}: stored {json.dumps(old)} ({kind or 'no source'}), survey {json.dumps(new)}"
+                f"conflict {_printable(path)}: stored {json.dumps(old)} ({_printable(kind or 'no source')}), "
+                f"survey {json.dumps(new)}"
             )
         if parsed.ignored or parsed.other:
             other = ", ".join(f"{k}={n}" for k, n in sorted(parsed.other.items()))
@@ -113,10 +133,8 @@ def cmd_survey_ingest(ctx, args) -> int:
             ctx.print("dry-run: nothing written")
             return EXIT_ERROR if plan.conflicts else EXIT_OK
         name = host["name"]
-        if plan.body["facts"]:
-            ctx.client().request("PUT", f"/hosts/{_q(name)}/facts", plan.body["facts"])
-        if plan.body["interfaces"] is not None:
-            ctx.client().request("PATCH", f"/hosts/{_q(name)}", {"interfaces": plan.body["interfaces"]})
+        if plan.body:  # B16:s1: ONE request - facts and interfaces in one API transaction
+            ctx.client().request("PUT", f"/hosts/{_q(name)}/facts", plan.body)
         ctx.print(f"survey-ingest {name}: {len(plan.changes)} written, {len(plan.conflicts)} conflict(s)")
         code = regen.after_write(ctx) if plan.changes else EXIT_OK
         return EXIT_ERROR if plan.conflicts or code else EXIT_OK
@@ -136,11 +154,14 @@ def cmd_extract_notes(ctx, args) -> int:
         os.path.basename(os.path.dirname(os.path.abspath(args.vault))), os.path.basename(args.vault)
     )
     doc = notes.extract(text, rel)
+    skipped = [f"L{n}" for n in doc.pop("skipped")]  # B16:n1: line numbers only, never a key or value
     if args.skills:
-        extra = notes.extract_skills(args.skills, notes.known_hosts(text))
+        extra = notes.extract_skills(args.skills, notes.known_hosts(text), skipped)
         for item in extra:
             item["id"] = f"n{len(doc['proposals']) + 1}"
             doc["proposals"].append(item)
+    if skipped:
+        ctx.print(f"extract-notes: skipped {len(skipped)} secret-looking line(s): {', '.join(skipped)}")
     body = json.dumps(doc, ensure_ascii=False, indent=1) + "\n"
     out_dir = os.path.dirname(os.path.abspath(args.out))
     atomic.write(
@@ -153,11 +174,43 @@ def cmd_extract_notes(ctx, args) -> int:
 # ---------------------------------------------------------------- ingest
 
 
-def _problem(item: dict) -> str | None:
+# B16:p1: the ONE list of proposal fields; docs/population.md lists exactly these (tests compare them)
+PROPOSAL_FIELDS = (
+    *sources.HOST_FACTS,
+    *(f"hardware.{c}" for c in survey.HW_KEYS),
+    *(f"os.{c}" for c in survey.OS_KEYS),
+    "interface.mac",
+    "doc_link",
+)
+BOOL_FACTS = ("is_container_host",)
+BOOL_WORDS = {"true": True, "yes": True, "false": False, "no": False}
+_ID_RE = re.compile(r"[A-Za-z0-9_.-]{1,32}")
+_HOST_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,62}")
+
+
+def _label(item: object, index: int) -> str:
+    """The id to print for ITEM: its id when it is a short plain token, else `#<position>` (B16:n1)."""
+    pid = item.get("id") if isinstance(item, dict) else None
+    if isinstance(pid, str) and _ID_RE.fullmatch(pid) and not secret_guard.is_secret_value(pid):
+        return pid
+    return f"#{index}"
+
+
+def _problem(item: dict) -> str | None:  # noqa: C901, PLR0911 - one rule per line
     """None when the proposal may be written; else the reason (never the value)."""
     if not isinstance(item, dict) or not all(isinstance(item.get(k), str) for k in ("id", "host", "field")):
         return "id, host and field must be text"
     value, fld = item.get("value"), item["field"]
+    if not _ID_RE.fullmatch(item["id"]) or secret_guard.is_secret_value(item["id"]):
+        return "id is not a plain token (letters, digits, . _ -; at most 32)"
+    if not _HOST_RE.fullmatch(item["host"]):
+        return "host is not a host name"
+    if fld not in PROPOSAL_FIELDS and not (fld.startswith("attributes.") and len(fld) > len("attributes.")):
+        return "unknown field"
+    if fld.startswith("attributes.") and (
+        secret_guard.is_secret_key(fld.split(".", 1)[1]) or secret_guard.is_secret_value(fld)
+    ):
+        return "secret-named field"  # B16:n1: decided by the NAME, whatever the value looks like
     if not isinstance(value, str):
         return "the value must be text"
     try:
@@ -172,11 +225,10 @@ def _problem(item: dict) -> str | None:
         return f"source: {exc}"
     if src["kind"] not in ("notes", "survey", "owner"):
         return "the source must be a notes, survey or owner source"
-    known = (*sources.HOST_FACTS, "interface.mac", "doc_link", *notes.KEY_MAP.values())
-    if fld not in known and not (fld.startswith("attributes.") and len(fld) > len("attributes.")):
-        return "unknown field"
-    if fld in INT_FACTS and not value.strip().isdigit():
+    if fld in INT_FACTS and not (value.strip().isascii() and value.strip().isdigit()):
         return "the value must be a whole number"
+    if fld in BOOL_FACTS and value.strip().lower() not in BOOL_WORDS:
+        return "the value must be true or false"
     return None
 
 
@@ -188,7 +240,7 @@ def _write_host(ctx, host: str, items: list[dict]) -> None:  # noqa: C901 - one 
     for item in items:
         fld, value, src = item["field"], item["value"], sources.parse(item["source"])
         if fld in sources.HOST_FACTS:
-            patch[fld] = value
+            patch[fld] = BOOL_WORDS[value.strip().lower()] if fld in BOOL_FACTS else value
             patch["sources"][fld] = src
         elif fld.startswith("attributes."):
             key = fld.split(".", 1)[1]
@@ -230,7 +282,7 @@ def cmd_ingest(ctx, args) -> int:
     items = doc["proposals"]
     if args.select:
         items = [p for p in items if isinstance(p, dict) and p.get("id") in set(args.select)]
-    rejected = [(p.get("id") if isinstance(p, dict) else "?", _problem(p)) for p in items]
+    rejected = [(_label(p, i), _problem(p)) for i, p in enumerate(items, 1)]
     rejected = [(pid, why) for pid, why in rejected if why]
     for pid, why in rejected:
         ctx.print(f"rejected {pid}: {why}")

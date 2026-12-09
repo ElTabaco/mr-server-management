@@ -8,7 +8,9 @@
   revision -> 409 revision-mismatch; If-Match is compared strongly - a weak W/ tag never matches). Clearing
   state.workload_lock (true -> false, null or an absent key / absent `state`; the owner's layout, B14:g2) or
   changing state.authorized_workload needs an `authorization` with a letter or digit (else 422
-  authorization-required); `state` must be a mapping, workload_lock null or a boolean, authorized_workload
+  authorization-required) - except the PUT that takes the lock (workload_lock not true -> true) setting a
+  workload where none was set (B16:g5, the live `lock --workload`); `state` must be a mapping,
+  workload_lock null or a boolean, authorized_workload
   null or text with a letter or digit - any other value is 422 invalid-record (B9:r1); each such
   change is recorded as an event (kind llm-authorization, host of the record, detail {record_name, field,
   authorization: verbatim}) - not part of the record. Answer: the stored record + ETag "<revision + 1>".
@@ -316,7 +318,14 @@ def _authorization_needed(old: dict, new: dict) -> list[tuple[str, str]]:
     needed = []
     if _lock_value(old, "workload_lock") is True and _lock_value(new, "workload_lock") is not True:
         needed.append(("state.workload_lock", "workload-lock-clear"))
-    if _lock_value(old, "authorized_workload") != _lock_value(new, "authorized_workload"):
+    # B16:g5: the PUT that TAKES the lock (not true -> true) may set the workload when none was set - the
+    # live `server-registry lock NAME ... --workload W` (it has no --authorization option)
+    takes_lock = _lock_value(old, "workload_lock") is not True and _lock_value(new, "workload_lock") is True
+    old_workload, new_workload = (
+        _lock_value(old, "authorized_workload"),
+        _lock_value(new, "authorized_workload"),
+    )
+    if old_workload != new_workload and not (takes_lock and old_workload is None):
         needed.append(("state.authorized_workload", "authorized-workload-change"))
     return needed
 

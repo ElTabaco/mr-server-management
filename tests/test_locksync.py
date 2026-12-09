@@ -136,6 +136,48 @@ def test_sync_replays_pushes_relocks_regenerates_and_the_second_sync_is_a_noop(a
         assert f"{name}: unchanged" in err, name
 
 
+def test_a_replay_in_a_later_second_journals_the_local_relock_line_once(api, tmp_path):
+    """B16 flake root cause: the replayed relock must reuse the queued line's ts, so its journal line has the
+    natural key of the local line even when the replay runs in a later second (idempotent replay)."""
+    import time
+
+    url, admin = api
+    paths = _setup(tmp_path)
+    assert run(tmp_path, url, ["generate", "all", "--live", "--adopt"], paths, live=True)[0] == 0
+    _reconcile(tmp_path, url, paths)
+    assert run(tmp_path, dead_url(), ["lock", "relock", ALPHA], paths)[0] == 0  # local + queued
+    queued = json.loads((tmp_path / "state" / "queue" / "relock.jsonl").read_text(encoding="utf-8"))
+    local = json.loads(_audit_path(paths).read_text(encoding="utf-8").splitlines()[-1])
+    assert queued["ts"] == local["ts"]  # the queue entry carries the ts of the local line
+    time.sleep(1.1)  # the replay runs in a later second
+    rows = _audit_rows(admin)
+    code, out, err = run(tmp_path, url, ["lock", "sync"], paths, live=True)
+    assert code == 0, err
+    assert "queue replayed: 1" in out and "pushed: 0" in out, out
+    assert _audit_rows(admin) == rows + 1  # the replayed relock only; the local line is known
+    assert (
+        admin.execute(
+            "SELECT ts_text FROM lock_audit WHERE action = 'relock' AND host_text = %s"
+            " ORDER BY seq DESC LIMIT 1",
+            (ALPHA,),
+        ).fetchone()[0]
+        == local["ts"]
+    )
+
+
+def test_the_relock_route_takes_a_queued_ts_only_between_the_unlock_and_now(api):
+    url, admin = api
+    _http(
+        url, "POST", f"/hosts/{GAMMA}/lock/unlock", {"task": "omega", "authorization": "db only", "by": "x"}
+    )
+    with pytest.raises(Exception, match="422"):  # the future is refused
+        _http(url, "POST", f"/hosts/{GAMMA}/lock/relock", {"by": "x", "ts": "2999-01-01T00:00:00Z"})
+    with pytest.raises(Exception, match="422"):  # not a UTC second
+        _http(url, "POST", f"/hosts/{GAMMA}/lock/relock", {"by": "x", "ts": "2026-13-01T00:00:00Z"})
+    answer = _http(url, "POST", f"/hosts/{GAMMA}/lock/relock", {"by": "x", "ts": "2001-01-01T00:00:00Z"})
+    assert answer["line"]["ts"] > "2001-01-01T00:00:00Z"  # older than the unlock -> the route's now
+
+
 # ---------------------------------------------------------------- audit cursor
 
 

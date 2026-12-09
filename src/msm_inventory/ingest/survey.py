@@ -1,31 +1,74 @@
-"""msm-survey/1 lines -> typed facts of one host (plan 1.9, T37 format; T38). Stdlib only.
+"""msm-survey/1 lines -> typed facts of one host (plan 1.9, T37 format; T38; B16:s1/s2). Stdlib only.
 
-parse(text, host) -> Survey(facts, ref, at, ignored, other):
+parse(text, host) -> Survey(facts, ref, at, ignored, other) - STRICT (B16:s2), the output of a surveyed host
+is untrusted:
+- the file is at most MAX_BYTES, a line at most MAX_LINE characters, at most MAX_ITEMS interface / storage /
+  export lines each; a line that is no JSON (or nested too deep) refuses the file;
+- a line without the msm-survey/1 format is counted in `ignored`; a line of another host refuses the file;
+  `at` must be a real UTC second (YYYY-MM-DDTHH:MM:SSZ) not later than now + AT_SKEW;
+- `kind` is one of KINDS; any other kind (or a non-text kind) is counted as `unknown` and never printed;
+  `facts` must be an object;
+- every kept fact has the column's type: text passes validate.check_text (single line, no control character)
+  and has no secret shape; integers are positive; ip is ADDRESS[/PREFIX] that ipaddress reads (the prefix of
+  `ip -o -4 addr` is dropped); mac is six hex pairs joined by colons. A broken rule refuses the file:
+  `line N: <rule>`, never the value.
 - facts = {"hardware": {col: v}, "os": {col: v}, "interfaces": [{ifname, ip, mac}], "storage": [{mount, fs,
   size_bytes, export_rule}]} - null values dropped; hardware `product` -> `model`; storage `size_mb` ->
   size_bytes; an `export` line sets export_rule of the volume whose mount is its path.
-- ref = `survey:<host>@<at>` (the source of every fact); lines without the msm-survey/1 format are counted in
-  `ignored`; kinds that are not facts of these tables (service, listen, container) are counted in `other`.
-- a line of another host, a bad `at` or a line that is not JSON -> SurveyError (nothing is ingested).
+- interfaces (B16:s1): loopback (ifname lo, 127.0.0.0/8, ::1, an all-zero MAC), virtual interfaces
+  (VIRTUAL_PREFIXES: container bridges, veth, CNI, flannel, ...) and interfaces without an address are NOT
+  facts; they are counted in `other` as loopback / virtual-interface / interface-without-address.
+- kinds that are not facts of these tables (service, listen, container) are counted in `other`.
+- ref = `survey:<host>@<at>` (the source of every fact).
 
-plan(host_doc, facts, prefer_survey) -> Plan(changes, conflicts, body): per fact - stored value absent -> set;
-equal -> nothing; different -> a conflict (stored value and its source kind kept) unless prefer_survey, then
-set and re-stamped. body = the API writes: {"facts": PUT /v1/hosts/{name}/facts body, "interfaces": the full
-interface list for PATCH /v1/hosts/{name} or None}.
+plan(host_doc, facts, source, prefer_survey) -> Plan(changes, conflicts, body): per fact - stored value
+absent -> set; equal -> nothing; different -> a conflict (stored value and its source kind kept) unless
+prefer_survey, then set and re-stamped. Interfaces are matched by address (ipaddress objects), then by
+ifname: a surveyed address that is the stored primary address sets ifname / mac on that interface.
+body = ONE write (B16:s1):
+PUT /v1/hosts/{name}/facts with hardware / os / storage and, when changed, the full `interfaces` list - the
+API applies it in one transaction, so a refusal leaves nothing written.
 """
 
 from __future__ import annotations
 
+import datetime as dt
+import ipaddress
 import json
 import re
 from dataclasses import dataclass, field
+
+from msm_inventory import secret_guard, validate
 
 FORMAT = "msm-survey/1"
 HW_KEYS = ("vendor", "model", "cpu", "cpu_cores", "memory_mb", "arch")
 OS_KEYS = ("os_name", "os_version", "kernel", "arch")
 NIC_KEYS = ("ifname", "ip", "mac")
+INT_KEYS = ("cpu_cores", "memory_mb", "size_mb")
 UTC_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+MAC_RE = re.compile(r"[0-9a-f]{2}(?::[0-9a-f]{2}){5}")
 OTHER_KINDS = ("service", "listen", "container")
+KINDS = ("os", "hardware", "interface", "storage", "export", *OTHER_KINDS)
+VIRTUAL_PREFIXES = (
+    "veth",
+    "docker",
+    "br-",
+    "virbr",
+    "cni",
+    "flannel",
+    "cali",
+    "vxlan",
+    "tunl",
+    "kube-",
+    "lxc",
+    "podman",
+    "dummy",
+)
+ZERO_MAC = ":".join(("00",) * 6)  # the loopback MAC
+MAX_BYTES = 1024 * 1024
+MAX_LINE = 16384
+MAX_ITEMS = 256
+AT_SKEW = dt.timedelta(minutes=10)
 
 
 class SurveyError(ValueError):
@@ -48,62 +91,146 @@ class Plan:
     body: dict
 
 
-def _clean(facts: object, keys: tuple, rename: dict | None = None) -> dict:
-    if not isinstance(facts, dict):
-        return {}
+def _text(n: int, key: str, value: object) -> str:
+    if not isinstance(value, str):
+        raise SurveyError(f"line {n}: {key} must be text or null")
+    try:
+        validate.check_text(value)
+    except validate.ValidationError as exc:
+        raise SurveyError(f"line {n}: {key} {exc.reason}") from None
+    if secret_guard.is_secret_value(value):
+        raise SurveyError(f"line {n}: {key} looks like a secret")
+    return value
+
+
+def _int(n: int, key: str, value: object) -> int:
+    if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+        raise SurveyError(f"line {n}: {key} must be a positive integer or null")
+    return value
+
+
+def _clean(n: int, facts: dict, keys: tuple, rename: dict | None = None) -> dict:
     out = {}
     for k, value in facts.items():
         k = (rename or {}).get(k, k)
-        if k in keys and value is not None:
-            out[k] = value
+        if k not in keys or value is None:
+            continue
+        out[k] = _int(n, k, value) if k in INT_KEYS else _text(n, k, value)
     return out
 
 
-def parse(text: str, host: str) -> Survey:  # noqa: C901 - one branch per survey kind
+def address(value: object) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    """ADDRESS or ADDRESS/PREFIX -> the address; None when ipaddress cannot read it."""
+    if not isinstance(value, str):
+        return None
+    try:
+        return ipaddress.ip_address(value.split("/", 1)[0])
+    except ValueError:
+        return None
+
+
+def _nic(n: int, data: dict, other: dict) -> dict | None:
+    nic = _clean(n, data, NIC_KEYS)
+    if "ip" in nic:
+        ip = address(nic["ip"])
+        if ip is None:
+            raise SurveyError(f"line {n}: ip is not an address")
+        nic["ip"] = str(ip)
+    if "mac" in nic:
+        nic["mac"] = nic["mac"].lower()
+        if not MAC_RE.fullmatch(nic["mac"]):
+            raise SurveyError(f"line {n}: mac is not six hex pairs joined by colons")
+    ifname = nic.get("ifname") or ""
+    ip = address(nic.get("ip"))
+    if ifname == "lo" or (ip is not None and ip.is_loopback) or nic.get("mac") == ZERO_MAC:
+        reason = "loopback"
+    elif ifname.startswith(VIRTUAL_PREFIXES):
+        reason = "virtual-interface"
+    elif ip is None:
+        reason = "interface-without-address"
+    else:
+        return nic
+    other[reason] = other.get(reason, 0) + 1
+    return None
+
+
+def _at(n: int, value: object) -> str:
+    if not isinstance(value, str) or not UTC_RE.fullmatch(value):
+        raise SurveyError(f"line {n}: `at` must be YYYY-MM-DDTHH:MM:SSZ")
+    try:
+        when = dt.datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.UTC)
+    except ValueError:
+        raise SurveyError(f"line {n}: `at` is not a real UTC time") from None
+    if when > dt.datetime.now(dt.UTC) + AT_SKEW:
+        raise SurveyError(f"line {n}: `at` lies in the future")
+    return value
+
+
+def _load(n: int, raw: str) -> object:
+    if len(raw) > MAX_LINE:
+        raise SurveyError(f"line {n}: longer than {MAX_LINE} characters")
+    try:
+        return json.loads(raw)
+    except (ValueError, RecursionError):
+        raise SurveyError(f"line {n}: not JSON") from None
+
+
+def _count(n: int, counts: dict, kind: str) -> None:
+    counts[kind] = counts.get(kind, 0) + 1
+    if counts[kind] > MAX_ITEMS:
+        raise SurveyError(f"line {n}: more than {MAX_ITEMS} {kind} lines")
+
+
+def parse(text: str, host: str) -> Survey:  # noqa: C901, PLR0912 - one branch per survey kind
+    if len(text.encode("utf-8", "surrogatepass")) > MAX_BYTES:
+        raise SurveyError(f"the survey file is larger than {MAX_BYTES} bytes")
     facts: dict = {"hardware": {}, "os": {}, "interfaces": [], "storage": []}
-    at, ignored, other, exports = None, 0, {}, {}
+    at, ignored, other, exports, counts = None, 0, {}, {}, {}
     for n, raw in enumerate(text.splitlines(), 1):
         if not raw.strip():
             continue
-        try:
-            line = json.loads(raw)
-        except ValueError:
-            raise SurveyError(f"line {n}: not JSON") from None
+        line = _load(n, raw)
         if not isinstance(line, dict) or line.get("format") != FORMAT:
             ignored += 1
             continue
         if line.get("host") != host:
             raise SurveyError(f"line {n}: the survey is of another host")
-        if not isinstance(line.get("at"), str) or not UTC_RE.fullmatch(line["at"]):
-            raise SurveyError(f"line {n}: `at` must be YYYY-MM-DDTHH:MM:SSZ")
-        at = at or line["at"]
+        at = at or _at(n, line.get("at"))
+        if at != line.get("at"):
+            _at(n, line.get("at"))
         kind, data = line.get("kind"), line.get("facts")
+        if not isinstance(kind, str) or kind not in KINDS:
+            other["unknown"] = other.get("unknown", 0) + 1
+            continue
+        if not isinstance(data, dict):
+            raise SurveyError(f"line {n}: facts must be an object")
         if kind == "hardware":
-            facts["hardware"].update(_clean(data, HW_KEYS, {"product": "model"}))
+            facts["hardware"].update(_clean(n, data, HW_KEYS, {"product": "model"}))
         elif kind == "os":
-            facts["os"].update(_clean(data, OS_KEYS))
+            facts["os"].update(_clean(n, data, OS_KEYS))
         elif kind == "interface":
-            nic = _clean(data, NIC_KEYS)
+            _count(n, counts, kind)
+            nic = _nic(n, data, other)
             if nic:
                 facts["interfaces"].append(nic)
         elif kind == "storage":
-            vol = _clean(data, ("mount", "fs", "size_mb", "export_rule", "purpose"))
+            _count(n, counts, kind)
+            vol = _clean(n, data, ("mount", "fs", "size_mb"))
             if "size_mb" in vol:
-                size = vol.pop("size_mb")
-                if isinstance(size, int) and not isinstance(size, bool) and size > 0:
-                    vol["size_bytes"] = size * 1024 * 1024
+                vol["size_bytes"] = vol.pop("size_mb") * 1024 * 1024
             if vol.get("mount"):
                 facts["storage"].append(vol)
         elif kind == "export":
-            path, rule = (data or {}).get("path"), (data or {}).get("rule")
-            if isinstance(path, str) and isinstance(rule, str):
-                exports[path] = rule
+            _count(n, counts, kind)
+            exp = _clean(n, data, ("path", "rule"))
+            if "path" in exp and "rule" in exp:
+                exports[exp["path"]] = exp["rule"]
         else:
             other[kind] = other.get(kind, 0) + 1
     if at is None:
         raise SurveyError("no msm-survey/1 line")
     for vol in facts["storage"]:
-        if vol["mount"] in exports and "export_rule" not in vol:
+        if vol["mount"] in exports:
             vol["export_rule"] = exports[vol["mount"]]
     return Survey(facts=facts, ref=f"survey:{host}@{at}", at=at, ignored=ignored, other=other)
 
@@ -127,10 +254,19 @@ def _compare(path, old, old_kind, new, prefer, changes, conflicts) -> bool:
     return False
 
 
+def _find_nic(nics: list[dict], new: dict) -> dict | None:
+    ip = address(new.get("ip"))
+    if ip is not None:
+        cur = next((n for n in nics if address(n.get("ip")) == ip), None)
+        if cur is not None:
+            return cur
+    return next((n for n in nics if new.get("ifname") and n.get("ifname") == new["ifname"]), None)
+
+
 def plan(host: dict, facts: dict, source: dict, prefer: bool) -> Plan:  # noqa: C901
     changes: list = []
     conflicts: list = []
-    body: dict = {"facts": {}, "interfaces": None}
+    body: dict = {}
     for key in ("hardware", "os"):
         stored = host.get(key) or {}
         part: dict = {}
@@ -146,7 +282,7 @@ def plan(host: dict, facts: dict, source: dict, prefer: bool) -> Plan:  # noqa: 
             ):
                 part[col] = new
         if part:
-            body["facts"][key] = {**part, "sources": dict.fromkeys(part, source)}
+            body[key] = {**part, "sources": dict.fromkeys(part, source)}
     stored_vols = host.get("storage") or []
     volumes = [{k: v for k, v in vol.items() if k not in ("ord", "attributes")} for vol in stored_vols]
     vol_changed = False
@@ -168,13 +304,11 @@ def plan(host: dict, facts: dict, source: dict, prefer: bool) -> Plan:  # noqa: 
                 cur.setdefault("sources", {})[col] = source
                 vol_changed = True
     if vol_changed:
-        body["facts"]["storage"] = volumes
+        body["storage"] = volumes
     nics = [dict(n) for n in host.get("interfaces") or []]
     nic_changed = False
     for new in facts["interfaces"]:
-        cur = next((n for n in nics if new.get("ip") and n.get("ip") == new["ip"]), None)
-        if cur is None:
-            cur = next((n for n in nics if new.get("ifname") and n.get("ifname") == new["ifname"]), None)
+        cur = _find_nic(nics, new)
         if cur is None:
             nics.append({**new, "sources": dict.fromkeys(new, source)})
             changes.append(("interfaces[new]", None, new.get("ip") or new.get("ifname")))
@@ -182,10 +316,11 @@ def plan(host: dict, facts: dict, source: dict, prefer: bool) -> Plan:  # noqa: 
             continue
         label = cur.get("ip") or cur.get("ifname")
         for col, value in new.items():
+            old = cur.get(col)
+            if col == "ip" and address(old) == address(value):
+                continue
             path = f"interfaces[{label}].{col}"
-            if _compare(
-                path, cur.get(col), _kind(cur.get("sources"), col), value, prefer, changes, conflicts
-            ):
+            if _compare(path, old, _kind(cur.get("sources"), col), value, prefer, changes, conflicts):
                 cur[col] = value
                 cur.setdefault("sources", {})[col] = source
                 nic_changed = True

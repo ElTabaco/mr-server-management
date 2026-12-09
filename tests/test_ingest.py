@@ -10,11 +10,13 @@ Every file is a tmp copy of the T58B fixtures; the API runs on a seeded test dat
 
 import io
 import json
+import os
+import re
 import shutil
 from pathlib import Path
 
 import pytest
-from cli_fixtures import RW, running_api
+from cli_fixtures import RW, dead_url, running_api
 from test_locksync import _http
 
 from msm_inventory import cli
@@ -60,11 +62,28 @@ def test_survey_lines_become_facts_and_other_lines_are_counted():
         "cpu_cores": 4,
         "memory_mb": 8192,
         "arch": "x86_64",
+        "model": "example-board-3",
     }
     assert parsed.facts["os"]["os_name"] == "Debian" and parsed.facts["os"]["kernel"] == "6.12.0-example"
+    # B16:s1: ADDRESS/PREFIX -> address; loopback, virtual and address-less interfaces are counted, not kept
     assert parsed.facts["interfaces"] == [{"ifname": "eth0", "ip": "192.0.2.30", "mac": "00:00:5e:00:53:30"}]
+    assert parsed.other == {
+        "loopback": 1,
+        "virtual-interface": 2,
+        "interface-without-address": 1,
+        "service": 1,
+        "listen": 1,
+    }
     assert parsed.ref == f"survey:{GAMMA}@2026-01-08T12:00:00Z"
-    assert parsed.ignored == 0 and parsed.facts["storage"][0]["export_rule"] == "192.0.2.0/24(ro)"
+    vols = {v["mount"]: v for v in parsed.facts["storage"]}
+    assert set(vols) == {"/", "/srv/export/example"}
+    assert vols["/srv/export/example"] == {
+        "mount": "/srv/export/example",
+        "fs": "ext4",
+        "size_bytes": 2097152 * 1024 * 1024,
+        "export_rule": "192.0.2.0/24(ro)",
+    }
+    assert parsed.ignored == 0
     other = survey.parse(lines + '{"note": "not a survey line"}\n', GAMMA)
     assert other.ignored == 1
 
@@ -84,9 +103,13 @@ def test_survey_ingest_writes_facts_with_survey_sources(api, tmp_path):
     assert host["hardware"]["sources"]["cpu"]["kind"] == "survey"
     assert host["hardware"]["sources"]["cpu"]["ref"] == f"survey:{GAMMA}@2026-01-08T12:00:00Z"
     assert host["os"]["os_version"] == "13" and host["os"]["sources"]["kernel"]["kind"] == "survey"
-    nic = next(n for n in host["interfaces"] if n["ip"] == "192.0.2.30")
+    # B16:s1: the surveyed address is the stored primary interface - ifname and mac are set on it, nothing new
+    assert len(host["interfaces"]) == 1
+    nic = host["interfaces"][0]
+    assert nic["ip"] == "192.0.2.30" and nic["is_primary"] and nic["ifname"] == "eth0"
     assert nic["mac"] == "00:00:5e:00:53:30" and nic["sources"]["mac"]["kind"] == "survey"
-    assert "hardware.cpu" in out
+    assert {v["mount"] for v in host["storage"]} == {"/", "/srv/export/example"}
+    assert "hardware.cpu" in out and "127.0.0.1" not in out
 
 
 def test_survey_ingest_dry_run_writes_nothing(api, tmp_path):
@@ -245,3 +268,266 @@ def test_b12_f1_service_set_port_null_drops_the_source_of_the_cleared_key(api, t
     assert code == 0, err
     got = _http(url, "GET", f"/services/{svc}")
     assert got["port"] is None and "port" not in (got.get("sources") or {})
+
+
+# ---------------------------------------------------------------- B16:s1 real script output, atomic write
+
+
+def _fake_ip(tmp: Path, ifname: str) -> Path:
+    """An `ip` that answers `ip -o -4 addr show dev IF` like iproute2: ADDRESS/PREFIX in field 4."""
+    bin_dir = tmp / "ipbin"
+    bin_dir.mkdir()
+    script = bin_dir / "ip"
+    script.write_text(
+        "#!/bin/sh\n"
+        'case "$6" in\n'
+        "  lo) echo '1: lo    inet 127.0.0.1/8 scope host lo\\       valid_lft forever' ;;\n"
+        f"  {ifname}) echo '2: {ifname}    inet 192.0.2.30/24 brd 192.0.2.255 scope global {ifname}' ;;\n"
+        "esac\n",
+        encoding="utf-8",
+    )
+    script.chmod(0o500)
+    return bin_dir
+
+
+def _first_real_interface() -> str | None:
+    names = sorted(os.listdir("/sys/class/net")) if os.path.isdir("/sys/class/net") else []
+    return next((n for n in names if n != "lo" and not n.startswith(survey.VIRTUAL_PREFIXES)), None)
+
+
+def test_survey_ingest_of_a_real_host_survey_run(api, tmp_path):
+    """B16:s1: host-survey.sh output (run here, iproute2-shaped `ip`) -> parse -> plan -> API."""
+    from subproc import REPO, run_tool
+
+    ifname = _first_real_interface()
+    if ifname is None:
+        pytest.skip("no network interface in /sys/class/net")
+    url, _admin = api
+    for d in ("home", "t", "scripts"):
+        (tmp_path / d).mkdir()
+    copy = tmp_path / "scripts" / "host-survey.sh"
+    shutil.copy(REPO / "survey" / "host-survey.sh", copy)
+    copy.chmod(0o500)
+    env = {"HOME": str(tmp_path / "home"), "TMPDIR": str(tmp_path / "t")}
+    env["PATH"] = f"{_fake_ip(tmp_path, ifname)}:{os.environ.get('PATH', os.defpath)}"
+    res = run_tool("stub", [str(copy)], env, tmp_path, cwd=tmp_path)
+    assert res.returncode == 0, res.stderr
+    lines = [json.loads(x) for x in res.stdout.splitlines()]
+    assert any(d["kind"] == "interface" and d["facts"]["ip"] == "192.0.2.30/24" for d in lines)
+    assert any(d["kind"] == "interface" and d["facts"]["ifname"] == "lo" for d in lines)
+    path = tmp_path / "real-survey.jsonl"
+    path.write_text("".join(json.dumps({**d, "host": GAMMA}) + "\n" for d in lines), encoding="utf-8")
+    code, out, err = _run(tmp_path, url, ["survey-ingest", GAMMA, str(path)])
+    assert code == 0, out + err
+    host = _host(url, GAMMA)
+    assert [(n["ip"], n["ifname"]) for n in host["interfaces"]] == [("192.0.2.30", ifname)]
+    assert host["os"]["sources"]["kernel"]["kind"] == "survey" and host["storage"]
+    assert "127.0.0.1" not in out + err
+
+
+def test_the_facts_route_writes_facts_and_interfaces_in_one_transaction(api):
+    """B16:s1: a refused interface list leaves the hardware / os / storage of the same request unwritten."""
+    url, _admin = api
+    before = _host(url, GAMMA)
+    body = {
+        "hardware": {"cpu": "example-cpu-7"},
+        "storage": [{"mount": "/srv/example", "fs": "ext4"}],
+        "interfaces": [{"ip": "192.0.2.300", "is_primary": True}],
+    }
+    with pytest.raises(Exception, match="422"):
+        _http(url, "PUT", f"/hosts/{GAMMA}/facts", body)
+    assert _host(url, GAMMA) == before
+    body["interfaces"] = [{"ip": "192.0.2.30", "is_primary": True, "ifname": "eth0"}]
+    got = _http(url, "PUT", f"/hosts/{GAMMA}/facts", body)
+    assert got["hardware"]["cpu"] == "example-cpu-7" and got["interfaces"][0]["ifname"] == "eth0"
+
+
+def test_survey_ingest_sends_one_write(api, tmp_path, monkeypatch):
+    """B16:s1: facts and interfaces go out in ONE request (PUT .../facts), never a PUT then a PATCH."""
+    from msm_inventory import client as api_client
+
+    url, _admin = api
+    calls = []
+    real = api_client.Client.request
+
+    def spy(self, method, path, body=None, *a, **kw):
+        calls.append((method, path))
+        return real(self, method, path, body, *a, **kw)
+
+    monkeypatch.setattr(api_client.Client, "request", spy)
+    code, _out, err = _run(tmp_path, url, ["survey-ingest", GAMMA, str(_survey(tmp_path))])
+    assert code == 0, err
+    writes = [c for c in calls if c[0] != "GET"]
+    assert writes[0] == ("PUT", f"/hosts/{GAMMA}/facts")
+    assert not [c for c in writes if c[1] == f"/hosts/{GAMMA}"]
+
+
+# ---------------------------------------------------------------- B16:s2 strict survey parsing
+
+
+def _line(kind, facts, at="2026-01-08T12:00:00Z", host=GAMMA) -> str:
+    return json.dumps({"format": "msm-survey/1", "host": host, "at": at, "kind": kind, "facts": facts})
+
+
+OS_LINE = _line("os", {"os_name": "Debian"})
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        _line("storage", {"mount": "/srv/\x1b[2Jforged", "fs": "ext4"}),
+        _line("storage", {"mount": ["/a"], "fs": "ext4"}),
+        _line("interface", {"ifname": "eth0\nsurvey-ingest x: 9 written", "ip": "192.0.2.9/24"}),
+        _line("interface", {"ifname": "eth0", "ip": "192.0.2.999/24"}),
+        _line("interface", {"ifname": "eth0", "ip": "192.0.2.9/24", "mac": "not-a-mac"}),
+        _line("hardware", {"cpu_cores": "four"}),
+        _line("hardware", {"cpu": "ghp_" + "Ab1" * 12}),
+        _line("hardware", ["not", "an", "object"]),
+        _line("os", {"os_name": "Debian"}, at="9999-99-99T99:99:99Z"),
+        _line("os", {"os_name": "Debian"}, at="2999-01-01T00:00:00Z"),
+        _line("hardware", {"cpu": json.loads("[" * 2000 + "]" * 2000)}),
+    ],
+)
+def test_a_survey_line_that_breaks_a_rule_refuses_the_file_by_line_number(bad):
+    with pytest.raises(survey.SurveyError) as exc:
+        survey.parse(OS_LINE + "\n" + bad + "\n", GAMMA)
+    assert str(exc.value).startswith("line 2:")
+    assert "\x1b" not in str(exc.value) and "ghp_" not in str(exc.value)
+
+
+def test_an_unknown_kind_is_counted_never_printed(api, tmp_path):
+    url, _admin = api
+    path = tmp_path / "s.jsonl"
+    path.write_text(
+        OS_LINE + "\n" + _line("\x1b[2Jforged", {}) + "\n" + _line(["x"], {}) + "\n", encoding="utf-8"
+    )
+    parsed = survey.parse(path.read_text(encoding="utf-8"), GAMMA)
+    assert parsed.other == {"unknown": 2}
+    code, out, err = _run(tmp_path, url, ["survey-ingest", GAMMA, str(path), "--dry-run"])
+    assert code == 0, err
+    assert "\x1b" not in out + err and "unknown=2" in out
+
+
+def test_an_oversized_survey_file_is_refused(api, tmp_path):
+    url, _admin = api
+    path = tmp_path / "big.jsonl"
+    path.write_text((OS_LINE + "\n") * (survey.MAX_BYTES // len(OS_LINE) + 2), encoding="utf-8")
+    code, _out, err = _run(tmp_path, url, ["survey-ingest", GAMMA, str(path)])
+    assert code == 2 and "larger than" in err
+    many = "".join(
+        _line("storage", {"mount": f"/m{i}", "fs": "ext4"}) + "\n" for i in range(survey.MAX_ITEMS + 1)
+    )
+    with pytest.raises(survey.SurveyError, match="more than"):
+        survey.parse(many, GAMMA)
+    with pytest.raises(survey.SurveyError, match="line 1: longer than"):
+        survey.parse(_line("os", {"os_name": "x" * survey.MAX_LINE}), GAMMA)
+
+
+# ---------------------------------------------------------------- B16:n1 notes never copy credentials
+
+SECRET_NOTES = """# Servers
+
+### mr-alpha-server (example lab box)
+
+- **Role:** example role
+- **Sudo password:** example-sudo-word-1
+- **Notes:** token ghp_{ghp}
+- see [[ghp_{ghp}]]
+
+| Key | Value |
+|-----|-------|
+| Rack | example-rack |
+| Root password | example-root-word-2 |
+| API key | example-api-word-3 |
+""".replace("{ghp}", "Ab1" * 12)
+SECRET_VALUES = ("example-sudo-word-1", "example-root-word-2", "example-api-word-3", "ghp_")
+
+
+def test_extract_notes_skips_secret_named_and_secret_shaped_lines():
+    doc = notes.extract(SECRET_NOTES, "Projects/Server-Groups.md")
+    text = json.dumps(doc)
+    assert not any(v in text for v in SECRET_VALUES)
+    fields = {(p["field"], p["value"]) for p in doc["proposals"]}
+    assert ("role", "example role") in fields and ("attributes.rack", "example-rack") in fields
+    assert doc.pop("skipped") == [6, 7, 8, 13, 14]  # line numbers only
+
+
+def test_extract_notes_cli_prints_line_numbers_of_skipped_lines_never_values(tmp_path):
+    vault = tmp_path / "Server-Groups.md"
+    vault.write_text(SECRET_NOTES, encoding="utf-8")
+    out_file = tmp_path / "proposals.json"
+    code, out, err = _run(
+        tmp_path, dead_url(), ["extract-notes", "--vault", str(vault), "--out", str(out_file)]
+    )
+    assert code == 0, err
+    written = out_file.read_text(encoding="utf-8")
+    assert not any(v in written + out + err for v in SECRET_VALUES)
+    assert "skipped 5 secret-looking line(s)" in out and "L6" in out and "L14" in out
+    assert "skipped" not in json.loads(written)
+
+
+@pytest.mark.parametrize("field", ["attributes.password", "attributes.root_password", "attributes.api_key"])
+def test_ingest_rejects_a_secret_named_field_without_printing_its_value(tmp_path, field):
+    path = _proposals(tmp_path, [_proposal("p1", field, "example-short-word"), _proposal("p2", "role", "x")])
+    code, out, err = _run(tmp_path, dead_url(), ["ingest", str(path), "--dry-run"])
+    assert code == 1
+    assert "rejected p1: secret-named field" in out + err
+    assert "example-short-word" not in out + err and "p2 " not in out
+
+
+def test_ingest_never_echoes_an_id_or_host_that_is_not_plain(tmp_path):
+    bad = _proposal("ghp_" + "Ab1" * 12, "attributes.rack", "example-rack")
+    esc = _proposal("p2", "role", "x", host="\x1b[2Jmr-alpha-server")
+    code, out, err = _run(
+        tmp_path, dead_url(), ["ingest", str(_proposals(tmp_path, [bad, esc])), "--dry-run"]
+    )
+    assert code == 1
+    assert "ghp_" not in out + err and "\x1b" not in out + err
+    assert "rejected #1:" in out and "rejected p2: host" in out
+
+
+# ---------------------------------------------------------------- B16:p1 documented fields = accepted fields
+
+
+def test_every_documented_proposal_field_is_accepted_and_the_lists_agree():
+    from msm_inventory.commands import ingest as ingest_cmd
+
+    doc = (Path(__file__).resolve().parents[1] / "docs" / "population.md").read_text(encoding="utf-8")
+    block = doc.split("<!-- fields:begin -->", 1)[1].split("<!-- fields:end -->", 1)[0]
+    documented = set(re.findall(r"`([a-z_]+(?:\.[a-z_<>]+)?)`", block))
+    assert documented == set(ingest_cmd.PROPOSAL_FIELDS) | {"attributes.<key>"}
+    for fld in ingest_cmd.PROPOSAL_FIELDS:
+        value = "true" if fld == "is_container_host" else ("4" if fld in ingest_cmd.INT_FACTS else "x-1")
+        if fld == "interface.mac":
+            value = "00:00:5e:00:53:10"
+        assert ingest_cmd._problem(_proposal("p1", fld, value)) is None, fld
+
+
+def test_ingest_writes_every_hardware_and_os_column_and_a_boolean(api, tmp_path):
+    url, _admin = api
+    items = [
+        _proposal("p1", "hardware.cpu_cores", "8"),
+        _proposal("p2", "hardware.vendor", "example-vendor"),
+        _proposal("p3", "os.os_version", "13"),
+        _proposal("p4", "is_container_host", "yes"),
+    ]
+    code, _out, err = _run(tmp_path, url, ["ingest", str(_proposals(tmp_path, items))])
+    assert code == 0, err
+    host = _host(url, ALPHA)
+    assert host["hardware"]["cpu_cores"] == 8 and host["hardware"]["vendor"] == "example-vendor"
+    assert host["os"]["os_version"] == "13" and host["is_container_host"] is True
+
+
+def test_b16_n2_notes_patterns_stay_fast_on_worst_case_lines():
+    import time
+
+    head = "### mr-alpha-server\n"
+    for line in (
+        "- **Key:** " + " " * 3900 + "x",
+        "[[" * 1990,
+        "[[a|" * 990,
+        "- **K:** " + "x" * 10000,  # longer than MAX_LINE: skipped, never matched
+    ):
+        start = time.perf_counter()
+        notes.extract(head + line + "\n", "Projects/Server-Groups.md", known={ALPHA})
+        assert time.perf_counter() - start < 0.2, line[:20]

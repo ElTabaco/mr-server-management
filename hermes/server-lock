@@ -101,9 +101,9 @@ def _add(cli, environ, args):
 
 
 def _reexec_for_yaml(cfg, argv):
-    """B14-D1: unlock / relock / add regenerate servers.yaml, which needs PyYAML. When this interpreter (the
-    shebang's) lacks it, re-exec once under the sibling's `python` (the venv hermes/install.py creates). Returns
-    only when nothing was exec'd."""
+    """B14-D1: unlock / add regenerate servers.yaml, which needs PyYAML. When this interpreter (the shebang's)
+    lacks it, re-exec once under the sibling's `python` (the venv hermes/install.py creates). Returns only when
+    nothing was exec'd. relock uses _relock_in_child instead (B16:k5)."""
     import importlib.util
 
     python = cfg.get("python")
@@ -117,10 +117,45 @@ def _reexec_for_yaml(cfg, argv):
             _say(f"the sibling python cannot be run ({type(exc).__name__}); continuing here")
 
 
+RELOCK_CHILD_TIMEOUT = 120
+
+
+def _relock_in_child(cfg, argv):
+    """B16:k5: relock never hands the process over to a second interpreter. When this one lacks PyYAML, the
+    sibling's `python` runs the relock as a CHILD (same argv, marker env); any outcome other than exit 0 (it
+    fails at start-up, dies, hangs past RELOCK_CHILD_TIMEOUT, cannot be started) -> the core relock here.
+    Returns None when no child was needed (this interpreter has PyYAML, or the marker says we are the child)."""
+    import importlib.util
+    import subprocess
+
+    python = cfg.get("python")
+    if not python or os.environ.get(REEXEC) or importlib.util.find_spec("yaml") is not None:
+        return None
+    try:
+        code = subprocess.run(  # noqa: S603 - the installed venv, fixed argv
+            [python, os.path.realpath(__file__), *argv[1:]],
+            env=dict(os.environ, **{REEXEC: "1"}),
+            check=False,
+            timeout=RELOCK_CHILD_TIMEOUT,
+        ).returncode
+    except (OSError, subprocess.SubprocessError) as exc:
+        _say(f"the sibling python cannot run the relock ({type(exc).__name__})")
+        code = None
+    if code == 0:
+        return 0
+    _say("running the core relock (local fail-safe; the next sync relocks the database)")
+    return _exec_core(argv)
+
+
 def _lockops(cmd, argv):
     cfg = _sibling()
     if cfg is not None:
-        _reexec_for_yaml(cfg, argv)
+        if cmd == "relock":
+            code = _relock_in_child(cfg, argv)
+            if code is not None:
+                return code
+        else:
+            _reexec_for_yaml(cfg, argv)
         sys.path.insert(0, cfg["lib_dir"])
         try:
             from msm_inventory import cli

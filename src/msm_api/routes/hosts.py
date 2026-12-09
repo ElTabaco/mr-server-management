@@ -438,45 +438,49 @@ def create_host(request: Request, body: dict = Body(...)):  # noqa: B008
         return _too_deep()
 
 
+def update_in(conn, name: str, body: object, patch: bool, stamp: dict) -> dict:
+    """PUT/PATCH of host NAME inside the caller's transaction (also used by PUT .../facts, B16:s1). Raises
+    _Refused; returns the host as exported."""
+    if not isinstance(body, dict):
+        raise _Refused(
+            422, "invalid-host", issues=[{"path": "$", "kind": "structure", "reason": "an object"}]
+        )
+    paths = lock_key_paths(body)
+    if paths:
+        raise _Refused(
+            422, "lock-fields", paths=paths, detail="lock state changes only through /lock endpoints"
+        )
+    real = conn.execute("SELECT id FROM host WHERE name = %s FOR UPDATE", (name,)).fetchone()
+    if real is None:
+        raise _Refused(404, "host-not-found")
+    old = _hosts(conn)[name]
+    if "aliases" in body and body["aliases"] != old["aliases"]:
+        raise _Refused(422, "use-rename", detail=RENAME)
+    merged = {**body, "aliases": old["aliases"]}
+    if patch:
+        base = {k: old[k] for k in WRITABLE if k != "sources"}
+        base["interfaces"] = [{k: v for k, v in n.items() if k != "sources"} for n in old["interfaces"]]
+        merged = base | merged
+    data = _parse(HostWrite, merged)
+    _check(conn, name, data)
+    conn.execute(
+        "UPDATE host SET entity_type = %s, group_id = %s, device_hostname = %s, role = %s,"
+        " purpose_restriction = %s, status = %s, is_container_host = %s, notes_link = %s,"
+        " attributes = %s, sources = %s WHERE id = %s",
+        (*_host_values(conn, data, old, stamp), real[0]),
+    )
+    _write_rows(conn, real[0], data, old, stamp)
+    _sync_artifacts(conn, real[0], name, data, regroup=data["group"] != old["group"], old=old)
+    return _hosts(conn)[name]
+
+
 def _update(request: Request, name: str, body: object, patch: bool):
     try:
-        if not isinstance(body, dict):
-            raise _Refused(
-                422, "invalid-host", issues=[{"path": "$", "kind": "structure", "reason": "an object"}]
-            )
-        paths = lock_key_paths(body)
-        if paths:
-            raise _Refused(
-                422, "lock-fields", paths=paths, detail="lock state changes only through /lock endpoints"
-            )
         stamp = _stamp(request)
 
         def write():
             with request.app.state.db.connection() as conn:
-                real = conn.execute("SELECT id FROM host WHERE name = %s FOR UPDATE", (name,)).fetchone()
-                if real is None:
-                    raise _Refused(404, "host-not-found")
-                old = _hosts(conn)[name]
-                if "aliases" in body and body["aliases"] != old["aliases"]:
-                    raise _Refused(422, "use-rename", detail=RENAME)
-                merged = {**body, "aliases": old["aliases"]}
-                if patch:
-                    base = {k: old[k] for k in WRITABLE if k != "sources"}
-                    base["interfaces"] = [
-                        {k: v for k, v in n.items() if k != "sources"} for n in old["interfaces"]
-                    ]
-                    merged = base | merged
-                data = _parse(HostWrite, merged)
-                _check(conn, name, data)
-                conn.execute(
-                    "UPDATE host SET entity_type = %s, group_id = %s, device_hostname = %s, role = %s,"
-                    " purpose_restriction = %s, status = %s, is_container_host = %s, notes_link = %s,"
-                    " attributes = %s, sources = %s WHERE id = %s",
-                    (*_host_values(conn, data, old, stamp), real[0]),
-                )
-                _write_rows(conn, real[0], data, old, stamp)
-                _sync_artifacts(conn, real[0], name, data, regroup=data["group"] != old["group"], old=old)
-                return _hosts(conn)[name]
+                return update_in(conn, name, body, patch, stamp)
 
         return _db_errors(write)
     except _Refused as exc:

@@ -1,4 +1,12 @@
-{"format": "msm-survey/1", "host": "mr-gamma-nas", "at": "2026-01-08T12:00:00Z", "kind": "interface", "facts": {"ifname": "eth0", "ip": "192.0.2.30", "mac": "00:00:5e:00:53:30"}}
-{"format": "msm-survey/1", "host": "mr-gamma-nas", "at": "2026-01-08T12:00:00Z", "kind": "os", "facts": {"os_name": "Debian", "os_version": "13", "kernel": "6.12.0-example", "arch": "x86_64"}}
-{"format": "msm-survey/1", "host": "mr-gamma-nas", "at": "2026-01-08T12:00:00Z", "kind": "hardware", "facts": {"cpu": "example-cpu-3", "cpu_cores": 4, "memory_mb": 8192, "arch": "x86_64"}}
-{"format": "msm-survey/1", "host": "mr-gamma-nas", "at": "2026-01-08T12:00:00Z", "kind": "storage", "facts": {"mount": "/srv/export/example", "fs": "nfs", "size": "2T", "export_rule": "192.0.2.0/24(ro)", "purpose": "example media export"}}
+{"format":"msm-survey/1","host":"mr-gamma-nas","at":"2026-01-08T12:00:00Z","kind":"os","facts":{"os_name":"Debian","os_version":"13","kernel":"6.12.0-example","arch":"x86_64"}}
+{"format":"msm-survey/1","host":"mr-gamma-nas","at":"2026-01-08T12:00:00Z","kind":"hardware","facts":{"cpu":"example-cpu-3","cpu_cores":4,"memory_mb":8192,"arch":"x86_64","vendor":null,"product":"example-board-3"}}
+{"format":"msm-survey/1","host":"mr-gamma-nas","at":"2026-01-08T12:00:00Z","kind":"interface","facts":{"ifname":"docker0","ip":"198.51.100.1/24","mac":"00:00:5e:00:53:01"}}
+{"format":"msm-survey/1","host":"mr-gamma-nas","at":"2026-01-08T12:00:00Z","kind":"interface","facts":{"ifname":"eth0","ip":"192.0.2.30/24","mac":"00:00:5e:00:53:30"}}
+{"format":"msm-survey/1","host":"mr-gamma-nas","at":"2026-01-08T12:00:00Z","kind":"interface","facts":{"ifname":"eth1","ip":null,"mac":"00:00:5e:00:53:31"}}
+{"format":"msm-survey/1","host":"mr-gamma-nas","at":"2026-01-08T12:00:00Z","kind":"interface","facts":{"ifname":"lo","ip":"127.0.0.1/8","mac":"00:00:00:00:00:00"}}
+{"format":"msm-survey/1","host":"mr-gamma-nas","at":"2026-01-08T12:00:00Z","kind":"interface","facts":{"ifname":"veth1a2b3c","ip":null,"mac":"00:00:5e:00:53:02"}}
+{"format":"msm-survey/1","host":"mr-gamma-nas","at":"2026-01-08T12:00:00Z","kind":"storage","facts":{"mount":"/","fs":"ext4","size_mb":30720}}
+{"format":"msm-survey/1","host":"mr-gamma-nas","at":"2026-01-08T12:00:00Z","kind":"storage","facts":{"mount":"/srv/export/example","fs":"ext4","size_mb":2097152}}
+{"format":"msm-survey/1","host":"mr-gamma-nas","at":"2026-01-08T12:00:00Z","kind":"export","facts":{"path":"/srv/export/example","rule":"192.0.2.0/24(ro)"}}
+{"format":"msm-survey/1","host":"mr-gamma-nas","at":"2026-01-08T12:00:00Z","kind":"service","facts":{"name":"nfs-server.service"}}
+{"format":"msm-survey/1","host":"mr-gamma-nas","at":"2026-01-08T12:00:00Z","kind":"listen","facts":{"proto":"tcp","address":"0.0.0.0","port":2049}}

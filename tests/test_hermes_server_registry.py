@@ -156,6 +156,21 @@ def test_set_append_lock_unlock_round_trip_through_the_api(api, tmp_path):
     assert "last_verified_at: 2026-02-01\n" in Path(paths["llm_registry"]).read_text(encoding="utf-8")
 
 
+def test_b16_g5_lock_with_workload_through_the_wrapper(api, tmp_path):
+    """B16:g5: the live `lock NAME --owner O --reason R --workload W` sets the workload lock and workload."""
+    url, _admin = api
+    paths = _install(tmp_path, url)
+    res = _wrapper(tmp_path, url, ["unlock", BETA, "--authorization", "owner says ok"])
+    assert res.returncode == 0, res.stderr
+    res = _wrapper(
+        tmp_path, url, ["lock", BETA, "--owner", "hermes", "--reason", "omega-job", "--workload", "omega"]
+    )
+    assert res.returncode == 0, res.stderr
+    state = _record(url, BETA)["state"]
+    assert state["workload_lock"] is True and state["authorized_workload"] == "omega"
+    _regenerated(url, paths)
+
+
 def test_a_date_stays_a_date_in_the_core_tmp_file(api, tmp_path):
     url, _admin = api
     _install(tmp_path, url)
