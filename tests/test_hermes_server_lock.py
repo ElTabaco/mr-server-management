@@ -306,3 +306,56 @@ def test_the_wrapper_has_no_live_default_and_uses_stdlib_only_at_the_top():
     head = text.split("def ", 1)[0]
     imports = [line for line in head.splitlines() if line.startswith(("import ", "from "))]
     assert imports and all(line in ("import os", "import sys") for line in imports), imports
+
+
+# ---------------------------------------------------------------- B14 rework (k1, k2, k3, B14-D2)
+
+TOKENS = ["192.0.2.10", "MR-ALPHA-SERVER", "ops@mr-alpha-server", "MR-Alpha"]
+
+
+@pytest.mark.parametrize("token", TOKENS)
+def test_b14_the_stub_core_resolves_hosts_like_the_live_core(tmp_path, token):
+    _install(tmp_path)
+    res = _core(tmp_path, ["check", token, "-q"])
+    assert res.returncode == 0, res.stderr  # ALPHA is UNLOCKED in the fixture
+    assert _core(tmp_path, ["check", "omega-box", "-q"]).returncode == 3
+
+
+def test_b14_k3_the_stub_core_refuse_always_exits_3(tmp_path):
+    _install(tmp_path)
+    res = _core(tmp_path, ["refuse", ALPHA])  # UNLOCKED, still refused (the live contract)
+    assert res.returncode == 3
+
+
+@pytest.mark.parametrize("token", TOKENS)
+def test_b14_k1_relock_through_the_wrapper_offline_closes_the_guard(tmp_path, token):
+    _install(tmp_path, sibling=_sibling(tmp_path))
+    assert _wrapper(tmp_path, ["check", token, "-q"]).returncode == 0
+    res = _wrapper(tmp_path, ["relock", token], _api_env(dead_url()))
+    assert res.returncode == 0, res.stderr
+    assert _registry_state(tmp_path, ALPHA) == "LOCKED"
+    assert _wrapper(tmp_path, ["check", token, "-q"]).returncode == 3
+
+
+@pytest.mark.parametrize(
+    "config_text",
+    ["{not json", json.dumps({"state_dir": "STATE"})],  # unparsable config; no paths.lock_dir (exit 2)
+    ids=["bad-json", "no-lock-dir"],
+)
+def test_b14_k2_any_lockops_failure_falls_back_to_the_core_relock(tmp_path, config_text):
+    sibling = _sibling(tmp_path)
+    Path(sibling["msm_config"]).write_text(
+        config_text.replace("STATE", str(tmp_path / "state")), encoding="utf-8"
+    )
+    _install(tmp_path, sibling=sibling)
+    res = _wrapper(tmp_path, ["relock", "192.0.2.10"], _api_env(dead_url()))
+    assert res.returncode == 0, res.stderr
+    assert 'argv=["relock", "192.0.2.10"]' in res.stderr  # the core ran with the same argv
+    assert _registry_state(tmp_path, ALPHA) == "LOCKED"
+
+
+def test_b14_k1_relock_host_with_all_through_the_core_relocks_every_host(tmp_path):
+    _install(tmp_path)
+    res = _wrapper(tmp_path, ["relock", "omega-box", "--all"])
+    assert res.returncode == 0, res.stderr
+    assert _registry_state(tmp_path, ALPHA) == "LOCKED"

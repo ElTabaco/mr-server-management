@@ -133,8 +133,31 @@ def _read_registry(paths: Paths) -> tuple[str, reg_parser.Registry]:
         raise LockError(f"the local registry cannot be read ({type(exc).__name__})") from None
 
 
+def _tokens(host: str) -> list[str]:
+    """B14-D2: the lookup keys of a HOST token as the core resolves it - stripped, lower-cased, a leading
+    `user@` dropped - plus the same without a `:port` suffix (host:port)."""
+    t = (host or "").strip().lower()
+    if "@" in t:
+        t = t.rsplit("@", 1)[1]
+    out = [t]
+    base, sep, port = t.rpartition(":")
+    if sep and base and port.isdigit() and ":" not in base:
+        out.append(base)
+    return [x for x in out if x]
+
+
 def _entry(registry: reg_parser.Registry, host: str) -> dict | None:
-    return next((h for h in registry.hosts if host == h["name"] or host in (h.get("aliases") or [])), None)
+    """The registry entry HOST names: exact name or alias first, then the core's rule (B14:k1) - name, alias
+    or ip, case-insensitive, `user@` dropped, `:port` dropped (B14-D2)."""
+    exact = next((h for h in registry.hosts if host == h["name"] or host in (h.get("aliases") or [])), None)
+    if exact is not None:
+        return exact
+    for key in _tokens(host):
+        for h in registry.hosts:
+            names = [h.get("name"), *(h.get("aliases") or []), h.get("ip")]
+            if key in [str(x).lower() for x in names if x]:
+                return h
+    return None
 
 
 def _set_lock_lines(text: str, registry: reg_parser.Registry, name: str, values: dict) -> str:
@@ -410,7 +433,7 @@ def unlock(ctx, host: str, task: str, authorization: str, by: str = BY) -> int:
         body = {"task": task, "authorization": authorization, "by": by}
         try:
             answer = ctx.client().request(
-                "POST", f"/hosts/{urllib.parse.quote(host, safe='')}/lock/unlock", body
+                "POST", f"/hosts/{urllib.parse.quote(entry['name'], safe='')}/lock/unlock", body
             )
         except api_client.Offline:
             return ctx.fail("unlock impossible offline", EXIT_OFFLINE)
@@ -461,9 +484,13 @@ def _write_registry_relock(ctx, paths: Paths, text: str) -> None:
         print(f"inventory: registry written without a backup ({type(exc).__name__})", file=ctx.err)
 
 
-def _relock_local(ctx, paths: Paths, host: str | None, by: str, reason: str | None) -> tuple[dict, bool]:
-    """Under the flock: LOCKED write, audit line, queue entry. Returns (queue entry, host known locally)."""
-    known_locally = True
+def _relock_local(
+    ctx, paths: Paths, host: str | None, by: str, reason: str | None
+) -> tuple[dict, bool, list[str]]:
+    """Under the flock: LOCKED write, audit line, queue entry. Returns (queue entry, host known locally, names
+    that could not be relocked locally). --all is per host (B13:r2): an entry the text edit cannot relock is
+    reported, the others are still written."""
+    known_locally, failed = True, []
     with flock(paths):
         text, registry = _read_registry(paths)
         if host is None:
@@ -472,33 +499,46 @@ def _relock_local(ctx, paths: Paths, host: str | None, by: str, reason: str | No
             entry = _entry(registry, host)
             known_locally = entry is not None
             targets = [entry] if entry is not None and entry.get("state") == "UNLOCKED" else []
+        done = []
         for t in targets:
-            text = _set_lock_lines(text, registry, t["name"], LOCKED)
+            try:
+                text = _set_lock_lines(text, registry, t["name"], LOCKED)
+            except LockError:
+                if host is not None:
+                    raise
+                failed.append(t["name"])
+                continue
             registry = reg_parser.parse(text)
-        if targets:
+            done.append(t)
+        if done:
             _write_registry_relock(ctx, paths, text)
             if host is None:
                 line = {"ts": _now(), "action": "relock", "all": True, "by": by}
             else:
-                line = {"ts": _now(), "action": "relock", "host": targets[0]["name"], "by": by}
+                line = {"ts": _now(), "action": "relock", "host": done[0]["name"], "by": by}
                 line["previous_state"] = "UNLOCKED"
-                if targets[0].get("unlocked_for") is not None:
-                    line["previous_task"] = targets[0]["unlocked_for"]
+                if done[0].get("unlocked_for") is not None:
+                    line["previous_task"] = done[0]["unlocked_for"]
             if reason:
                 line["reason"] = reason
             _append_audit(paths, line)
-        entry = {"qseq": _next_qseq(paths), "by": by, "ts": _now()}
+        queued = {"qseq": _next_qseq(paths), "by": by, "ts": _now()}
         if host is None:
-            entry.update({"all": True, "host": None, "hosts": [t["name"] for t in targets]})
+            queued.update({"all": True, "host": None, "hosts": [t["name"] for t in targets]})
+        elif known_locally:
+            queued["host"] = entry["name"]
         else:
-            entry["host"] = targets[0]["name"] if targets else host
+            queued["host"] = host.strip()
         if reason:
-            entry["reason"] = reason
-        _save_queue(paths, [*load_queue(paths), entry])
-    return entry, known_locally
+            queued["reason"] = reason
+        _save_queue(paths, [*load_queue(paths), queued])
+    return queued, known_locally, failed
 
 
-def relock(ctx, host: str | None, by: str = BY, reason: str | None = None) -> int:
+UNKNOWN = "unknown host locally (unknown hosts are always LOCKED)"
+
+
+def relock(ctx, host: str | None, by: str = BY, reason: str | None = None) -> int:  # noqa: PLR0911
     if _text_problem(by) or not any(ch.isalnum() for ch in by):
         print(f"inventory: relock author not accepted by the API; `{BY}` is used", file=ctx.err)
         by = BY
@@ -507,52 +547,62 @@ def relock(ctx, host: str | None, by: str = BY, reason: str | None = None) -> in
         reason = None
     paths = Paths(ctx)
     try:
-        entry, known_locally = _relock_local(ctx, paths, host, by, reason)
+        entry, known_locally, failed = _relock_local(ctx, paths, host, by, reason)
     except (LockError, OSError, atomic.AtomicWriteError) as exc:
         if isinstance(exc, safety.LiveWriteBlocked):
             raise
         # B13:r2: the local relock failed - still relock the database, and say so (exit 1)
-        done = _relock_db_all(ctx, by, reason) if host is None else _relock_db(ctx, host, by, reason)
+        done = _relock_db_all(ctx, by, reason) if host is None else _relock_db(ctx, host.strip(), by, reason)
         why = exc if isinstance(exc, LockError) else type(exc).__name__
         return ctx.fail(
             f"the local relock failed ({why}); "
             + ("the database was relocked" if done else "the database could not be relocked either")
         )
     what = "every host" if host is None else entry["host"]
+    local = f"relocked {what} locally" if known_locally else UNKNOWN
+    code = EXIT_OK
     try:
         errors = _send(ctx.client(), entry)
     except api_client.Offline:
-        print(
-            f"inventory: QUEUED: relocked {what} locally; the database follows at the next sync", file=ctx.err
-        )
-        return EXIT_OK
+        print(f"inventory: QUEUED: {local}; the database follows at the next sync", file=ctx.err)
+        return _failed_locally(ctx, failed)
     except api_client.ApiError as exc:
         if exc.status == 404 and exc.error == "host-not-found":
             _drop(paths, entry["qseq"])
-            if not known_locally:
-                return ctx.fail("host not found (locally nor in the database)")
+            if not known_locally:  # B14:k3: like the core - unknown hosts are LOCKED, exit 0
+                print(f"inventory: {UNKNOWN}; the database does not know it either", file=ctx.err)
+                return EXIT_OK
             print("inventory: the database does not know this host; relocked locally", file=ctx.err)
             return EXIT_OK
         if exc.status in QUARANTINE_STATUS:
             _quarantine(paths, entry)
             return ctx.fail(
-                f"relocked {what} locally; the database refused the relock (API {exc.status}), the entry is "
+                f"{local}; the database refused the relock (API {exc.status}), the entry is "
                 f"quarantined in state_dir/queue/{REFUSED}; the next sync relocks the database"
             )
-        print(
-            f"inventory: QUEUED: relocked {what} locally; API {exc.status} - retried at the next sync",
-            file=ctx.err,
-        )
-        return EXIT_OK
+        print(f"inventory: QUEUED: {local}; API {exc.status} - retried at the next sync", file=ctx.err)
+        return _failed_locally(ctx, failed)
     if errors:
         print(f"inventory: QUEUED: {len(errors)} host(s) not relocked in the database yet", file=ctx.err)
-        return EXIT_OK
+        code = _failed_locally(ctx, failed)
+        return code
     _drop(paths, entry["qseq"])
-    ctx.print(f"relocked {what}")
+    ctx.print(f"relocked {what}" if known_locally else f"relocked {what} in the database ({UNKNOWN})")
     with contextlib.suppress(api_client.Offline, api_client.ApiError):  # the API answers: older entries too
         for notice in replay_queue(ctx, paths):
             print(f"inventory: {notice}", file=ctx.err)
-    return regen.after_write(ctx) or EXIT_OK
+    return _failed_locally(ctx, failed) or regen.after_write(ctx) or EXIT_OK
+
+
+def _failed_locally(ctx, failed: list[str]) -> int:
+    """B13:r2: --all relocks per host; a host whose entry could not be edited is reported (exit 1)."""
+    if not failed:
+        return EXIT_OK
+    return ctx.fail(
+        "not relocked locally (entry cannot be edited): "
+        + ", ".join(failed)
+        + "; the database relock is queued"
+    )
 
 
 def status(ctx) -> int:

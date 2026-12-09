@@ -269,7 +269,16 @@ def test_relock_all_offline_then_online(api, tmp_path):
 def test_relock_needs_a_host_or_all(tmp_path):
     _lock_dir(tmp_path)
     assert run(tmp_path, dead_url(), ["lock", "relock"])[0] == 2
-    assert run(tmp_path, dead_url(), ["lock", "relock", ALPHA, "--all"])[0] == 2
+
+
+def test_b14_k1_relock_host_with_all_relocks_every_host_like_the_core(tmp_path):
+    d = _lock_dir(tmp_path)
+    text = (d / "registry.yaml").read_text(encoding="utf-8")
+    (d / "registry.yaml").write_text(_unlock_text(text, GAMMA), encoding="utf-8")
+    code, _out, err = run(tmp_path, dead_url(), ["lock", "relock", ALPHA, "--all"])
+    assert code == 0 and "QUEUED" in err, err
+    assert _local(tmp_path, ALPHA)["state"] == "LOCKED" and _local(tmp_path, GAMMA)["state"] == "LOCKED"
+    assert _queue(tmp_path)[0]["all"] is True
 
 
 def test_status_lists_local_and_db_states(api, tmp_path):
@@ -468,3 +477,116 @@ def test_b13_r2_a_failed_local_relock_still_relocks_the_database(api, tmp_path):
     code, _out, err = run(tmp_path, url, ["lock", "relock", ALPHA])
     assert code == 1 and "database" in err
     assert _db(admin, ALPHA)[0] == "LOCKED"
+
+
+# ---------------------------------------------------------------- B14 rework (k1, k2, r2, B14-D2)
+
+
+def _unlock_text(text: str, name: str) -> str:
+    """TEXT with host NAME's four lock lines set to an UNLOCKED state (synthetic values)."""
+    lines, out, mine = text.split("\n"), [], False
+    values = {
+        "state": "UNLOCKED",
+        "unlocked_for": "omega-task",
+        "unlocked_by_text": "omega",
+        "unlocked_at": "x",
+    }
+    for line in lines:
+        if line.startswith("  - name: "):
+            mine = json.loads(line[len("  - name: ") :]) == name
+        key = line[4:].split(":", 1)[0]
+        if mine and line.startswith("    ") and key in values:
+            line = f"    {key}: {json.dumps(values[key])}"
+        out.append(line)
+    return "\n".join(out)
+
+
+# the live core resolves HOST with: strip, lower-case, a leading user@ dropped, name / alias / ip (B14-D2 adds
+# host:port); ALPHA = mr-alpha-server, alias mr-alpha, ip 192.0.2.10, UNLOCKED in the fixture
+TOKENS = [
+    "192.0.2.10",
+    "MR-ALPHA-SERVER",
+    "ops@mr-alpha-server",
+    "mr-alpha-server:22",
+    "MR-Alpha",
+    " mr-alpha ",
+]
+
+
+def _raise(exc):
+    def answer(_body):
+        raise exc
+
+    return answer
+
+
+@pytest.mark.parametrize("token", TOKENS)
+def test_b14_k1_an_offline_relock_resolves_the_token_like_the_core(tmp_path, token):
+    _lock_dir(tmp_path)
+    code, _out, err = run(tmp_path, dead_url(), ["lock", "relock", token])
+    assert code == 0 and "QUEUED" in err, err
+    assert _local(tmp_path, ALPHA)["state"] == "LOCKED"
+    assert _audit(tmp_path)[-1]["host"] == ALPHA
+    assert [q["host"] for q in _queue(tmp_path)] == [ALPHA]
+
+
+@pytest.mark.parametrize("token", TOKENS)
+def test_b14_k1_a_relock_answered_by_an_api_error_resolves_the_token(tmp_path, monkeypatch, token):
+    _lock_dir(tmp_path)
+    calls = _stub_client(monkeypatch, {"/lock/relock": _raise(lockops.api_client.ApiError(500, "boom"))})
+    code, _out, err = run(tmp_path, "http://127.0.0.1:9", ["lock", "relock", token])
+    assert code == 0 and "QUEUED" in err, err
+    assert _local(tmp_path, ALPHA)["state"] == "LOCKED"
+    assert calls[0][1] == f"/hosts/{ALPHA}/lock/relock"  # the canonical name, never the raw token
+
+
+@pytest.mark.parametrize("token", ["192.0.2.10", "OPS@MR-ALPHA-SERVER"])
+def test_b14_k1_an_online_relock_by_ip_or_user_at_host_relocks_local_and_db(api, tmp_path, token):
+    url, admin = api
+    _lock_dir(tmp_path)
+    code, _out, err = run(tmp_path, url, ["lock", "relock", token])
+    assert code == 0, err
+    assert _local(tmp_path, ALPHA)["state"] == "LOCKED" and _db(admin, ALPHA)[0] == "LOCKED"
+    assert _queue(tmp_path) == []
+
+
+def test_b14_k1_an_unknown_token_offline_does_not_claim_a_relock(tmp_path):
+    d = _lock_dir(tmp_path)
+    before = (d / "registry.yaml").read_bytes()
+    code, _out, err = run(tmp_path, dead_url(), ["lock", "relock", "omega-box"])
+    assert code == 0, err
+    assert "relocked" not in err and "unknown" in err
+    assert (d / "registry.yaml").read_bytes() == before
+
+
+def test_b14_k3_an_unknown_token_online_is_exit_0_like_the_core(api, tmp_path):
+    url, _admin = api
+    _lock_dir(tmp_path)
+    code, _out, err = run(tmp_path, url, ["lock", "relock", "omega-box"])
+    assert code == 0 and "unknown hosts are always LOCKED" in err, err
+    assert _queue(tmp_path) == []
+
+
+def test_b14_d2_unlock_resolves_the_token_like_the_core(api, tmp_path):
+    url, admin = api
+    _lock_dir(tmp_path)
+    args = list(UNLOCK)
+    args[2] = "Ops@192.0.2.30"  # GAMMA's ip
+    code, _out, err = run(tmp_path, url, args)
+    assert code == 0, err
+    assert _local(tmp_path, GAMMA)["state"] == "UNLOCKED" and _db(admin, GAMMA)[0] == "UNLOCKED"
+
+
+def test_b14_r2_relock_all_is_per_host(tmp_path):
+    """One entry the text edit cannot relock (no unlocked_at line) must not keep the others UNLOCKED."""
+    d = _lock_dir(tmp_path)
+    text = _unlock_text((d / "registry.yaml").read_text(encoding="utf-8"), GAMMA)
+    lines = text.split("\n")
+    start = lines.index(f"  - name: {json.dumps(ALPHA)}")
+    drop = next(i for i in range(start, len(lines)) if lines[i].startswith("    unlocked_at: "))
+    (d / "registry.yaml").write_text("\n".join(lines[:drop] + lines[drop + 1 :]), encoding="utf-8")
+    code, _out, err = run(tmp_path, dead_url(), ["lock", "relock", "--all"])
+    assert code == 1, err  # honest: one host could not be relocked locally
+    assert ALPHA in err
+    assert _local(tmp_path, GAMMA)["state"] == "LOCKED"
+    assert _queue(tmp_path)[0]["all"] is True  # the database follows for every host

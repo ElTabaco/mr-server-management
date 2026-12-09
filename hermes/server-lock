@@ -118,16 +118,28 @@ def _lockops(cmd, argv):
     environ = dict(os.environ, MSM_CONFIG=cfg["msm_config"])
     if cmd == "add":
         return _add(cli, environ, list(argv[2:]))
-    return cli.main(["lock", cmd, *argv[2:]], environ=environ)
+    if cmd != "relock":
+        return cli.main(["lock", cmd, *argv[2:]], environ=environ)
+    try:
+        code = cli.main(["lock", cmd, *argv[2:]], environ=environ)
+    except BaseException as exc:  # noqa: BLE001 - B14:k2: relock must still happen
+        _say(f"lockops relock failed ({type(exc).__name__})")
+        code = None
+    if code == 0:
+        return 0
+    # B14:k2: any other outcome (config error, live-write block, registry lock, a host the local registry could not
+    # relock) -> the core relock with the same argv: idempotent, LOCKED wins, the next sync relocks the database
+    _say("running the core relock (local fail-safe; the next sync relocks the database)")
+    return _exec_core(argv)
 
 
 def main(argv):
     cmd = argv[1] if len(argv) > 1 else None
-    if cmd in LOCKOPS:
-        return _lockops(cmd, argv)
     try:
+        if cmd in LOCKOPS:
+            return _lockops(cmd, argv)
         return _exec_core(argv)
-    except OSError as exc:
+    except OSError as exc:  # B14:k2: the relock fallback exec is covered too
         _say(f"server-lock-core could not be run ({type(exc).__name__}): treated as LOCKED")
         return EXIT_LOCKED
 

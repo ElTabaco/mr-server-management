@@ -58,8 +58,8 @@ def cmd_unlock(ctx, args) -> int:
 
 
 def cmd_relock(ctx, args) -> int:
-    if bool(args.host) == bool(args.all):
-        return ctx.fail("relock needs a HOST or --all (not both)", EXIT_USAGE)
+    if not args.host and not args.all:  # B14:k1: HOST --all is --all, as in the core
+        return ctx.fail("relock needs a HOST or --all", EXIT_USAGE)
     return _run(ctx, lambda: lockops.relock(ctx, None if args.all else args.host, reason=args.reason))
 
 
