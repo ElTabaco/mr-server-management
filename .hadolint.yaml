@@ -1,0 +1,4 @@
+# hadolint configuration (T42A): every rule on, warnings fail; only Docker Hub is a trusted registry.
+failure-threshold: warning
+trustedRegistries:
+  - docker.io
