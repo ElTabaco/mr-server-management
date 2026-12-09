@@ -88,6 +88,10 @@ Only for what section 1-3 left open, one host at a time:
   all-zero MAC), virtual interfaces (veth, docker, br-, virbr, cni, flannel, cali, vxlan, tunl, kube-, lxc,
   podman, dummy) and interfaces without an address are not ingested; they are counted in `not ingested`. A
   surveyed address that is the stored primary address sets ifname and MAC on that interface.
+- Storage: one volume per mounted filesystem (pseudo filesystems such as proc, sysfs, tmpfs are skipped).
+  `size_mb` is a positive integer or null - the ingest refuses 0: the script rounds the `df` KiB up to whole
+  MiB (a filesystem below 1 MiB is 1 MiB), and a filesystem that reports size 0 is listed without a size
+  (null).
 - The owner decides each conflict: keep the stored value (nothing to do), or re-run with `--prefer survey`
   (every conflicting value is overwritten and re-stamped with the survey source), or set the value by hand with
   `inventory set HOST key=value --source owner:<date>`.

@@ -132,6 +132,10 @@ the Prometheus target is up.
 
 Manual run of the backup job -> dump + sha256 + `backup_run` row. Restore drill into `msm_restore_test`, compare
 counts, drop it ([backup and restore](backup-restore.md#restore)).
+Needs chart >= 0.1.3 synced (check the ConfigMap `mr-server-management-scripts` carries `pg_isready`): up to 0.1.2
+`backup.sh` / `restore.sh` connected once at start, before the NetworkPolicy admitted the new pod (~0.5 s), and
+failed with `Connection refused`. Now the log may show a short wait; `PostgreSQL not reachable after 60 s` means
+the database or the NetworkPolicy really blocks the pod.
 
 ### G11 - Relock node-a
 

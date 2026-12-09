@@ -213,6 +213,46 @@ def test_host_survey_reports_null_for_a_missing_tool(tmp_path):
     assert service == [{"name": None}]
 
 
+# ---------------------------------------------------------------- storage sizes (ingest size_mb contract)
+
+# `df -PT` lines: a pseudo-like filesystem of size 0, a real one below 1 MiB (efivarfs on UEFI cloud runners
+# is such a case), an exact 1 GiB one and one 1 KiB above 1 GiB.
+FAKE_DF_LINES = (
+    "Filesystem     Type     1024-blocks    Used Available Capacity Mounted on",
+    "example-zero   efivarfs           0       0         0       -  /mnt/example-zero",
+    "example-half   vfat             512      12       500       3%  /mnt/example-half",
+    "/dev/example1  ext4         1048576  100000    948576      10%  /mnt/example-gib",
+    "/dev/example2  xfs          1048577       1   1048576       1%  /mnt/example-gib-plus",
+)
+
+
+def fake_df(tmp: Path) -> Path:
+    """A bin dir with a `df` that answers every call with FAKE_DF_LINES (no real mount is read)."""
+    bin_dir = tmp / "dfbin"
+    bin_dir.mkdir()
+    script = bin_dir / "df"
+    script.write_text("#!/bin/sh\n" + "".join(f"echo '{line}'\n" for line in FAKE_DF_LINES), encoding="utf-8")
+    script.chmod(0o500)
+    return bin_dir
+
+
+def test_storage_size_mb_is_rounded_up_and_never_0(tmp_path):
+    """The ingest takes size_mb only as a positive integer or null: a size below 1 MiB rounds up to 1 (never
+    0), a filesystem reporting size 0 is listed with size_mb null, whole MiB are kept, a partial MiB rounds
+    up."""
+    env = {"PATH": f"{fake_df(tmp_path)}:{os.environ.get('PATH', '/usr/bin:/bin')}"}
+    res, changed = _run_copy(tmp_path, HOST_SURVEY, [], env)
+    assert res.returncode == 0, res.stderr
+    assert changed == []
+    storage = [d["facts"] for d in _validate(res.stdout) if d["kind"] == "storage"]
+    assert storage == [
+        {"mount": "/mnt/example-zero", "fs": "efivarfs", "size_mb": None},
+        {"mount": "/mnt/example-half", "fs": "vfat", "size_mb": 1},
+        {"mount": "/mnt/example-gib", "fs": "ext4", "size_mb": 1024},
+        {"mount": "/mnt/example-gib-plus", "fs": "xfs", "size_mb": 1025},
+    ]
+
+
 def _fake_adb_path(tmp: Path) -> Path:
     bin_dir = tmp / "adbbin"
     bin_dir.mkdir()
