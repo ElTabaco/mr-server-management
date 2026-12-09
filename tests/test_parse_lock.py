@@ -252,3 +252,18 @@ def test_b16_d1_an_audit_value_with_an_escaped_line_feed_is_kept_as_data():
     rows = lock_audit.parse((FIX / "audit.log").read_text(encoding="utf-8"))
     multi = [r for r in rows if "\n" in (r.line.get("authorization") or "")]
     assert len(multi) == 1 and multi[0].columns()["authorization_text"].count("\n") == 1
+
+
+@pytest.mark.parametrize("depth", [65, 100, 900])
+def test_an_audit_line_nested_deeper_than_the_cap_is_a_parse_error(depth):
+    """T56 CI round 2: Python 3.14.10's json decoder parses 100000 levels, then json.dumps overflowed the C
+    stack. The parser caps nesting itself (64 levels), independent of the interpreter's recursion handling."""
+    raw = '{"ts":"t","action":"x","n":' + "[" * depth + "]" * depth + "}"
+    with pytest.raises(ParseError) as exc:
+        lock_audit.parse(AUDIT + raw + "\n")
+    assert exc.value.line_no == AUDIT.count("\n") + 1
+
+
+def test_an_audit_line_at_the_nesting_cap_still_parses():
+    raw = '{"ts":"t","action":"x","n":' + "[" * 63 + "]" * 63 + "}"
+    assert lock_audit.parse(AUDIT + raw + "\n")[-1].line["action"] == "x"

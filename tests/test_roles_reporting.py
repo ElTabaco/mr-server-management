@@ -772,3 +772,33 @@ def test_find_mentions_finds_a_name_used_as_a_json_key(db):
     hid = _sample(db)
     f.event(db, hid, detail={f"x\n{PLANTED}": 1})
     assert ("event", "detail") in _found(db, PLANTED)
+
+
+def test_dynamic_sql_functions_run_without_jit(db):
+    """T56 CI round 2: the CI/cluster image ships LLVM JIT; 24 of the 114 per-column queries of
+    msm_find_mentions plan above jit_above_cost (20 above the inline/optimize thresholds), so every mentions /
+    force-delete call compiled code for seconds and the CLI's 5 s request timeout fired. Functions that run
+    dynamic SQL over the mention columns pin jit=off (a function setting is part of the definition, so a
+    restore keeps it)."""
+    rows = db.execute(
+        "SELECT p.proname, coalesce(p.proconfig, '{}') FROM pg_proc p"
+        " JOIN pg_namespace n ON n.oid = p.pronamespace"
+        " WHERE n.nspname = 'public' AND p.prosrc ILIKE '%EXECUTE format(%'"
+    ).fetchall()
+    names = {r[0] for r in rows}
+    assert {"msm_find_mentions", "msm_force_delete_host"} <= names
+    assert {name: cfg for name, cfg in rows if "jit=off" not in cfg} == {}
+
+
+def test_app_and_grafana_logins_run_without_jit(db):
+    """Same cause for the API's and Grafana's own queries (Grafana has a 5 s statement_timeout)."""
+    for role in ("msm_app", "msm_grafana"):
+        flat = {
+            r[0]
+            for r in db.execute(
+                "SELECT unnest(setconfig) FROM pg_db_role_setting s JOIN pg_roles r ON r.oid = s.setrole"
+                " WHERE r.rolname = %s AND s.setdatabase = 0",
+                (role,),
+            ).fetchall()
+        }
+        assert "jit=off" in flat, role

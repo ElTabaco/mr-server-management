@@ -319,6 +319,11 @@ def _check_spawn(event: str, args: tuple, rules: Rules) -> None:
         found = program if "/" in program else shutil.which(program, path=search_path)
         if found and live(found if os.path.isabs(found) else os.path.join(cwd, found)):
             raise LiveWriteBlocked(program, f"{event} executable")
+        if not found:  # decide by path, not by existence: a live tool absent here (CI) is still refused
+            for entry in search_path.split(os.pathsep):
+                cand = os.path.join(entry or cwd, program)
+                if live(cand if os.path.isabs(cand) else os.path.join(cwd, cand)):
+                    raise LiveWriteBlocked(program, f"{event} executable")
     for arg in argv:
         for target in _spawn_target(arg, cwd):
             if live(target):

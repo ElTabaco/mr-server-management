@@ -29,6 +29,9 @@ END $$;
 
 ALTER ROLE msm_grafana SET default_transaction_read_only = on;
 ALTER ROLE msm_grafana SET statement_timeout = '5s';
+-- JIT never pays off on these tiny tables and costs seconds per query on the image's LLVM JIT (T56)
+ALTER ROLE msm_app SET jit = off;
+ALTER ROLE msm_grafana SET jit = off;
 GRANT pg_read_all_data TO msm_backup;
 
 -- lock.* settings: the migration GUC alone is not enough, the writer must also be a superuser (the migrate
@@ -138,7 +141,8 @@ CREATE FUNCTION msm_mention_columns()
 -- belongs to (host.id, else the row's host_id, else NULL) so a caller can drop the host's own rows.
 CREATE FUNCTION msm_find_mentions(term text)
     RETURNS TABLE (tbl text, row_ref text, field text, kind text, owner_host_id bigint)
-    LANGUAGE plpgsql STABLE SET search_path = public, pg_temp AS $$
+    -- jit off: the per-column queries plan above jit_above_cost on tiny tables; JIT compile then costs seconds
+    LANGUAGE plpgsql STABLE SET search_path = public, pg_temp SET jit = off AS $$
 DECLARE
     pat text;
     c record;
@@ -272,7 +276,7 @@ CREATE FUNCTION msm_host_terms(p_host_id bigint) RETURNS TABLE (term text, kind 
 -- The only words it can redact are names of a host the caller deletes in the same call.
 CREATE FUNCTION msm_force_delete_host(p_host_id bigint)
     RETURNS TABLE (tbl text, row_ref text, field text, outcome text)
-    LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp SET jit = off AS $$
 DECLARE
     terms text[];
     sinces timestamptz[];

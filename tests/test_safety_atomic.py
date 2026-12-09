@@ -440,6 +440,20 @@ def test_a_bare_command_resolving_to_a_live_executable_is_refused(tmp_path):
     sys.audit("subprocess.Popen", "true", ["true"], str(tmp_path), {"PATH": "/usr/bin:/bin"})  # harmless
 
 
+def test_a_bare_command_on_a_live_path_is_refused_even_where_the_file_does_not_exist(tmp_path, monkeypatch):
+    """T56 CI round 2: on a runner the live tool is absent, so shutil.which() finds nothing; the guard must
+    decide by path, not by the file's existence on this machine."""
+    live_bin = tmp_path / "livebin"
+    live_bin.mkdir()
+    monkeypatch.setenv("MSM_EXTRA_LIVE_PATHS", str(live_bin / "absent-tool"))
+    assert not (live_bin / "absent-tool").exists()
+    with pytest.raises(safety.LiveWriteBlocked):
+        sys.audit("subprocess.Popen", "absent-tool", ["absent-tool"], str(tmp_path), {"PATH": str(live_bin)})
+    sys.audit(
+        "subprocess.Popen", "other-tool", ["other-tool"], str(tmp_path), {"PATH": str(live_bin)}
+    )  # not live
+
+
 def test_leading_double_slash_is_normalised():
     assert safety.is_live("//opt/hermes-secrets/ssh/config")
     assert safety.is_blocked("//opt/hermes-secrets/ssh/config", os.O_WRONLY, False)

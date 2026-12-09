@@ -9,6 +9,7 @@ import threading
 import time
 from pathlib import Path
 
+import pgharness
 import psycopg
 import pytest
 import subproc
@@ -316,7 +317,8 @@ def _entry_env(dsn: str, mig: Path, **extra) -> dict:
         "MSM_DB_PORT": str(p.get("port", "5432")),
         "MSM_DB_NAME": str(p["dbname"]),
         "MSM_DB_ADMIN_USER": str(p["user"]),
-        "MSM_DB_ADMIN_PASSWORD": str(p.get("password", "unused-under-trust")),
+        # the DSN's password or its passfile entry (CI: password auth, passfile only); trust needs none
+        "MSM_DB_ADMIN_PASSWORD": pgharness.dsn_password(dsn) or "unused-under-trust",
         "MSM_MIGRATIONS_DIR": str(mig),
     }
     env.update(extra)

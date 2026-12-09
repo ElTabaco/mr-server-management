@@ -134,7 +134,13 @@ jobs:
           MSM_DB_PORT: "5432"
           MSM_DB_NAME: msm_smoke
           MSM_DB_ADMIN_USER: msm_admin
-        run: env -u LD_LIBRARY_PATH PGPASSFILE="$RUNNER_TEMP/pgpass" bash scripts/validate.sh
+        # msm_api.migrate (the image-layout smoke) needs the admin password itself; it comes from the 0600 pgpass
+        # file into this step's environment only (masked in the PostgreSQL step; never argv, never $GITHUB_ENV).
+        run: |
+          set -euo pipefail
+          MSM_DB_ADMIN_PASSWORD="$(cut -d: -f5- "$RUNNER_TEMP/pgpass")"
+          export MSM_DB_ADMIN_PASSWORD
+          env -u LD_LIBRARY_PATH PGPASSFILE="$RUNNER_TEMP/pgpass" bash scripts/validate.sh
 
       - name: Stop PostgreSQL
         if: always()

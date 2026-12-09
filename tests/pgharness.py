@@ -8,6 +8,7 @@ processes (plan 1.10).
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -156,6 +157,26 @@ class TempCluster:
                 _run([self._bin("pg_ctl"), "-D", str(self.data), "-m", "fast", "-w", "stop"], self.env)
         finally:
             shutil.rmtree(self.base, ignore_errors=True)
+
+
+def dsn_password(dsn: str) -> str | None:
+    """The password of DSN: its own `password`, else the first matching entry of its `passfile` (libpq rules:
+    host, port, database, user, each `*` or equal; `\\:` and `\\\\` escapes). None when there is neither."""
+    params = conninfo.conninfo_to_dict(str.__str__(dsn))
+    if params.get("password"):
+        return str(params["password"])
+    passfile = params.get("passfile")
+    if not passfile:
+        return None
+    want = [str(params.get(k) or "") for k in ("host", "port", "dbname", "user")]
+    want[1] = want[1] or "5432"
+    for line in Path(passfile).read_text(encoding="utf-8").splitlines():
+        if not line or line.startswith("#"):
+            continue
+        fields = [f.replace("\\:", ":").replace("\\\\", "\\") for f in re.split(r"(?<!\\):", line)]
+        if len(fields) == 5 and all(f == "*" or f == w for f, w in zip(fields[:4], want, strict=True)):
+            return fields[4]
+    return None
 
 
 def _passfile_field(value: str) -> str:

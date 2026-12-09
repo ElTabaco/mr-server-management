@@ -142,3 +142,16 @@ def test_validate_sh_reads_crd_schemas_from_a_pinned_catalog_commit():
     assert urls, "the CRDs-catalog schema location is gone"
     for ref in urls:
         assert re.fullmatch(r"[0-9a-f]{40}", ref), ref
+
+
+def test_the_validate_step_hands_the_smoke_migrate_its_admin_password():
+    """T56 CI round 2: msm_api.migrate requires MSM_DB_ADMIN_PASSWORD (PGPASSFILE alone is refused as missing
+    configuration), so the image-layout smoke inside validate.sh needs it. It is read from the 0600 pgpass
+    file into the step's environment (never argv, never $GITHUB_ENV: the test suite must not inherit it)."""
+    steps = _doc("validate.yml")["jobs"]["validate"]["steps"]
+    step = next(s for s in steps if "scripts/validate.sh" in s.get("run", ""))
+    run = step["run"]
+    assert re.search(r'^MSM_DB_ADMIN_PASSWORD="\$\(cut -d: -f5- "\$RUNNER_TEMP/pgpass"\)"$', run, re.M), run
+    assert re.search(r"^export MSM_DB_ADMIN_PASSWORD$", run, re.M), run
+    assert "MSM_DB_ADMIN_PASSWORD" not in "".join(s.get("run", "") for s in steps if s is not step)
+    assert "MSM_DB_ADMIN_PASSWORD" not in str(step.get("env", {}))

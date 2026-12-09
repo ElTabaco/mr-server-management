@@ -142,6 +142,9 @@ Views: `reporting.hosts`, `reporting.groups`, `reporting.lock_state`, `reporting
 `reporting.services`, `reporting.events_recent`, `reporting.llm_servers`, `reporting.exceptions`,
 `reporting.backup_runs`, `reporting.gaps`. Passwords are set as SCRAM-SHA-256 verifiers computed by the migrate
 runner (never sent in clear).
+`msm_app` and `msm_grafana` log in with `jit=off`, and `msm_find_mentions` / `msm_force_delete_host` pin
+`SET jit = off`: the per-column mention queries plan above `jit_above_cost` on these small tables, and the
+image's LLVM JIT then spends seconds compiling (seen in CI: the CLI's 5 s request timeout fired).
 
 ## Snapshot `msm-snapshot/2`
 

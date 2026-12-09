@@ -196,3 +196,17 @@ def test_installed_marker_matches_the_pins():
     marker = _dev_install_root() / ".installed"
     pinned = {(p[0], p[1], p[4]) for p in _pins()}
     assert {tuple(line.split()) for line in marker.read_text(encoding="utf-8").splitlines()} == pinned
+
+
+def test_dsn_password_reads_the_passfile_entry_of_a_dsn(tmp_path):
+    """T56 CI round 2: env-configured children (python -m msm_api.migrate) need the password itself; under CI
+    the DSN carries only passfile=, and a placeholder password overrode the passfile."""
+    pw = "pw:with\\colon"
+    passfile = tmp_path / "pgpass"
+    passfile.write_text(
+        "other:1:*:x:nope\n127.0.0.1:5432:*:msm_admin:" + pw.replace("\\", "\\\\").replace(":", "\\:") + "\n",
+        encoding="utf-8",
+    )
+    dsn = f"host=127.0.0.1 port=5432 user=msm_admin dbname=msm_test passfile={passfile}"
+    assert pgharness.dsn_password(dsn) == pw
+    assert pgharness.dsn_password("host=/tmp/sock user=msm_admin dbname=x") is None

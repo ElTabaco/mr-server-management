@@ -38,6 +38,22 @@ COLUMN_KEYS = {
 IDENTIFIER_KEYS = frozenset({"ts", "action", "host", "by", "previous_state", "exception_id"})
 
 
+MAX_DEPTH = 64  # audit lines are flat; the cap keeps json.dumps / the DB away from interpreter stack limits
+
+
+def _too_deep(value, limit: int = MAX_DEPTH) -> bool:
+    """True when VALUE nests more than LIMIT containers (iterative: no recursion of its own)."""
+    stack = [(value, 1)]
+    while stack:
+        item, depth = stack.pop()
+        if isinstance(item, dict | list):
+            if depth > limit:
+                return True
+            children = item.values() if isinstance(item, dict) else item
+            stack.extend((c, depth + 1) for c in children if isinstance(c, dict | list))
+    return False
+
+
 def canonical(line: dict) -> str:
     return json.dumps(line, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
@@ -88,6 +104,8 @@ def parse(text: str, known_hosts: Mapping[str, str] | None = None) -> list[Audit
             raise ParseError(line_no, "audit line is not valid JSON") from None
         if not isinstance(line, dict):
             raise ParseError(line_no, "audit line is not a JSON object")
+        if _too_deep(line):
+            raise ParseError(line_no, f"audit line nests deeper than {MAX_DEPTH} levels")
         for key in ("ts", "action"):
             if not isinstance(line.get(key), str) or line[key] == "":
                 raise ParseError(line_no, f"audit line needs a non-empty string {key!r}")
