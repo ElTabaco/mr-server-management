@@ -289,3 +289,16 @@ def test_b16_d1_free_text_audit_columns_keep_line_feeds(db):
 def test_b16_d1_identifiers_and_other_controls_stay_refused(db, cols):
     with pytest.raises(errors.CheckViolation):
         _audit(db, None, cols.pop("host_text", "mr-omega-box"), **cols)
+
+
+def test_b17_j2_journal_text_cap_counts_line_feeds_like_the_validator(db):
+    # B17:j2: 2000 characters INCLUDING line feeds (validate.check_journal_text counts them too)
+    words = ("the host stays locked " * 100)[:999]
+    at_cap = words + "\n" + words + "\n"
+    assert len(at_cap) == 2000
+    seq = _audit(db, None, "mr-omega-box", task=at_cap)
+    assert db.execute("SELECT task FROM lock_audit WHERE seq = %s", (seq,)).fetchone()[0] == at_cap
+    over = words + "s\n" + words + "\n"
+    assert len(over) == 2001 and len(over.replace("\n", "")) == 1999
+    with pytest.raises(errors.CheckViolation, match="lock_audit_task_check"):
+        _audit(db, None, "mr-omega-box", natural_key="b" * 64 + ":1", task=over)

@@ -240,3 +240,10 @@ def test_b16_d1_journal_text_refuses_every_other_control_character(value):
         validate.check_journal_text(value)
     with pytest.raises(validate.ValidationError):
         validate.check_text("a\nb")
+
+
+def test_b17_j2_journal_text_cap_counts_line_feeds():
+    at_cap = "x" * 999 + "\n" + "y" * 999 + "\n"
+    assert validate.check_journal_text(at_cap) == at_cap
+    with pytest.raises(validate.ValidationError):
+        validate.check_journal_text("x" * 1000 + "\n" + "y" * 999 + "\n")

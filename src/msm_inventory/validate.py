@@ -288,8 +288,9 @@ SSH_DEFAULTS_LINE_RE = re.compile(r"    ([A-Za-z]+) ([^ ]+)")
 
 def check_artifact_text(artifact: str, slot: str, lines: list[str]) -> None:
     """The renderer grammar of an artifact-text slot (B4B5:c1). ssh_config.defaults: 'Host *' then
-    '    Keyword value' lines with an allowlisted option; llm_registry.header: comment lines optionally
-    followed by blank lines (B10-D2); every other slot: comment lines only.
+    '    Keyword value' lines with an allowlisted option; llm_registry.header and lock_registry.header:
+    comment lines optionally followed by blank lines (B10-D2, B16-D1 (c)); every other slot (ssh_config.header
+    included): comment lines only.
     Mirrored by msm_artifact_text_ok in 0001."""
     for line in lines:
         _single_line("artifact_text", line)

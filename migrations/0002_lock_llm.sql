@@ -96,10 +96,11 @@ CREATE INDEX lock_exception_lane_host_idx ON lock_exception_lane (host_id);
 -- identical line (1-based); canonical JSON = json.dumps(line, sort_keys=True, separators=(',', ':'),
 -- ensure_ascii=False) encoded as UTF-8. host_id survives a host delete as NULL; host_text keeps the name.
 -- B16-D1 (b): journal free text of an audit line - the rules of msm_single_line, except that a LINE FEED is
--- data (the owner's server-lock journals texts with a newline). Mirrors validate.check_journal_text.
+-- data (the owner's server-lock journals texts with a newline). Mirrors validate.check_journal_text: the
+-- 2000-character cap counts the line feeds too (B17:j2).
 CREATE FUNCTION msm_journal_text(v text) RETURNS boolean
     LANGUAGE sql IMMUTABLE PARALLEL SAFE
-    RETURN v IS NULL OR msm_single_line(replace(v, E'\n', ''));
+    RETURN v IS NULL OR (length(v) <= 2000 AND msm_single_line(replace(v, E'\n', '')));
 
 CREATE TABLE lock_audit (
     seq bigserial NOT NULL UNIQUE,

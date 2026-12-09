@@ -80,3 +80,19 @@ paths of the owner's NAS exports and secret names are deliberately not recorded 
   IPv4 terms keep the strict leading rule.
 - **servers.yaml refuses anchors, aliases, merge keys, explicit document markers and nesting deeper than 64.**
   Any value that cannot be constructed raises ParseError with its line.
+
+## B17 follow-ups (T52 carries these into the runbook)
+
+- **Unlock texts are one line after the switch (B17:j1).** Existing audit lines keep multi-line `task` /
+  `authorization` values as data (B16-D1), but a NEW unlock through lockops or `POST .../lock/unlock` accepts a
+  single-line task and authorization only (exit 2 / 422; the host stays LOCKED). The registry value
+  `unlocked_by_text` stays single-line too.
+- **The journal-text cap counts line feeds (B17:j2).** `msm_journal_text` (0002) and
+  `validate.check_journal_text` both cap the whole value at 2000 characters, line feeds included.
+- **The installer's PyYAML (B17:n2).** Run `hermes/install.py` with the base interpreter and install the
+  hash-pinned `requirements/cli-yaml.lock` into the install root's venv (the command the installer prints).
+  When install.py runs from another venv, the installed tools depend on that venv's site-packages
+  (`msm-base.pth`) and stop working when it is removed or rebuilt.
+- **Migrations are frozen from the first deployment on (B17:n5).** Until G14, 0001-0004 may still be edited in
+  place (a development database is then recreated: `migrate` refuses a changed checksum). After the first
+  deployment every schema change is a new numbered file; an in-place edit stops the API at start.

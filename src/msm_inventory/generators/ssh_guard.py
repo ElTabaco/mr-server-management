@@ -1,9 +1,11 @@
 """The SSH config's server-lock GUARD block (plan 0 fact 3, a1, c3-e1): a generator CONSTANT, never a DB slot.
 
-Every generated SSH config carries exactly these lines after its header, and parsers/ssh_config refuses a
-file whose guard is missing or differs in any byte. The `Match exec` line runs `server-lock check` and blocks
-only on exit 3 (`[ "$?" = 3 ]`); a match routes the connection to `ProxyCommand /bin/false`. The two comment
-lines are the ones of the T58B fixture (the parser contract). Tests rewrite the guard PATH to a stub
+SSH_GUARD_DIRECTIVES is the contract (B16-D1, the real form of the live config): every generated SSH config
+carries exactly these two directive lines directly after its header comment paragraph (no blank line, no guard
+comment lines), and parsers/ssh_config refuses a file whose guard is missing or differs in any byte. The
+`Match exec` line runs `server-lock check` and blocks only on exit 3 (`[ "$?" = 3 ]`); a match routes the
+connection to `ProxyCommand /bin/false`. SSH_GUARD_BLOCK keeps the two former comment lines in front of the
+directives for tests only (no generator or parser uses them). Tests rewrite the guard PATH to a stub
 (T27/T34); this module only holds text and never opens or runs anything.
 """
 

@@ -6,7 +6,10 @@
 # kinds: os, hardware, interface (one per interface), storage (one per mounted filesystem), export (one per
 # /etc/exports line, when readable), service (running systemd services), listen (TCP listeners, no process
 # names), container (names, when podman/docker answer without privileges; podman only where the caller's
-# container storage exists already - B15:s1). A missing tool or an unreadable
+# container storage exists already - B15:s1. Accepted (B17:n3): where it exists, `podman ps` may still
+# recreate this user's runtime state (pause process, files under the runtime dir) after a reboot - podman
+# is already in use by this user there; a storage path set only in storage.conf is not seen and podman is
+# then skipped). A missing tool or an unreadable
 # file gives null facts; the script never fails because of one.
 # READ-ONLY: stdout only, no sudo, no installs, no state changes, no files written (stderr of every probe goes
 # to /dev/null). tests/test_survey_scripts.py enforces this rule statically and by a run.
