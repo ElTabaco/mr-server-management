@@ -353,3 +353,14 @@ def test_readme_values_passes_when_every_value_is_documented(rv, render, tmp_pat
     readme.write_text("\n".join(f"`{t}`" for v in found.values() for t in sorted(v)) + "\n", encoding="utf-8")
     assert rv.main(["--repo", str(REPO), "--readme", str(readme)], docs=render) == 0
     assert "0 missing" in capsys.readouterr().out
+
+
+def test_readme_values_takes_only_shell_inputs_not_local_variables(rv, tmp_path):
+    """A `${NAME:-x}` of a variable the script assigns itself (STATE=$(...)) is no input; a self-default
+    (NAME="${NAME:-x}") or a never-assigned name is."""
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "a.sh").write_text(
+        'IN_ONE="${IN_ONE:-1}"\nLOCAL=$(date)\necho "${LOCAL:-none} ${IN_TWO:-2} ${IN_THREE:?x}"\n',
+        encoding="utf-8",
+    )
+    assert rv._shell_env(tmp_path) == {"IN_ONE", "IN_TWO", "IN_THREE"}

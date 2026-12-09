@@ -1,16 +1,316 @@
 # mr-server-management
 
 Inventory of the homelab servers: a PostgreSQL 18 database on k3s (Argo CD), a REST API (`msm_api`) and a
-Hermes `inventory` CLI (`msm_inventory`). The database is the single source of truth; local SSH config,
-ssh-sudo host table, server-lock registry, LLM `servers.yaml` and the vault group tables are generated from it.
-Grafana shows read-only dashboards.
+Hermes `inventory` CLI (`msm_inventory`). The database is the single source of truth (D2, A1): the local SSH
+config, the ssh-sudo host table, the server-lock registry, the LLM `servers.yaml` and the vault group tables are
+GENERATED from it. Grafana shows read-only dashboards (separate mr-do-observer PR, D10).
 
-> Status: under construction (Phase 1). This README is a stub; the full reference of every value (ports,
-> env vars, volumes, paths, UID/GID, schedules, retention, Secret names, required external values) follows.
+This repository is public: it contains code, chart, schema and docs only, never server data (D1, D8). Real
+values live in the deploy-time values file outside the repository (see [Where real values live](#where-real-values-live)).
+Examples use placeholders: `192.168.x.x`, `192.168.x.0/24`, `<node-a-ip>`, `nasName.local:/volumeUSBX`,
+`nfs.example.invalid`, the synthetic test network `192.0.2.0/24` and the synthetic hosts `mr-alpha-server` ...
+`mr-omega-device`.
 
-This repository is public: it contains code, chart, schema and docs only, never server data. Real values
-live in an external values file and are applied with `kubernetes/apply.sh`. Examples use placeholders
-(`192.168.x.x`, `<node-a-ip>`, `nasName.local`, `192.0.2.0/24`).
+Documentation: [data model](docs/data-model.md) · [API](docs/api.md) · [CLI](docs/cli.md) ·
+[lock model](docs/lock-model.md) · [population](docs/population.md) · [backup and restore](docs/backup-restore.md) ·
+[decommission](docs/decommission.md) · [deploy runbook](docs/deploy-runbook.md) · [decisions](docs/decisions.md).
+
+## Architecture
+
+| Component | Where | What |
+|---|---|---|
+| PostgreSQL 18 | StatefulSet `mr-server-management-postgres` (1 replica), ns `server-management` | data dir on a static NFS PV (`Retain`, hard mount); roles `msm_admin` (owner), `msm_app` (API), `msm_grafana` (read-only `reporting.*`), `msm_backup` (dump + `backup_run` insert) |
+| API | Deployment `mr-server-management-api` (1 replica, `Recreate`) | FastAPI/uvicorn on port `8080`; initContainer `migrate` runs `python -m msm_api.migrate` |
+| Backup | CronJob `mr-server-management-backup` | `pg_dump -Fc` nightly at `30 3 * * *` UTC, 14 dumps kept on the backup PV |
+| CLI + wrappers | Hermes host | `inventory` (stdlib), `hermes/server-lock` and `hermes/server-registry` wrappers, `hermes/install.py` |
+| Survey | target hosts (read-only) | `survey/host-survey.sh`, `survey/adb-survey.sh` print `msm-survey/1` lines for `inventory survey-ingest` |
+
+Object names are fixed (`msm.fullname`): Services `mr-server-management-api` (LoadBalancer) and
+`mr-server-management-postgres` (ClusterIP, plus `mr-server-management-postgres-headless`), ConfigMap
+`mr-server-management-scripts`, PVs/PVCs `mr-server-management-pgdata` and `mr-server-management-backup`,
+NetworkPolicies `mr-server-management-default-deny-ingress`, `mr-server-management-api`,
+`mr-server-management-postgres`. Argo CD Application `mr-server-management` in ns `argocd`, release
+`mr-server-management`, ns `server-management` created by Argo (`CreateNamespace=true`, PSA `restricted`).
+
+## Ports
+
+| Port | Object | Reachable from |
+|---|---|---|
+| `8080` | API container `http` + LoadBalancer Service `mr-server-management-api` (also `/metrics`) | `networkPolicy.lanCidrs` + `service.loadBalancerSourceRanges`, ns `monitoring` (Prometheus) |
+| `5432` | PostgreSQL container + ClusterIP Services `mr-server-management-postgres` / `-headless` | API pods, backup pods, `app: grafana` pods of ns `monitoring` only (NetworkPolicy); never a LoadBalancer/NodePort |
+
+Egress is not restricted (documented decision). The LoadBalancer IP is set by `metallb.io/loadBalancerIPs`
+(`service.loadBalancerIP`), `externalTrafficPolicy: Local` keeps the client address for the source ranges.
+
+## Chart values (`kubernetes/chart/values.yaml`)
+
+`REQUIRED` = empty in Git, set in the deploy-time values file; an empty one fails the render with
+`PENDING(deploy): <key>`.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `api.image.repository` | `ghcr.io/eltabaco/mr-server-management-api` | API image (D9, built by `.github/workflows/image.yml`) |
+| `api.image.tag` | `""` REQUIRED (G02) | release tag `X.Y.Z`; never `latest` (the image helper refuses it) |
+| `api.image.digest` | `""` REQUIRED (G02) | `sha256:<64 hex>` of that tag; the pod pulls `tag@digest` |
+| `api.image.pullPolicy` | `IfNotPresent` | |
+| `api.replicas` | `1` | Deployment replicas (strategy `Recreate`) |
+| `api.port` | `8080` | container port, Service port, probe and scrape port (the image binds 8080) |
+| `api.securityContext.runAsUser` | `10001` | image user (Dockerfile `USER 10001:10001`) |
+| `api.securityContext.runAsGroup` | `10001` | image group |
+| `api.resources.requests.cpu` | `50m` | |
+| `api.resources.requests.memory` | `128Mi` | |
+| `api.resources.limits.memory` | `512Mi` | no CPU limit |
+| `postgres.image.repository` | `docker.io/library/postgres` | official image |
+| `postgres.image.tag` | `18.7-trixie` | pinned tag |
+| `postgres.image.digest` | `sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328` | multi-arch index digest (also the CI database image) |
+| `postgres.image.pullPolicy` | `IfNotPresent` | |
+| `postgres.database` | `msm` | `POSTGRES_DB` |
+| `postgres.adminUser` | `msm_admin` | `POSTGRES_USER` (owner role; password `server-management-db/admin-password`) |
+| `postgres.port` | `5432` | container + Service port |
+| `postgres.securityContext.runAsUser` | `999` | the image's `postgres` user; owns PGDATA on the NFS share |
+| `postgres.securityContext.runAsGroup` | `999` | |
+| `postgres.terminationGracePeriodSeconds` | `60` | clean shutdown on NFS |
+| `postgres.resources.requests.cpu` | `100m` | |
+| `postgres.resources.requests.memory` | `256Mi` | |
+| `postgres.resources.limits.memory` | `1Gi` | no CPU limit |
+| `nfs.server` | `""` REQUIRED | NFS server of both static PVs (a name resolvable in the cluster, e.g. `nfs.example.invalid`) |
+| `nfs.basePath` | `""` REQUIRED | export directory; `pgdata/` and `backup/` live below it |
+| `nfs.mountOptions` | `nfsvers=4.1`, `hard`, `timeo=600`, `retrans=3` | `hard` is enforced, `soft` refused (D1; template + `policy_check.py`) |
+| `storage.pgdata.size` | `10Gi` | PV/PVC `mr-server-management-pgdata` (ReadWriteOnce); NFS does not enforce sizes |
+| `storage.backup.size` | `20Gi` | PV/PVC `mr-server-management-backup` (ReadWriteMany) |
+| `service.type` | `LoadBalancer` | MetalLB, LAN only, plain HTTP |
+| `service.loadBalancerIP` | `""` REQUIRED | fixed MetalLB IP (`metallb.io/loadBalancerIPs`), e.g. `192.168.x.x` |
+| `service.loadBalancerSourceRanges` | `[]` REQUIRED | client CIDRs, e.g. `192.168.x.0/24` |
+| `service.externalTrafficPolicy` | `Local` | keeps the client source address |
+| `networkPolicy.lanCidrs` | `[]` REQUIRED | CIDRs allowed to the API pod on 8080 (default-deny ingress otherwise) |
+| `networkPolicy.monitoringNamespace` | `monitoring` | Prometheus scrape + Grafana DB access |
+| `backup.schedule` | `30 3 * * *` | CronJob schedule (cluster time zone, UTC) |
+| `backup.keep` | `14` | dumps kept (`KEEP` of `backup.sh`; an invalid value deletes nothing and fails) |
+| `secrets.database` | `server-management-db` | Secret name (keys below) |
+| `secrets.api` | `server-management-api` | Secret name (keys below) |
+
+Persistent volumes keep `helm.sh/resource-policy: keep` and `argocd.argoproj.io/sync-options:
+Prune=false,Delete=false`; the PVs use reclaim policy `Retain`.
+
+## Secrets (names only; values never in Git)
+
+| Secret / key | Used by | Meaning |
+|---|---|---|
+| `server-management-db/admin-password` | PostgreSQL (`POSTGRES_PASSWORD`), `migrate` initContainer (`MSM_DB_ADMIN_PASSWORD`) | owner role `msm_admin`; never in the `api` container (`policy_check.py`) |
+| `server-management-db/app-password` | `migrate` + `api` (`MSM_DB_APP_PASSWORD`) | role `msm_app` |
+| `server-management-db/grafana-password` | `migrate` (`MSM_DB_GRAFANA_PASSWORD`) | role `msm_grafana`; the same value goes to ns `monitoring` as `server-inventory-grafana-db/password` (D10) |
+| `server-management-db/backup-password` | `migrate` (`MSM_DB_BACKUP_PASSWORD`), backup CronJob (`PGPASSWORD`) | role `msm_backup` |
+| `server-management-api/rw-token` | `api` (`MSM_API_RW_TOKEN`) | bearer token for every method, >= 32 characters |
+| `server-management-api/ro-token` | `api` (`MSM_API_RO_TOKEN`) | bearer token for GET/HEAD only, >= 32 characters, differs from rw |
+
+Created at deploy time (G07) from the Hermes secret store over SSH stdin (`--from-file=<key>=/dev/stdin`). On
+the Hermes side the CLI reads the rw token as `SERVER_MANAGEMENT_API_TOKEN` (secret store name).
+
+## Volumes and paths
+
+| Path | Container | Volume |
+|---|---|---|
+| `/var/lib/postgresql` | `postgres` | PVC `mr-server-management-pgdata` (NFS `<nfs.basePath>/pgdata`) |
+| `/var/lib/postgresql/18/docker` | `postgres` | `PGDATA` (below the PV) |
+| `/var/run/postgresql` | `postgres` | emptyDir 16Mi (socket) |
+| `/tmp` | `postgres` (emptyDir 256Mi), `api` + `migrate` (64Mi), `backup` (64Mi) | read-only root filesystems everywhere |
+| `/dev/shm` | `postgres` | emptyDir, `medium: Memory`, 256Mi |
+| `/backup` | `backup` | PVC `mr-server-management-backup` (NFS `<nfs.basePath>/backup`); dumps `msm-YYYYMMDDTHHMMSSZ.dump` + `.sha256` |
+| `/scripts` | `backup` | ConfigMap `mr-server-management-scripts` (`backup.sh`, `restore.sh`), read-only |
+| `/app` | API image | the paths of `docker/app-modules.txt` (`msm_api`, the listed `msm_inventory` modules, `migrations/`), root-owned |
+| `/opt/venv` | API image | hash-pinned runtime requirements, no pip |
+
+NFS directories (created at G05): `<nfs.basePath>` 0750, `pgdata/` 999:999 0700, `backup/` 999:999 0750,
+`deploy/` 0750 (the backed-up copy of the deploy-time values file).
+
+## UID / GID
+
+| Who | UID:GID |
+|---|---|
+| API image user `msm` (`api`, `migrate`) | `10001:10001` (no home, `nologin`) |
+| PostgreSQL and backup pods | `999:999` (the postgres image's user) |
+
+All pods: `runAsNonRoot`, `seccompProfile: RuntimeDefault`, `allowPrivilegeEscalation: false`, capabilities
+drop `ALL`, `readOnlyRootFilesystem: true`.
+
+## Environment variables
+
+### API container (`python -m msm_api.main`, port 8080)
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MSM_DB_HOST` | required | PostgreSQL host (chart: `mr-server-management-postgres`) |
+| `MSM_DB_PORT` | `5432` | PostgreSQL port |
+| `MSM_DB_NAME` | `msm` | database name |
+| `MSM_DB_APP_USER` | `msm_app` | least-privilege application role |
+| `MSM_DB_APP_PASSWORD` | unset | its password (Secret) |
+| `MSM_API_RW_TOKEN` | required | bearer token for every method (>= 32 characters) |
+| `MSM_API_RO_TOKEN` | required | bearer token for GET/HEAD only (>= 32 characters, differs from the rw token) |
+| `MSM_LOG_LEVEL` | `info` | `debug`, `info`, `warning`, `error`, `critical` |
+| `MSM_API_MAX_BODY_BYTES` | `8388608` (8 MiB) | larger request bodies get 413; checked before the body is read, after the token |
+
+`/v1/*` checks the token from the headers before any body byte is read (401/403), then the size cap (413).
+`/livez` (liveness) and `/health` (readiness, database reachable), `/metrics` (Prometheus, cached 10 s,
+unauthenticated: group names, UNLOCKED count, last backup time), `/docs` and `/openapi.json` need no token.
+`/docs` loads its JS/CSS from a CDN (FastAPI default). Pod annotations `prometheus.io/scrape: "true"`,
+`prometheus.io/port: "8080"`, `prometheus.io/path: /metrics` (no Prometheus Operator).
+
+### `migrate` initContainer (`python -m msm_api.migrate`)
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MSM_DB_HOST`, `MSM_DB_PORT`, `MSM_DB_NAME` | required, `5432`, `msm` | as above |
+| `MSM_DB_ADMIN_USER` | required | owner role (`msm_admin`) |
+| `MSM_DB_ADMIN_PASSWORD` | required | its password (Secret); `PGPASSFILE` works too |
+| `MSM_MIGRATIONS_DIR` | required (image: `/app/migrations`) | versioned SQL migrations `0001`-`0004` |
+| `MSM_DB_APP_PASSWORD`, `MSM_DB_GRAFANA_PASSWORD`, `MSM_DB_BACKUP_PASSWORD` | unset | set the role passwords of `msm_app`, `msm_grafana`, `msm_backup` |
+| `MSM_MIGRATE_WAIT_SECONDS` | `300` | wait for the database and the advisory lock (finite, >= 0; 5 s backoff) |
+
+Image ENV: `PATH=/opt/venv/bin:$PATH`, `PYTHONDONTWRITEBYTECODE=1`, `PYTHONUNBUFFERED=1`,
+`MSM_MIGRATIONS_DIR=/app/migrations`; build stage only: `PIP_DISABLE_PIP_VERSION_CHECK=1`,
+`PIP_NO_CACHE_DIR=1`. No build args (`ARG`). `HEALTHCHECK` calls `http://127.0.0.1:8080/livez` (outside
+Kubernetes; in the cluster the probes rule).
+
+### PostgreSQL and backup pods
+
+| Variable | Value | Meaning |
+|---|---|---|
+| `POSTGRES_USER` | `msm_admin` | owner role created by the image entrypoint |
+| `POSTGRES_DB` | `msm` | database |
+| `POSTGRES_PASSWORD` | Secret `server-management-db/admin-password` | |
+| `PGDATA` | `/var/lib/postgresql/18/docker` | data directory below the NFS PV |
+| `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER` | `mr-server-management-postgres`, `5432`, `msm`, `msm_backup` | libpq connection of `backup.sh` / `restore.sh` |
+| `PGPASSWORD` | Secret `server-management-db/backup-password` | never on a command line |
+| `BACKUP_DIR` | `/backup` | dump directory of `backup.sh` |
+| `KEEP` | `14` (`backup.keep`) | dumps kept, integer >= 1 |
+| `HOME` | `/tmp` | writable home on the read-only root filesystem |
+
+Backup CronJob: `concurrencyPolicy: Forbid`, `backoffLimit: 1`, `startingDeadlineSeconds: 3600`,
+`activeDeadlineSeconds: 3600`, 3 successful / 3 failed jobs kept. Steps and restore: [docs/backup-restore.md](docs/backup-restore.md).
+
+### CLI `inventory` and wrappers (Hermes host)
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MSM_CONFIG` | none (the installed launcher sets it) | JSON config file, format below |
+| `SERVER_MANAGEMENT_API_URL` | config `api_url` | `http(s)://host[:port]` of the API; none -> exit 2 (no default URL) |
+| `SERVER_MANAGEMENT_API_TOKEN` | config `token_helper` | rw bearer token; never printed, logged or put in an error |
+| `SERVER_LOCK_DIR` | unset | test/CI only: directory of a server-lock registry copy (the stub core has no default) |
+| `SERVER_REGISTRY` | unset | test/CI only: path of a `servers.yaml` copy for the server-registry core |
+| `MSM_SERVER_LOCK_REEXEC`, `MSM_SERVER_REGISTRY_REEXEC` | unset | internal markers of the wrappers' one re-exec into the install venv; never set by hand |
+
+`MSM_CONFIG` JSON keys (all optional, unknown keys refused, no default paths in code): `api_url`; `state_dir`
+(absolute; offline cache, backups, relock queue, audit cursor, `pending-purge.json`, `generated.json`);
+`paths` = {`ssh_config`, `ssh_sudo`, `lock_dir`, `llm_registry`, `server_groups`} (absolute paths of the 5
+generated artifacts); `allow_live_write` (boolean, default `false`; `true` only from G14 step 5);
+`token_helper` (absolute path of `hermes_secrets.py`, run as `<python> HELPER get <name>`); `pre_switch_dir`
+(the G14 pre-switch copy). Commands: [docs/cli.md](docs/cli.md).
+
+Installer: `hermes/install.py --prefix P --config C --lib L --pre-switch DIR [--dry-run]`, `--pre-switch-copy DIR
+--config C --server-lock PATH --server-registry PATH`, `--rollback --pre-switch DIR --config C --prefix P
+--hermes-bin H [--authorization TEXT]` (unswitch), `--drop-pre-switch DIR`. The lock-sync cron
+job (G14 step 6, every 15 min, no agent) has the fixed name `msm-lock-sync`. Pre-switch copy:
+`/opt/data/server-management/pre-switch/<UTC>/` (0700, files 0600, `manifest.json`).
+
+### Test guard (never export)
+
+`MSM_FORBID_LIVE`, `MSM_RUN_TOOL_CHILD`, `MSM_EXTRA_LIVE_PATHS`, a `PYTHONPATH` with `tests/guard_site`,
+`LD_LIBRARY_PATH`, `PYTHONHOME`, `PYTHONSTARTUP`: the test runner sets the guard env per child process only. Never
+export them in a shell, profile or `.env`: every later `ssh` runs the server-lock `Match exec` guard, which
+fails OPEN on any exit other than 3. `env | grep -cE '^(MSM_FORBID_LIVE|MSM_RUN_TOOL_CHILD|MSM_EXTRA_LIVE_PATHS|PYTHONPATH|LD_LIBRARY_PATH|PYTHONHOME|PYTHONSTARTUP)='`
+must print 0; the test session fails when it inherits them.
+
+### Development and tests
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MSM_PG_ROOT` | `${XDG_CACHE_HOME:-$HOME/.cache}/msm/pg18` | extraction root of `scripts/dev-postgres.sh` (outside the repo) |
+| `PG_BIN` | unset | PostgreSQL bin dir; the tests start a throwaway cluster from it (`dev-postgres.sh env` prints it) |
+| `MSM_TEST_DSN` | unset | use this server instead (CI); a password in it is moved into a 0600 passfile, never printed |
+| `MSM_ALLOW_NO_PG` | unset | `1` skips the PostgreSQL tests explicitly; without PG and without it the session fails |
+| `MSM_CLI_PYTHON` | the test interpreter | interpreter of the CLI subprocess tests (e.g. `/usr/bin/python3`); unset in CI |
+| `CI` | unset | set by GitHub: a missing helm / shellcheck / hadolint / PG client FAILS the tests instead of skipping |
+| `SHELLCHECK` | `shellcheck` on PATH | shellcheck binary for the script tests and `validate.sh` |
+| `HADOLINT` | `hadolint` on PATH | hadolint binary |
+| `HELM` | `helm` on PATH | helm binary of the chart tests |
+
+### `scripts/validate.sh`
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `K8S_VERSION` | `1.37.2` | kubeconform schema version (the cluster's) |
+| `PROD_VALUES` | unset (skipped) | the deploy-time values file; rendered as `values.yaml` + `PROD_VALUES` |
+| `STRICT` | `0` | `1`: the production values must render without any PENDING (before a deploy) |
+| `PYTHON` | `python3` | interpreter with PyYAML |
+| `SHELLCHECK`, `HADOLINT` | on PATH | linters (missing: WARN locally, FAIL in CI) |
+| `LEAK_DENYLIST` | unset | local leak-guard denylist; set = the tree is scanned (never in CI) |
+| `MSM_DB_HOST`, `MSM_DB_ADMIN_USER` (+ `MSM_DB_PORT`, `MSM_DB_NAME`, `MSM_DB_ADMIN_PASSWORD` / `PGPASSFILE`) | unset | a FRESH database for the image-layout smoke |
+
+Steps (one PASS/WARN/FAIL/SKIP line each): helm lint, PENDING key set, test render, production render,
+`apply.sh --print` valuesObject == `-f` render, kubeconform (+ Argo CD CRD), `policy_check.py`, hadolint,
+image-layout smoke, bash -n + shellcheck, python compile + ruff, yamllint, actionlint, `check-no-secrets.sh`,
+`check-no-real-values.sh`, leak guard, `check-readme-values.py`. Exit 1 on any FAIL, 2 when helm/kubeconform/
+PyYAML are missing.
+
+### `scripts/image-layout-smoke.sh WORKDIR`
+
+`MSM_DB_HOST`, `MSM_DB_ADMIN_USER` (required), `MSM_DB_PORT`, `MSM_DB_NAME`, `MSM_DB_ADMIN_PASSWORD` or
+`PGPASSFILE`; `MSM_SMOKE_PYTHON` (`python3`, with `requirements/api.lock` installed), `MSM_SMOKE_LIST`
+(`docker/app-modules.txt`), `MSM_SMOKE_SNAPSHOT` (`tests/fixtures/synthetic/expected_snapshot.json`).
+
+### `scripts/image-version.sh` (CI image tags)
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MSM_IMAGE` | `ghcr.io/eltabaco/mr-server-management-api` | image name |
+| `MSM_REGISTRY_URL` | `https://ghcr.io` | registry (https only; plain http only for `127.0.0.1` / `localhost` tests) |
+| `MSM_REGISTRY_USER` | `token` | registry user (CI: `github.actor`) |
+| `MSM_REGISTRY_TOKEN` | unset | registry credential (CI: `GITHUB_TOKEN`); sent on curl's stdin, never in argv; `"`, `\`, line breaks refused |
+| `GITHUB_REF_TYPE`, `GITHUB_REF_NAME` | from the checkout | set by GitHub Actions; a tag push must name a release tag on HEAD |
+
+Output `version=`, `tags=`, `push=`: tag `vX.Y.Z` on HEAD -> `X.Y.Z` (only after the registry answered 404:
+a released version is never overwritten), untagged `main` -> `main-<sha12>` + `sha-<sha12>`, anything else ->
+`sha-<sha12>` with `push=false`. Never `latest`; a dirty tree is refused.
+
+### `kubernetes/apply.sh` and survey scripts
+
+`VALUES_FILE` (REQUIRED, no default): the deploy-time values file. `survey/host-survey.sh` reads
+`XDG_DATA_HOME` (default `$HOME/.local/share`) only to detect rootless podman storage; both survey scripts
+change nothing on the host.
+
+## Where real values live
+
+The deploy-time values file is NOT in Git (B18-D1). Recommended location on the Hermes host:
+`/opt/data/server-management/deploy/values-production.yaml`, mode 0600; a backed-up copy goes into the
+`deploy/` folder of the app's NFS directory (covered by the monthly per-app tar). It must set every REQUIRED key:
+
+```yaml
+nfs:
+  server: nasName.local          # placeholder - the cluster-resolvable NFS server
+  basePath: /volumeUSBX/server-management
+service:
+  loadBalancerIP: 192.168.x.x    # a free MetalLB IP confirmed by the owner (G04)
+  loadBalancerSourceRanges:
+    - 192.168.x.0/24
+networkPolicy:
+  lanCidrs:
+    - 192.168.x.0/24
+```
+
+`VALUES_FILE=<file> kubernetes/apply.sh --print | --diff | (apply)` checks the required keys, embeds the file as
+`spec.source.helm.valuesObject` of the Argo CD Application and applies it (server dry-run first). Before a
+deploy: `PROD_VALUES=<file> STRICT=1 scripts/validate.sh` (0 PENDING). `api.image.tag` / `api.image.digest`
+are pinned in Git by the G02 PR. The local leak guard keeps the real NFS directory, host names and addresses
+out of every commit.
+
+## CI
+
+- `.github/workflows/validate.yml`: Python 3.13 + 3.14; helm v4.3.1, kubeconform v0.8.0, hadolint v2.16.1,
+  actionlint 1.7.12 (sha256-verified), yamllint 1.38.0, shellcheck-py 0.11.0.1, PostgreSQL 18 clients (PGDG);
+  PostgreSQL from the chart's image digest with a per-run password; full test suite + `scripts/validate.sh`.
+- `.github/workflows/check-secrets.yml`: `check-no-secrets.sh` + `check-no-real-values.sh`.
+- `.github/workflows/image.yml`: tags from `scripts/image-version.sh`; pull requests build only, `main` and
+  release tags `vX.Y.Z` (on main) push to GHCR; digest in the step summary.
 
 ## Development
 
@@ -21,6 +321,7 @@ scripts/dev-postgres.sh install                        # pinned PostgreSQL 18 .d
 eval "$(scripts/dev-postgres.sh env)"                  # exports PG_BIN only
 .venv/bin/python -m pytest -q                          # src/ via pyproject, no PYTHONPATH
 .venv/bin/ruff check . && .venv/bin/ruff format --check .
+scripts/validate.sh                                    # chart, policy, linters, guards, README values
 ```
 
 Requirements: `requirements/api.txt` (service), `requirements/cli-yaml.txt` (optional PyYAML for the LLM
@@ -28,44 +329,34 @@ registry), `requirements/dev.txt` (tests + lint). Each has a hashed lock (`*.loc
 dependencies, `pip install --require-hashes`), generated with
 `pip-compile --generate-hashes --allow-unsafe --strip-extras --no-header --annotation-style=line -o X.lock X.txt`
 under Python 3.14; regenerate the lock whenever a `.txt` pin changes (a test compares both).
-Design decisions: [docs/decisions.md](docs/decisions.md).
 
-### Environment variables (development and tests)
-
-| Variable | Default | Meaning |
-|---|---|---|
-| `MSM_PG_ROOT` | `${XDG_CACHE_HOME:-$HOME/.cache}/msm/pg18` | extraction root of `scripts/dev-postgres.sh` (outside the repo) |
-| `PG_BIN` | unset | PostgreSQL bin dir; the tests start a throwaway cluster from it (`dev-postgres.sh env` prints it) |
-| `MSM_TEST_DSN` | unset | use this server instead (CI); a password in it is moved into a 0600 passfile, never printed |
-| `MSM_ALLOW_NO_PG` | unset | `1` skips the PostgreSQL tests explicitly; without PG and without it the session fails |
-
-Never export `MSM_FORBID_LIVE`, `PYTHONPATH`, `LD_LIBRARY_PATH`, `PYTHONHOME` or `PYTHONSTARTUP` in a shell:
-the test runner sets the guard env per child process only.
-
-### API environment (`python -m msm_api.main`, port 8080)
-
-| Variable | Default | Meaning |
-|---|---|---|
-| `MSM_DB_HOST` | required | PostgreSQL host |
-| `MSM_DB_PORT` | `5432` | PostgreSQL port |
-| `MSM_DB_NAME` | `msm` | database name |
-| `MSM_DB_APP_USER` | `msm_app` | least-privilege application role |
-| `MSM_DB_APP_PASSWORD` | unset | its password (from a Secret) |
-| `MSM_API_RW_TOKEN` | required | bearer token for every method (>= 32 characters) |
-| `MSM_API_RO_TOKEN` | required | bearer token for GET/HEAD only (>= 32 characters, differs from the rw token) |
-| `MSM_LOG_LEVEL` | `info` | `debug`, `info`, `warning`, `error`, `critical` |
-| `MSM_API_MAX_BODY_BYTES` | `8388608` (8 MiB) | larger request bodies get 413; checked before the body is read, after the token |
-
-`/v1/*` checks the token from the headers before any body byte is read (401/403), then the size cap (413).
-`/metrics` caches its database queries for 10 s. `/docs` (Swagger UI) loads its JS/CSS from a CDN (FastAPI
-default), so the browser that opens it needs internet access; `/openapi.json` has no such dependency.
+Checks: `scripts/policy_check.py RENDER.yaml` (pinned images, PSA restricted, Retain + hard NFS, LB rules,
+PostgreSQL ClusterIP only, component selectors, default-deny, no admin secret in the api container),
+`scripts/check-no-secrets.sh [root]`, `scripts/check-no-real-values.sh [root]`,
+`scripts/check-readme-values.py [--render FILE]` (this README documents every value: values keys, environment
+variables, ports, paths, Secret keys, UID/GID, schedules).
 
 ### Local leak guard (owner machines only)
 
-`scripts/leak-guard.py` keeps real names out of this public repo. `build` creates a local denylist (0600, in a
-0700 directory outside any work tree) plus a `.seal` (term count + sha256); `scan` fails closed on a missing,
-empty or changed-since-seal denylist. `install-hooks --repo . --denylist FILE` installs pre-commit, commit-msg
-and pre-push hooks that run a pinned copy of the guard stored next to the denylist; it refuses when
+`scripts/leak-guard.py` keeps real names out of this public repo. `build --from <sources> --out FILE` creates a
+local denylist (0600, in a 0700 directory outside any work tree) plus a `.seal` (term count + sha256); a local
+`*.terms` source adds literal terms no live file carries (the NFS export directory). `scan` fails closed on a
+missing, empty or changed-since-seal denylist. `install-hooks --repo . --denylist FILE` installs pre-commit,
+commit-msg and pre-push hooks that run a pinned copy of the guard stored next to the denylist; it refuses when
 `core.hooksPath` is set and refuses to replace a foreign hook without `--force` (a `<hook>.pre-leak-guard`
 backup is kept). Re-run `install-hooks` after changing the guard. Not covered: `--no-verify`, git notes, web
 edits; CI runs `scripts/check-no-real-values.sh` (generic patterns only).
+
+## Caveats (accepted decisions)
+
+- No break-glass (D3): unlock needs the API; while the cluster or the API is down no host can be unlocked.
+  Relock always works locally and is synced later ([lock model](docs/lock-model.md)).
+- The initial import sets `entity_type = server` for every host (no source carries a type); the real type is
+  set during population, `inventory gaps` lists the missing facts until then.
+- `--replace` import (G12 retry) drops every DB-only fact (hardware, OS, services, provenance, events) and the
+  group doc links: export first ([deploy runbook](docs/deploy-runbook.md)).
+- Aliases change only through `POST /v1/hosts/{name}/rename` (rename an alias; adding or dropping one has no API
+  path, B7-N2); PUT/PATCH refuse alias changes (422 `use-rename`).
+- Force delete scrubs the host's names only in rows written while the name was the host's ([decommission](docs/decommission.md)).
+- `/metrics` is unauthenticated and publishes group names, the UNLOCKED count and the last backup time.
+- The monthly per-app tar copies the live PostgreSQL files mid-write; the consistent copy is the nightly dump.

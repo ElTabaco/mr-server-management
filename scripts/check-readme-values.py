@@ -32,7 +32,8 @@ from pathlib import Path
 import yaml
 
 ENV_LITERAL = re.compile(r"^(MSM_[A-Z0-9_]+|SERVER_MANAGEMENT_[A-Z0-9_]+|SERVER_LOCK_DIR|SERVER_REGISTRY)$")
-SHELL_INPUT = re.compile(r"\$\{([A-Z][A-Z0-9_]*):[-=]")
+SHELL_INPUT = re.compile(r"\$\{([A-Z][A-Z0-9_]*):[-=?]")
+SHELL_ASSIGN = re.compile(r"^\s*(?:local\s+|export\s+|readonly\s+)?([A-Z][A-Z0-9_]*)=(.*)$", re.M)
 SHELL_GLOBS = ("scripts/*.sh", "kubernetes/*.sh", "kubernetes/chart/files/*.sh", "survey/*.sh")
 PY_ROOTS = ("src", "hermes", "cli")
 
@@ -77,10 +78,19 @@ def _py_env(repo: Path) -> set[str]:
 
 
 def _shell_env(repo: Path) -> set[str]:
+    """`${NAME:-...}` / `${NAME:=...}` / `${NAME:?...}` names a script reads from its environment: never
+    assigned in that script, or only by a self-default (NAME="${NAME:-x}"). A local variable (STATE=$(...))
+    is no input."""
     names: set[str] = set()
     for pattern in SHELL_GLOBS:
         for path in sorted(repo.glob(pattern)):
-            names.update(SHELL_INPUT.findall(path.read_text(encoding="utf-8")))
+            text = path.read_text(encoding="utf-8")
+            local = {
+                name
+                for name, value in SHELL_ASSIGN.findall(text)
+                if not value.lstrip('"').startswith(f"${{{name}:")
+            }
+            names.update(n for n in SHELL_INPUT.findall(text) if n not in local)
     return names
 
 
