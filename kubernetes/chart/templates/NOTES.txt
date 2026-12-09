@@ -1,0 +1,18 @@
+{{- /* Every required value is checked here too, so `helm lint` without external values lists exactly the
+       PENDING(deploy) keys (T43). */ -}}
+{{- $api := include "msm.image" (dict "image" .Values.api.image "key" "api.image") -}}
+{{- $pg := include "msm.image" (dict "image" .Values.postgres.image "key" "postgres.image") -}}
+{{- $nfsServer := include "msm.pending" (dict "value" .Values.nfs.server "key" "nfs.server") -}}
+{{- $nfsPath := include "msm.pending" (dict "value" .Values.nfs.basePath "key" "nfs.basePath") -}}
+{{- $lbIP := include "msm.pending" (dict "value" .Values.service.loadBalancerIP "key" "service.loadBalancerIP") -}}
+{{- $ranges := include "msm.pending" (dict "value" .Values.service.loadBalancerSourceRanges "key" "service.loadBalancerSourceRanges") -}}
+{{- $lan := include "msm.pending" (dict "value" .Values.networkPolicy.lanCidrs "key" "networkPolicy.lanCidrs") -}}
+{{ include "msm.fullname" . }} {{ .Chart.Version }} in namespace {{ .Release.Namespace }}
+
+API:       http://{{ $lbIP }}:{{ .Values.api.port }}  (image {{ $api }})
+           curl -fsS http://{{ $lbIP }}:{{ .Values.api.port }}/health
+PostgreSQL: {{ include "msm.fullname" . }}-postgres.{{ .Release.Namespace }}.svc:{{ .Values.postgres.port }}  (image {{ $pg }}, one pod)
+Storage:   NFS {{ $nfsServer }}:{{ $nfsPath }} (static PVs, Retain, hard mount; kept on uninstall)
+Backup:    pg_dump {{ .Values.backup.schedule }}, {{ .Values.backup.keep }} kept
+Secrets:   {{ .Values.secrets.database }}, {{ .Values.secrets.api }} (by name; values never in Git)
+Docs:      https://github.com/ElTabaco/mr-server-management/tree/main/docs

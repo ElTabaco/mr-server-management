@@ -1,0 +1,30 @@
+{{- /*
+PostgreSQL Services (plan 1.12): the headless governing Service of the StatefulSet and the ClusterIP Service
+mr-server-management-postgres:5432 (fixed name: API, backup job and the Grafana datasource use it). Cluster
+internal only; the NetworkPolicy limits who may connect.
+*/ -}}
+{{- $fn := include "msm.fullname" . -}}
+{{- range $svc := list (dict "name" (printf "%s-postgres" $fn) "headless" false) (dict "name" (printf "%s-postgres-headless" $fn) "headless" true) }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $svc.name }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "msm.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: postgres
+spec:
+  type: ClusterIP
+  {{- if $svc.headless }}
+  clusterIP: None
+  publishNotReadyAddresses: true
+  {{- end }}
+  selector:
+    {{- include "msm.selectorLabels" (dict "ctx" $ "component" "postgres") | nindent 4 }}
+  ports:
+    - name: postgres
+      port: {{ $.Values.postgres.port }}
+      targetPort: postgres
+      protocol: TCP
+{{- end }}

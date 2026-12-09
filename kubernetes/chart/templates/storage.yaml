@@ -1,0 +1,70 @@
+{{- /*
+Static NFS storage (plan 1.12, D1): one PersistentVolume + claim for the PostgreSQL data directory (pgdata,
+ReadWriteOnce) and one for the nightly dumps (backup, ReadWriteMany). The PVs are Retain and every PV/PVC
+carries helm.sh/resource-policy=keep and Argo CD Prune=false,Delete=false, so neither a prune, an app deletion
+nor a Helm uninstall removes the data. Each PV is pre-bound to its claim (claimRef) and each claim names its PV
+(volumeName), with storageClassName "" so no provisioner is involved. Mount options must keep `hard` (D1: a soft
+timeout can corrupt PostgreSQL files).
+*/ -}}
+{{- $fn := include "msm.fullname" . -}}
+{{- $server := include "msm.pending" (dict "value" .Values.nfs.server "key" "nfs.server") -}}
+{{- $base := include "msm.pending" (dict "value" .Values.nfs.basePath "key" "nfs.basePath") -}}
+{{- if and $base (not (hasPrefix "/" $base)) -}}
+{{- fail "nfs.basePath must be an absolute path on the NFS server" -}}
+{{- end -}}
+{{- if not (has "hard" .Values.nfs.mountOptions) -}}
+{{- fail "nfs.mountOptions must contain hard (D1: never a soft NFS mount for PostgreSQL)" -}}
+{{- end -}}
+{{- if has "soft" .Values.nfs.mountOptions -}}
+{{- fail "nfs.mountOptions: never soft, also not next to hard (for NFS the later option wins; D1)" -}}
+{{- end -}}
+{{- $base = trimSuffix "/" $base -}}
+{{- range $name, $mode := dict "pgdata" "ReadWriteOnce" "backup" "ReadWriteMany" }}
+{{- $size := required (printf "storage.%s.size is required" $name) (index $.Values.storage $name "size") }}
+---
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: {{ $fn }}-{{ $name }}
+  labels:
+    {{- include "msm.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: storage
+  annotations:
+    {{- include "msm.keepAnnotations" $ | nindent 4 }}
+spec:
+  capacity:
+    storage: {{ $size | quote }}
+  accessModes:
+    - {{ $mode }}
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  volumeMode: Filesystem
+  mountOptions:
+    {{- toYaml $.Values.nfs.mountOptions | nindent 4 }}
+  nfs:
+    server: {{ $server | quote }}
+    path: {{ printf "%s/%s" $base $name | quote }}
+    readOnly: false
+  claimRef:
+    namespace: {{ $.Release.Namespace }}
+    name: {{ $fn }}-{{ $name }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $fn }}-{{ $name }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "msm.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: storage
+  annotations:
+    {{- include "msm.keepAnnotations" $ | nindent 4 }}
+spec:
+  storageClassName: ""
+  volumeName: {{ $fn }}-{{ $name }}
+  accessModes:
+    - {{ $mode }}
+  resources:
+    requests:
+      storage: {{ $size | quote }}
+{{- end }}

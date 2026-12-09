@@ -1,0 +1,115 @@
+# Default values for mr-server-management (plan 1.12; D1, D6, D9). Release and app name: mr-server-management,
+# namespace server-management. Every object name is FIXED (msm.fullname), whatever the release is called, so
+# other components can rely on e.g. the Service mr-server-management-postgres:5432.
+#
+# Environment values (NFS server and path, LoadBalancer IP, source ranges, LAN CIDRs) are NOT in Git (B18-D1):
+# they live in the deploy-time values file OUTSIDE the repository (VALUES_FILE, README "Where real values live")
+# and reach Argo CD only through kubernetes/apply.sh (spec.source.helm.valuesObject). A required value that is
+# still empty fails the render with `PENDING(deploy): <key>`
+# (msm.pending) - `helm lint` without external values shows exactly these failures and nothing else.
+# Secrets are referenced by NAME only (secrets.*); their values never appear in a values file.
+
+api:
+  image:
+    # -- The API image built by .github/workflows/image.yml (D9: tagged from git, scripts/image-version.sh).
+    repository: ghcr.io/eltabaco/mr-server-management-api
+    # -- Release tag X.Y.Z (never "latest"). Empty until the first release (G02) -> PENDING(deploy).
+    tag: ""
+    # -- Digest of that tag (sha256:<64 hex>); the pod pulls tag@digest. Empty until G02 -> PENDING(deploy).
+    digest: ""
+    pullPolicy: IfNotPresent
+  # -- One replica, Recreate (the API is stateless but migrations run in its initContainer).
+  replicas: 1
+  # -- Container port of uvicorn (msm_api.main) and of the LoadBalancer Service. FIXED: the image binds 8080,
+  #    any other value fails the render.
+  port: 8080
+  # -- Seconds the migrate initContainer waits for PostgreSQL to accept connections (MSM_MIGRATE_WAIT_SECONDS).
+  migrateWaitSeconds: 300
+  # -- uvicorn / application log level (MSM_LOG_LEVEL).
+  logLevel: info
+  # -- Image user (Dockerfile USER 10001:10001); read-only root filesystem.
+  securityContext:
+    runAsUser: 10001
+    runAsGroup: 10001
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      memory: 512Mi
+
+postgres:
+  image:
+    # -- Official PostgreSQL 18 image (Debian trixie), pinned tag + multi-arch index digest (registry API,
+    #    2026-12-09). Never "latest".
+    repository: docker.io/library/postgres
+    tag: "18.7-trixie"
+    digest: "sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328"
+    pullPolicy: IfNotPresent
+  # -- Database and owner role (POSTGRES_DB / POSTGRES_USER of the image's entrypoint).
+  database: msm
+  adminUser: msm_admin
+  port: 5432
+  # -- The image's postgres user owns PGDATA on the NFS share (G05 checks 999:999 0700).
+  securityContext:
+    runAsUser: 999
+    runAsGroup: 999
+  terminationGracePeriodSeconds: 60
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 1Gi
+
+nfs:
+  # -- NFS server of the static PVs (D1). REQUIRED - external values file.
+  server: ""
+  # -- Base directory on the server; pgdata/ and backup/ live below it. REQUIRED - external values file.
+  basePath: ""
+  # -- D1: hard mount; never soft (a soft timeout can corrupt PostgreSQL files).
+  mountOptions:
+    - nfsvers=4.1
+    - hard
+    - timeo=600
+    - retrans=3
+
+storage:
+  # -- Static PVs below nfs.basePath (D1): pgdata/ = PostgreSQL data dir (ReadWriteOnce), backup/ = nightly
+  #    dumps (ReadWriteMany). The size is the claim's request; NFS does not enforce it.
+  pgdata:
+    size: 10Gi
+  backup:
+    size: 20Gi
+
+service:
+  # -- MetalLB LoadBalancer for the API (LAN only, plain HTTP). Only LoadBalancer is accepted; no NodePorts
+  #    are allocated (allocateLoadBalancerNodePorts false - loadBalancerSourceRanges do not cover a NodePort).
+  type: LoadBalancer
+  # -- Fixed LoadBalancer IP (metallb.io/loadBalancerIPs). REQUIRED - external values file.
+  loadBalancerIP: ""
+  # -- Client CIDRs allowed to reach the LoadBalancer. REQUIRED - external values file.
+  loadBalancerSourceRanges: []
+  # -- Keep the client source address (needed by loadBalancerSourceRanges).
+  externalTrafficPolicy: Local
+
+networkPolicy:
+  # -- LAN CIDRs allowed to reach the API pod on its port (default-deny ingress otherwise). REQUIRED.
+  lanCidrs: []
+  # -- Namespace of Prometheus and Grafana (scrape of /metrics, Grafana's read-only DB access).
+  monitoringNamespace: monitoring
+  # -- Pod labels of the scraper in monitoringNamespace that may reach the API port (Prometheus of
+  #    mr-do-observer). An empty map admits every pod of that namespace.
+  scrapePodLabels:
+    app: prometheus
+
+backup:
+  # -- Nightly pg_dump (D1) as role msm_backup; 14 dumps kept on the backup PV.
+  schedule: "30 3 * * *"
+  keep: 14
+
+secrets:
+  # -- Secret with the keys admin-password, app-password, grafana-password, backup-password (created at G03-G10).
+  database: server-management-db
+  # -- Secret with the keys rw-token and ro-token.
+  api: server-management-api

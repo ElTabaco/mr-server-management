@@ -1,0 +1,147 @@
+name: Validate
+
+# Static validation + the full test suite on Python 3.13 and 3.14 (plan 1.13, AC1, AC2, AC19; T50).
+# PostgreSQL 18 runs from the chart's own image digest (kubernetes/chart/values.yaml) with a password generated
+# per run (masked, passed through a 0600 file, never in argv). MSM_CLI_PYTHON stays unset: the CLI tests use the
+# matrix interpreter (e11). CI is set by GitHub: a missing helm / shellcheck / hadolint / PG client is a test
+# FAILURE, never a skip (B17-n3, B18-n2). Supply chain (B20:w1, w4): every action is pinned to a commit SHA (the
+# version tag is the trailing comment), every downloaded tool is checked against a sha256 pinned below (taken from
+# the release's checksum file once, at pin time), the lint venv installs from the hashed requirements/ci-tools.lock.
+
+on:
+  pull_request:
+    branches: ["main"]
+  push:
+    branches: ["main"]
+
+permissions:
+  contents: read
+
+env:
+  HELM_VERSION: v4.3.1
+  KUBECONFORM_VERSION: v0.8.0
+  HADOLINT_VERSION: v2.16.1
+  ACTIONLINT_VERSION: 1.7.12
+  HELM_SHA256: 0403a88ae20913d11b10a2467b50087721fea7581736da6b9d3992f5357fe54b
+  KUBECONFORM_SHA256: 9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883
+  HADOLINT_SHA256: a61d39d96e6567f80066a978f37374116392ebae7024f1e09130eb1c96402244
+  ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Install tools (pinned sha256)
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/bin" && cd "$RUNNER_TEMP"
+          fetch() { curl -fsSL -o "$2" "$1" && echo "$3  $2" | sha256sum -c -; }
+          fetch "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz" helm.tar.gz "$HELM_SHA256"
+          tar xzf helm.tar.gz && mv linux-amd64/helm "$HOME/bin/"
+          base="https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}"
+          fetch "$base/kubeconform-linux-amd64.tar.gz" kubeconform.tar.gz "$KUBECONFORM_SHA256"
+          tar xzf kubeconform.tar.gz -C "$HOME/bin" kubeconform
+          base="https://github.com/hadolint/hadolint/releases/download/${HADOLINT_VERSION}"
+          fetch "$base/hadolint-linux-x86_64" hadolint "$HADOLINT_SHA256"
+          install -m 0755 hadolint "$HOME/bin/hadolint"
+          base="https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}"
+          fetch "$base/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" actionlint.tar.gz "$ACTIONLINT_SHA256"
+          tar xzf actionlint.tar.gz -C "$HOME/bin" actionlint
+          python -m venv "$RUNNER_TEMP/tools"
+          "$RUNNER_TEMP/tools/bin/pip" install --quiet --require-hashes -r "$GITHUB_WORKSPACE/requirements/ci-tools.lock"
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+          echo "$RUNNER_TEMP/tools/bin" >> "$GITHUB_PATH"
+          echo "SHELLCHECK=$RUNNER_TEMP/tools/bin/shellcheck" >> "$GITHUB_ENV"
+
+      - name: PostgreSQL 18 client tools (pg_dump / pg_restore / psql for the backup script tests)
+        run: |
+          set -euo pipefail
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
+            https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          . /etc/os-release
+          key=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc
+          echo "deb [signed-by=$key] https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main" |
+            sudo tee /etc/apt/sources.list.d/pgdg.list > /dev/null
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client-18
+          echo /usr/lib/postgresql/18/bin >> "$GITHUB_PATH"
+
+      - name: Python requirements (hash-pinned)
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet --require-hashes -r requirements/dev.lock
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+
+      - name: PostgreSQL 18 (the chart's image digest, per-run password)
+        run: |
+          set -euo pipefail
+          image="$(python - << 'EOF'
+          import yaml
+          v = yaml.safe_load(open("kubernetes/chart/values.yaml", encoding="utf-8"))["postgres"]["image"]
+          print(f'{v["repository"]}:{v["tag"]}@{v["digest"]}')
+          EOF
+          )"
+          pw="$(openssl rand -hex 24)"
+          echo "::add-mask::$pw"
+          umask 077
+          printf 'POSTGRES_USER=msm_admin\nPOSTGRES_PASSWORD=%s\n' "$pw" > "$RUNNER_TEMP/pg.env"
+          printf '127.0.0.1:5432:*:msm_admin:%s\n' "$pw" > "$RUNNER_TEMP/pgpass"
+          docker run -d --name msm-pg --env-file "$RUNNER_TEMP/pg.env" -p 127.0.0.1:5432:5432 "$image"
+          rm -f "$RUNNER_TEMP/pg.env"
+          # TCP, not the unix socket: the image's init-time temporary server listens on the socket only, so
+          # only the final server answers on 127.0.0.1 (B20:w2); the database is then made on that server's socket.
+          for _ in $(seq 60); do
+            docker exec msm-pg pg_isready -h 127.0.0.1 -U msm_admin -q && break
+            sleep 1
+          done
+          docker exec msm-pg pg_isready -h 127.0.0.1 -U msm_admin
+          docker exec msm-pg createdb -U msm_admin msm_smoke
+          echo "MSM_TEST_DSN=host=127.0.0.1 port=5432 user=msm_admin dbname=postgres passfile=$RUNNER_TEMP/pgpass" >> "$GITHUB_ENV"
+
+      # setup-python exports LD_LIBRARY_PATH; the test guard treats it as a leaked guard env (c3-e1), so the
+      # test and validation steps run without it. The env check proves no guard variable is left.
+      - name: Guard env check
+        run: |
+          set -euo pipefail
+          env -u LD_LIBRARY_PATH python -c 'import ssl, sqlite3, yaml'
+          guard='^(MSM_FORBID_LIVE|MSM_RUN_TOOL_CHILD|MSM_EXTRA_LIVE_PATHS|PYTHONPATH|LD_LIBRARY_PATH|PYTHONHOME|PYTHONSTARTUP)='
+          n="$(env -u LD_LIBRARY_PATH env | grep -cE "$guard" || true)"
+          echo "guard env variables: $n"
+          test "$n" = 0
+
+      - name: Test suite
+        run: env -u LD_LIBRARY_PATH python -m pytest -q -rfs -p no:cacheprovider
+
+      # The deploy-time values file is outside the repository (README "Where real values live"): PROD_VALUES
+      # stays unset, so validate.sh renders ci/test-values.yaml; LEAK_DENYLIST is local only.
+      - name: Static validation (scripts/validate.sh)
+        env:
+          PYTHON: python
+          MSM_DB_HOST: 127.0.0.1
+          MSM_DB_PORT: "5432"
+          MSM_DB_NAME: msm_smoke
+          MSM_DB_ADMIN_USER: msm_admin
+        # msm_api.migrate (the image-layout smoke) needs the admin password itself; it comes from the 0600 pgpass
+        # file into this step's environment only (masked in the PostgreSQL step; never argv, never $GITHUB_ENV).
+        run: |
+          set -euo pipefail
+          MSM_DB_ADMIN_PASSWORD="$(cut -d: -f5- "$RUNNER_TEMP/pgpass")"
+          export MSM_DB_ADMIN_PASSWORD
+          env -u LD_LIBRARY_PATH PGPASSFILE="$RUNNER_TEMP/pgpass" bash scripts/validate.sh
+
+      - name: Stop PostgreSQL
+        if: always()
+        run: docker rm -f msm-pg > /dev/null 2>&1 || true

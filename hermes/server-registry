@@ -1,0 +1,242 @@
+#!/usr/bin/python3
+"""server-registry front-end wrapper (mr-server-management, plan 1.16; A1, c2-a1, c2-e3).
+
+Installed in place of the skill's scripts/server-registry.py; the unchanged original lives next to it as
+`server-registry-core.py` and runs with the same interpreter and argv.
+
+- Sibling `server-registry.msm.json` ({"msm_config": PATH, "lib_dir": PATH}) absent -> the core runs unchanged
+  on its own file (file backend).
+- Present -> API backend: GET /v1/llm-registry -> tagged records -> yamltags.to_native -> a private tmp YAML
+  (<state_dir>/tmp, 0600, removed afterwards) -> the core with SERVER_REGISTRY=<tmp> and the same argv. For a
+  write command (init, set, append, set-state, lock, unlock, authorize-workload, verify, checklist --mark)
+  that exits 0: the tmp file is re-parsed (to_tagged) and per record: changed -> PUT /v1/llm/NAME with
+  If-Match (+ the --authorization text of argv), new -> POST /v1/llm (host = the record name, a host name or
+  alias; else exit 3 `create the host first`), removed -> exit 3; 409 -> exit 3 `concurrent edit`; then
+  regen.after_write (servers.yaml and the other artifacts).
+- Offline: read commands run on a tmp copy of the generated servers.yaml (STALE notice); write commands exit 4
+  before the core runs.
+- MSM_FORBID_LIVE=1 without SERVER_REGISTRY -> exit 2 (nothing runs). No live default anywhere in this file.
+- B14:g1: whether something changed is decided from the data (the parsed records before and after the core),
+  whatever the core's exit code (`checklist --mark` exits 1 while items are open); after a successful push the
+  core's code is returned. --authorization is read like argparse does (`--authorization=T`, `--auth T`).
+- B14:g3 / B14-D1: the API backend needs PyYAML. When this interpreter lacks it (the shebang's
+  /usr/bin/python3 on the Hermes host), the wrapper re-execs itself once under the sibling's `python` (the venv
+  hermes/install.py creates); none -> one line, exit 1 (read) / 4 (write).
+- B14:g4: errors of the API backend are one line (config 2, offline 4, API / other 1), never a traceback.
+"""
+
+import os
+import sys
+
+WRITES = ("init", "set", "append", "set-state", "lock", "unlock", "authorize-workload", "verify")
+SIBLING = "server-registry.msm.json"
+REEXEC = "MSM_SERVER_REGISTRY_REEXEC"
+CORE = "server-registry-core.py"
+EXIT_ERROR, EXIT_USAGE, EXIT_REFUSED, EXIT_OFFLINE = 1, 2, 3, 4
+
+
+def _here():
+    return os.path.dirname(os.path.realpath(__file__))
+
+
+def _say(message):
+    print("server-registry: " + str(message), file=sys.stderr)
+
+
+def _sibling():
+    import json
+
+    try:
+        with open(os.path.join(_here(), SIBLING), encoding="utf-8") as fh:
+            cfg = json.load(fh)
+        lib, conf = cfg["lib_dir"], cfg["msm_config"]
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    if not (isinstance(lib, str) and isinstance(conf, str)):
+        return False
+    if not isinstance(cfg.get("python", ""), str):
+        return False
+    return cfg
+
+
+def _is_write(argv):
+    cmd = argv[1] if len(argv) > 1 else None
+    marks = [a for a in argv[2:] if a.startswith("--m") and "--mark".startswith(a.split("=", 1)[0])]
+    return cmd in WRITES or (cmd == "checklist" and bool(marks))
+
+
+def _authorization(argv):
+    """The --authorization text as the core's argparse reads it (`--authorization T`, `=T`, abbreviations)."""
+    import argparse
+
+    p = argparse.ArgumentParser(add_help=False)
+    p.add_argument("--authorization")
+    try:
+        return p.parse_known_args(list(argv[2:]))[0].authorization
+    except SystemExit:
+        return None
+
+
+def _run_core(core, argv, text, tmp_dir):
+    """Run the core on a private copy of TEXT; returns (exit code, the file's text afterwards)."""
+    import subprocess
+    import tempfile
+
+    os.makedirs(tmp_dir, mode=0o700, exist_ok=True)
+    os.chmod(tmp_dir, 0o700)  # B14:g4: also an existing dir
+    fd, path = tempfile.mkstemp(prefix="server-registry-", suffix=".yaml", dir=tmp_dir)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        env = dict(os.environ, SERVER_REGISTRY=path)
+        code = subprocess.run([sys.executable, core, *argv[1:]], env=env, check=False).returncode  # noqa: S603
+        with open(path, encoding="utf-8") as fh:
+            return code, fh.read()
+    finally:
+        for leftover in (path, path + ".tmp"):  # B14:g4: the core saves through <file>.tmp
+            if os.path.lexists(leftover):
+                os.unlink(leftover)
+
+
+def _push(ctx, before, revisions, after, auth):
+    """Send the record changes; returns an exit code (0 = all sent)."""
+    import urllib.parse
+
+    from msm_inventory import client as api_client
+
+    removed = sorted(set(before) - set(after))
+    if removed:
+        _say("removing a record is refused (exit 3); the inventory owns record removal")
+        return EXIT_REFUSED
+    for name, record in after.items():
+        quoted = urllib.parse.quote(name, safe="")
+        try:
+            if name not in before:
+                body = {"record_name": name, "host": name, "record": record}
+                ctx.client().request("POST", "/llm", body)
+            elif record != before[name]:
+                body = {"record": record}
+                if auth is not None:
+                    body["authorization"] = auth
+                etag = f'"{revisions.get(name)}"'
+                ctx.client().request("PUT", f"/llm/{quoted}", body, headers={"If-Match": etag})
+        except api_client.ApiError as exc:
+            if exc.status == 404:
+                _say(f"record {name}: create the host first (no host or alias of that name)")
+            elif exc.status == 409:
+                _say(f"record {name}: concurrent edit ({exc.error or 'conflict'}); run the command again")
+            else:
+                _say(f"record {name}: refused ({exc.status} {exc.error})")
+            return EXIT_REFUSED
+    return 0
+
+
+def _yaml_or_reexec(cfg, argv):
+    """B14:g3: True when PyYAML is importable here; else re-exec once under cfg["python"] (never returns then)."""
+    import importlib.util
+
+    if importlib.util.find_spec("yaml") is not None:
+        return True
+    python = cfg.get("python")
+    if python and not os.environ.get(REEXEC) and os.path.isfile(python):
+        os.environ[REEXEC] = "1"
+        os.execv(python, [python, os.path.realpath(__file__), *argv[1:]])  # noqa: S606 - the installed venv
+    return False
+
+
+def _api_backend(cfg, core, argv):  # noqa: PLR0911 - one exit code per documented outcome
+    if not _yaml_or_reexec(cfg, argv):
+        _say("PyYAML is not available to this interpreter and the sibling config names no `python` that has it")
+        return EXIT_OFFLINE if _is_write(argv) else EXIT_ERROR
+    sys.path.insert(0, cfg["lib_dir"])
+    try:
+        from msm_inventory import cli, config, regen, yamltags
+        from msm_inventory import client as api_client
+        from msm_inventory.generators.llm_registry import DUMP_ARGS
+        from msm_inventory.parsers import llm_registry as parser
+        from msm_inventory.parsers.errors import ParseError
+    except Exception as exc:  # noqa: BLE001 - a broken lib: nothing runs
+        _say(f"the inventory library cannot be loaded ({type(exc).__name__})")
+        return EXIT_OFFLINE
+    environ = dict(os.environ, MSM_CONFIG=cfg["msm_config"])
+    ctx = cli.Context(config.load(environ), environ, sys.stdout, sys.stderr)
+    if not ctx.config.state_dir:
+        _say("the inventory config has no state_dir")
+        return EXIT_USAGE
+    tmp_dir = os.path.join(ctx.config.state_dir, "tmp")
+    write = _is_write(argv)
+    try:
+        answer = ctx.client().get("/llm-registry")
+    except api_client.Offline:
+        if write:
+            _say("offline: writes need the inventory API (nothing run)")
+            return EXIT_OFFLINE
+        src = ctx.config.paths.get("llm_registry")
+        try:
+            with open(src or "", encoding="utf-8") as fh:
+                text = fh.read()
+        except OSError:
+            _say("offline and no generated servers.yaml to read")
+            return EXIT_OFFLINE
+        _say("STALE: the API is unreachable; reading the last generated servers.yaml")
+        return _run_core(core, argv, text, tmp_dir)[0]
+    before = answer["document"][parser.ROOT_KEY]
+    revisions = answer.get("revisions") or {}
+    yaml = parser._yaml()  # noqa: SLF001 - the one lazy PyYAML import
+    doc = {parser.ROOT_KEY: {name: yamltags.to_native(rec) for name, rec in before.items()}}
+    sent = yaml.safe_dump(doc, **DUMP_ARGS)
+    code, text = _run_core(core, argv, sent, tmp_dir)
+    if text == sent:
+        return code
+    try:
+        after = {r.record_name: r.record for r in parser.parse(text).records}
+    except ParseError as exc:
+        _say(f"the core left a file that does not parse (line {exc.line_no}); nothing sent")
+        return code or EXIT_ERROR
+    if after == before:
+        return code
+    pushed = _push(ctx, before, revisions, after, _authorization(argv))
+    if pushed:
+        return pushed
+    return EXIT_ERROR if regen.after_write(ctx) else code
+
+
+def main(argv):
+    if os.environ.get("MSM_FORBID_LIVE") == "1" and not os.environ.get("SERVER_REGISTRY"):
+        _say("MSM_FORBID_LIVE=1 requires SERVER_REGISTRY; nothing run")
+        return EXIT_USAGE
+    core = os.path.join(_here(), CORE)
+    if not os.path.isfile(core):
+        _say(f"{CORE} is missing next to the wrapper")
+        return EXIT_ERROR
+    cfg = _sibling()
+    if cfg is None:
+        os.execv(sys.executable, [sys.executable, core, *argv[1:]])  # noqa: S606 - file backend, unchanged
+    if cfg is False:
+        _say(f"{SIBLING} is unreadable; nothing run")
+        return EXIT_OFFLINE if _is_write(argv) else EXIT_ERROR
+    try:
+        return _api_backend(cfg, core, argv)
+    except Exception as exc:  # noqa: BLE001 - B14:g4: one line, never a traceback (no value printed)
+        return _failure(exc)
+
+
+def _failure(exc):
+    name = type(exc).__name__
+    if name == "ConfigError":
+        _say(f"inventory config error ({exc})")
+        return EXIT_USAGE
+    if name == "Offline":
+        _say("offline: the inventory API is unreachable")
+        return EXIT_OFFLINE
+    if name == "ApiError":
+        _say(f"API {getattr(exc, 'status', '?')} {getattr(exc, 'error', '') or ''}".rstrip())
+        return EXIT_ERROR
+    _say(f"failed ({name})")
+    return EXIT_ERROR
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

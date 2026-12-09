@@ -1,0 +1,19 @@
+apiVersion: v2
+name: mr-server-management
+description: >-
+  Server inventory of the mr home lab - PostgreSQL 18 (one pod, static NFS PV) and the msm_api REST service
+  (GHCR image pinned by digest), LAN only.
+type: application
+# Chart version: bump on every change to templates or default values.
+version: 0.1.0
+# API version deployed by default (values.yaml api.image.tag; the digest pins it, D9).
+appVersion: "0.1.0"
+home: https://github.com/ElTabaco/mr-server-management
+sources:
+  - https://github.com/ElTabaco/mr-server-management
+keywords:
+  - inventory
+  - postgresql
+  - homelab
+maintainers:
+  - name: ElTabaco

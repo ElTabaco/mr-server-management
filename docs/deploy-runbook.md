@@ -1,0 +1,182 @@
+# Deploy runbook (plan section 3: Phase 2 gates G01-G20; D3, D4, D12, D13, A1-A3, c2-e4, c3-a1)
+
+Phase 2 is run by the orchestrator and the OWNER, never by the swarm. Every owner server is LOCKED by default:
+one host is unlocked at a time with the owner's verbatim text, each unlock window ends with a relock run ALONE,
+then `server-lock check <host>` = 3. node-a is unlocked only for the deploy window G03-G10. Before ANY step: the
+test-guard env check prints 0 ([CLI](cli.md#never-export-the-test-guard-env-c3-e1)).
+
+Values: [README](../README.md) · locks: [lock model](lock-model.md) · data: [data model](data-model.md) ·
+backups: [backup and restore](backup-restore.md) · removal: [decommission](decommission.md) · population:
+[population](population.md).
+
+Suggested G03 unlock text: *"unlock node-a for task server-management-deploy: create NFS dirs + values file under the
+app's NFS directory, check the NFS export options, create k8s Secrets, apply the Argo Application, verify
+pods/PVCs/NetworkPolicy/backup/restore, relock at end"*.
+
+### G01 - Merge the main PR
+
+Leak scan of the whole push range (`leak-guard.py scan --rev-range origin/main..HEAD`) = 0 hits; CI green
+(validate 3.13 + 3.14, check-secrets, image build); reviews done. Merge (D13: the orchestrator may merge); verify
+the API says `merged` and the feature commit is an ancestor of `origin/main`.
+
+### G02 - First release and image pin
+
+Tag `v0.1.0` on main -> `image.yml` pushes `ghcr.io/eltabaco/mr-server-management-api:0.1.0`. **OWNER** sets the
+GHCR package public (D9; the chart has no pull-secret value). Pin PR: `api.image.tag: "0.1.0"` and `api.image.digest`
+from the step summary; CI green, leak scan, merge.
+
+### G03 - Unlock node-a
+
+**OWNER** unlocks node-a (task `server-management-deploy`) with the CURRENT server-lock (before the switch the
+original tool).
+
+### G04 - Free LoadBalancer IP
+
+LB Service list + TCP sweep + `ip neigh` - never ping (MetalLB VIPs do not answer ICMP). **OWNER** confirms the
+IP.
+
+### G05 - NFS directories and probe
+
+Read the share's export line and report `root_squash` / `all_squash` / `anonuid`. Create the app directory 0750,
+`pgdata/` 999:999 0700, `backup/` 999:999 0750, `deploy/` 0750. Probe in a throwaway PSA-restricted namespace
+with the chart's own PV/PVC templates (`fullnameOverride`): a pod with uid 999 runs `stat -c '%u:%g %a'` on
+pgdata (expect `999:999 700`) and `initdb -D <pgdata>/probe`, then removes the probe; delete the namespace and
+the test PVs. Confirm that node-a's monthly per-app tar covers the directory. Any mismatch -> stop.
+
+### G06 - Deploy-time values file
+
+Write the deploy-time values file (all REQUIRED keys, [README](../README.md#where-real-values-live)) outside the
+repository, mode 0600, plus its backed-up copy in `deploy/`. `PROD_VALUES=<file> STRICT=1 scripts/validate.sh` on
+main -> 0 PENDING, 0 FAIL.
+
+### G07 - Secrets
+
+Generate the database passwords (admin, app, grafana, backup) and the API tokens (rw, ro; >= 32 characters) in
+the Hermes secret store (`hermes_secrets.set_secret`). Create `server-management-db` and `server-management-api`
+in ns `server-management` and `server-inventory-grafana-db` (key `password` = the grafana password) in ns
+`monitoring`, each value over SSH stdin with `--from-file=<key>=/dev/stdin`. Verify key names and lengths only,
+never print values.
+
+### G08 - Apply (deploy gate)
+
+Deploy gate (k8s-deployment-operations rule 9): PR merged, main pulled, `STRICT=1` validation on main, LB IP still
+free, namespace/Application/PVs absent. Present the apply command, the objects Argo CD creates, the impact and the
+rollback; **OWNER go**. `VALUES_FILE=<file> kubernetes/apply.sh --diff`, then `kubernetes/apply.sh`. Verify: Synced
++ Healthy at the merge SHA, PVCs Bound, 0 restarts, migrations at head, the api container has no admin secret.
+
+### G09 - Smoke from Hermes
+
+`/livez`, `/health`, `/docs`, `inventory list hosts` (ro token); NetworkPolicy deny test from a throwaway pod;
+the Prometheus target is up.
+
+### G10 - Backup and restore drill
+
+Manual run of the backup job -> dump + sha256 + `backup_run` row. Restore drill into `msm_restore_test`, compare
+counts, drop it ([backup and restore](backup-restore.md#restore)).
+
+### G11 - Relock node-a
+
+`server-lock relock node-a` ALONE, then `server-lock check node-a` = 3. No leftovers (test namespaces, port-forwards).
+End of the node-a window.
+
+### G12 - Initial import
+
+From the LIVE files (Hermes-local) and the API under D4: `inventory import --initial --dry-run --out snap.json`
+-> **OWNER reviews the conflicts** -> `inventory import --initial` -> `inventory diff --from-files ...` exit 0 ->
+`inventory generate all --out-dir <tmp>` -> `cmp` registry, SSH config, ssh-sudo, servers.yaml; the
+Server-Groups per-group conversion diff is shown to the owner. Freeze notice to the owner: no edits to the 5
+source files until G14. The initial import sets `entity_type = server` for every host (population sets the
+real types) and `entity_types` stay the migration seed.
+
+### G13 - Standing exception
+
+Register `server-inventory-api` with the owner's D4 text verbatim (`POST /v1/exceptions`, authorization
+required).
+
+### G14 - Switch (A1, D3, c2-e4, c3-a1)
+
+**OWNER go.** `migration.switched` stays false until step 8. Any failure in steps 3-8 -> [Unswitch](#unswitch) ->
+report -> the owner decides on the G12/G13/G14 retry.
+
+1. Freeze check: under the lock flock, `inventory diff --from-files <the live 5>` - the only drift allowed is the
+   G13 exception; anything else -> STOP (owner: re-run G12 with `--replace` + G13, or abort).
+2. Config C (`/opt/data/server-management/config.json`): `allow_live_write: false`, the 5 paths, `state_dir`,
+   `token_helper`, `pre_switch_dir`.
+3. `hermes/install.py --pre-switch-copy /opt/data/server-management/pre-switch/<UTC> --config C --server-lock
+   /opt/data/bin/server-lock --server-registry <the skill's scripts/server-registry.py>`: 5 artifacts + both
+   original tools + `manifest.json`, re-hashed; refused while any host is UNLOCKED.
+4. `hermes/install.py --prefix <P> --config C --lib <L> --pre-switch <DIR>`: run it with the BASE interpreter
+   (B17:n2) and install `requirements/cli-yaml.lock` into the install root's venv as the installer prints; core
+   copy before the atomic wrapper replace; `check` codes compared.
+5. `allow_live_write: true`; `inventory generate all --live --adopt`: registry diff = only the new exception,
+   the other files identical, Server-Groups as approved.
+6. The no-agent cron job `msm-lock-sync` (`inventory lock sync`, every 15 min); its id -> `DIR/cron-id`.
+7. Verify: `server-lock check` exit codes per host unchanged; `ssh -G <alias>` shows `proxycommand /bin/false`
+   for LOCKED hosts; `server-registry.py list` via the API.
+8. ONLY if step 7 passed: `inventory migration switch` -> `switched: true`.
+
+From here on unlock texts are one line (B17:j1) and the database is the master of every field.
+
+### G15 - Population 1 (notes)
+
+`inventory extract-notes` + agent proposals per [population](population.md) -> **OWNER** sees the summary ->
+`inventory ingest` with sources (dry-run first).
+
+### G16 - Population 2 (probes)
+
+Per host, one at a time, node-a included: **OWNER unlock** (verbatim, task `server-inventory-survey-<host>`) ->
+survey (`survey/host-survey.sh` over ssh; `survey/adb-survey.sh` for ADB; container host: `podman ps`
+read-only) -> `inventory survey-ingest` -> relock ALONE -> `check` = 3 -> next host. First live proof of the API
+unlock path.
+
+### G17 - Gap report
+
+`inventory gaps` -> gap report to the **OWNER**; answers via `inventory set ... --source owner:<date>`.
+
+### G18 - Grafana PR
+
+Merge the mr-do-observer PR (D10) after G08-G10. Verifying datasource health/panels with cluster access needs a
+separate unlock (task `server-inventory-grafana-verify`), relock alone after.
+
+### G19 - Skills, vault, memory
+
+homelab-host-lifecycle (DB = source of truth, generated artifacts, onboarding/rename/decommission through
+`inventory`, owner-lock section incl. no break-glass and the never-export rule, pre-switch copy + unswitch),
+server-godfather (server-registry wrapper, generated servers.yaml), k8s-deployment-operations (cluster facts),
+vault note on top of `Projects/Server-Groups.md` (generated per-group blocks), memory Hosts line.
+
+### G20 - Final check
+
+`server-lock status` -> every host LOCKED; a local and a database relock line for every unlock of this run;
+queue empty; audit cursor at EOF; no leftovers; the pre-switch copy path reported (kept until the owner declares
+the switch final -> [decommission](decommission.md#pre-switch-copy)).
+
+## Unswitch
+
+On a G14 failure, or later on an owner go: `hermes/install.py --rollback --pre-switch DIR --config C --prefix P
+--hermes-bin /opt/hermes/.venv/bin/hermes --authorization "<owner verbatim>"`, in this order:
+
+1. verify DIR against `manifest.json` (ignoring `DIR/cron-id` and earlier `DIR/unswitch-*` archives) -
+   mismatch, missing file, an UNLOCKED host in the copy or a config whose paths differ -> exit 3, nothing changed;
+2. config `allow_live_write: false` (atomic) - from here no regeneration or sync writes any artifact;
+3. `hermes cron remove <DIR/cron-id>` (if recorded), then `hermes cron list` must show neither that id nor any job
+   running `inventory lock sync` (an orphan job is found by its command, c4-e5);
+4. restore `server-lock` and `server-registry.py` from DIR (tmp in the same directory + `os.replace`, an
+   executable `server-lock` at every instant), then remove the `*-core` files and the sibling `*.msm.json`;
+5. under the lock flock: every artifact that differs from the copy is first saved to `DIR/unswitch-<UTC>/<role>`
+   with its line-diff count reported (owner prose written after the switch, c4-e1); the state_dir runtime files
+   (`queue/`, `pending-purge.json`, `audit-cursor.json`, `generated.json`) move to `DIR/unswitch-<UTC>/state/`
+   (c4-e2); then the 5 artifacts are restored byte-identically (the copy is all-LOCKED: this can only lock;
+   unlocks made after the switch are revoked);
+6. `inventory migration unswitch --authorization ...` -> `migration.switched` = false (API offline: steps 1-5 are
+   done, exit 4 `switched not reset`; rerun when online);
+7. verify: tools + artifacts sha256 == manifest, `server-lock check` = 3 per host, cron absent, switched=false.
+
+Idempotent: a second `--rollback` changes nothing. The local registry no longer shows the D4 exception
+`server-inventory-api` until G13 is repeated (c4-a1). `audit.log` is append-only and stays.
+
+Retry path: `inventory export --out <file>` FIRST (keeps a copy of everything the database learned after the
+switch), then G12 with `inventory import --initial --replace` + G13 + G14. `--replace` drops every DB-only fact
+(hardware, OS, services, provenance, events, group doc links - B7-N5, c4-e3); no command re-imports an export
+snapshot (A1 forbids merge import), so after a late unswitch (after G15-G17) the owner must re-run population or
+re-enter the facts from the export by hand. Tell the owner before a late unswitch.

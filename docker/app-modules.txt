@@ -1,0 +1,20 @@
+# The ONLY repo paths copied into the API image's /app (plan 1.17, c2-a1; T42A).
+# One path per line; a trailing / copies a directory. src/<pkg>/... lands in /app/<pkg>/..., migrations/ in
+# /app/migrations/. The Dockerfile's COPY lines and .dockerignore follow this list exactly, and
+# tests/test_image_layout.py checks the import closure of msm_api against it (AST walk + the smoke).
+src/msm_api/
+src/msm_inventory/__init__.py
+src/msm_inventory/atomic.py
+src/msm_inventory/gaps.py
+src/msm_inventory/lanes.py
+src/msm_inventory/llm_record.py
+src/msm_inventory/parsers/__init__.py
+src/msm_inventory/parsers/errors.py
+src/msm_inventory/parsers/lock_audit.py
+src/msm_inventory/safety.py
+src/msm_inventory/secret_guard.py
+src/msm_inventory/snapshot.py
+src/msm_inventory/sources.py
+src/msm_inventory/validate.py
+src/msm_inventory/yamltags.py
+migrations/

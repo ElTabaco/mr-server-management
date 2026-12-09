@@ -1,0 +1,120 @@
+name: Image
+
+# The API image ghcr.io/eltabaco/mr-server-management-api (plan 1.13, D9, a5; T50). Tags come ONLY from
+# scripts/image-version.sh: a release tag vX.Y.Z on main -> X.Y.Z (refused when it exists already), an untagged
+# main commit -> main-<sha12> + sha-<sha12>, a pull request -> build only (push=false). Never `latest`.
+# GITHUB_TOKEN reaches image-version.sh as MSM_REGISTRY_TOKEN (read the registry; B17-n2) and the registry
+# login (push). One run per ref at a time, never cancelled (B18:v2: two runs cannot both see "new" and push the
+# same release). A release tag must point at a commit on main (B18:v2).
+# Two jobs (B20:w3): `build` runs for pull requests with a read-only token and never pushes; `publish` runs for
+# pushes (main, v* tags) and is the only job holding packages: write. Every action is pinned to a commit SHA
+# (B20:w1); the version tag is the trailing comment.
+
+on:
+  push:
+    branches: ["main"]
+    tags: ["v*"]
+  pull_request:
+    branches: ["main"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    # pull request: build only, read-only token (image-version.sh says push=false for a pull request)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Version and tags (scripts/image-version.sh)
+        id: version
+        env:
+          MSM_REGISTRY_USER: ${{ github.actor }}
+          MSM_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash scripts/image-version.sh >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build only (pull request)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          push: false
+          tags: ${{ steps.version.outputs.tags }}
+
+  publish:
+    # push to main or a v* tag: the only job with a package write token
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: A release tag must be on main
+        if: github.ref_type == 'tag'
+        run: |
+          set -euo pipefail
+          git fetch --quiet origin main
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main ||
+            { echo "::error::the tag $GITHUB_REF_NAME is not on main: no release"; exit 1; }
+
+      - name: Version and tags (scripts/image-version.sh)
+        id: version
+        env:
+          MSM_REGISTRY_USER: ${{ github.actor }}
+          MSM_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash scripts/image-version.sh >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GHCR (push only)
+        if: steps.version.outputs.push == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push (main / release tags)
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          push: ${{ steps.version.outputs.push == 'true' }}
+          tags: ${{ steps.version.outputs.tags }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ steps.version.outputs.version }}
+
+      - name: Digest to the step summary
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          TAGS: ${{ steps.version.outputs.tags }}
+          PUSHED: ${{ steps.version.outputs.push }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          {
+            echo "### mr-server-management-api"
+            echo "- version: \`$VERSION\`"
+            echo "- tags: \`$TAGS\`"
+            echo "- pushed: \`$PUSHED\`"
+            echo "- digest: \`$DIGEST\` (pin api.image.tag + api.image.digest in values.yaml, G02)"
+          } >> "$GITHUB_STEP_SUMMARY"

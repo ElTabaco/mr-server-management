@@ -1,0 +1,19 @@
+# Local tooling / scratch
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+*.tgz
+/tmp/
+/build/
+/dist/
+*.egg-info/
+# Never commit secrets, kubeconfigs, live values or local check output
+*.env
+.env*
+kubeconfig*
+*-secret.yaml
+values-production.yaml
+denylist.txt
+checks/

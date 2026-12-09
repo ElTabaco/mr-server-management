@@ -1,0 +1,137 @@
+# LLM server registry (synthetic test fixture)
+# Managed by server-registry
+
+servers:
+  mr-beta-server:
+    server:
+      name: mr-beta-server
+      hostname: mr-beta
+      address: 192.0.2.20
+      operating_system: Debian 13
+      kernel: 6.12.0-example
+    access:
+      ssh_user: ops
+      auth_method: publickey
+      credential_ref: null
+      key_ref: null
+    hardware:
+      cpu: example-cpu-2
+      cpu_threads: 16
+      ram: 64 GiB
+      ram_speed: null
+      gpu: example-gpu-1
+      gpu_vram: null
+      storage: null
+    software:
+      llama_cpp: example-build
+      ollama: null
+      other_runtimes: null
+    llm:
+      model: example-model-a
+      architecture: null
+      quantization: Q4_K_M
+      backend: llama.cpp
+      context: 32768
+      gpu_offload: null
+      cpu_threads: null
+      other_parameters: --example-flag --threads 8
+      alias: example-alias
+      endpoint: http://192.0.2.20:8080/v1
+    optimization:
+      objective: example inference objective
+      benchmark: null
+      selected_reason: null
+    state:
+      state: LLM_ACTIVE
+      llm_active: true
+      workload_lock: true
+      authorized_workload: null
+      lock_owner: hermes
+      lock_reason: example inference workload
+      lock_created_at: '2026-01-10T09:00:00Z'
+    verification:
+      last_verified_at: 2026-01-15
+      last_verification_result: ok
+      last_verification_alias_served: example-alias
+    checklist:
+      server_identity_recorded: true
+      hardware_discovered: true
+      software_backend_discovered: true
+      optimization_objective_known: true
+      model_candidates_evaluated: true
+      user_approved_model_selection: true
+      model_selected: true
+      model_installed: true
+      configuration_optimized: true
+      benchmark_completed: false
+      final_configuration_validated: false
+      workload_lock_state_established: false
+      server_record_updated: false
+      lessons_learned_recorded: false
+      subagent_knowledge_improved: false
+      final_report_presented: false
+    history:
+      integration_date: '2026-01-10T09:00:00Z'
+      changes:
+      - at: '2026-01-10T09:00:00Z'
+        action: deploy
+        detail: initial example deployment
+      - at: '2026-01-15T14:30:00Z'
+        action: tune
+        detail: example context increase
+      failures: []
+      fixes: []
+      lessons_learned: []
+  delta-server:
+    server:
+      name: delta-server
+      hostname: null
+      address: 192.0.2.21
+      operating_system: null
+      kernel: null
+    llm:
+      model: example-model-b
+      quantization: Q5_K_M
+      context: 8192
+    state:
+      state: AVAILABLE
+      llm_active: false
+      workload_lock: false
+      authorized_workload: null
+      lock_owner: null
+      lock_reason: null
+      lock_created_at: null
+    history:
+      changes:
+      - at: '2026-01-12T08:00:00Z'
+        action: deploy
+        detail: 'example fallback - long synthetic maintenance note: step 1 checked, see PR #1 and runbook
+          #2; step 2 checked, see PR #2 and runbook #3; step 3 checked, see PR #3 and runbook #4; step
+          4 checked, see PR #4 and runbook #5; step 5 checked, see PR #5 and runbook #6; step 6 checked,
+          see PR #6 and runbook #7; step 7 checked, see PR #7 and runbook #8; step 8 checked, see PR #8
+          and runbook #9; step 9 checked, see PR #9 and runbook #10; step 10 checked, see PR #10 and runbook
+          #11; step 11 checked, see PR #11 and runbook #12; step 12 checked, see PR #12 and runbook #13;
+          step 13 checked, see PR #13 and runbook #14; step 14 checked, see PR #14 and runbook #15; step
+          15 checked, see PR #15 and runbook #16; step 16 checked, see PR #16 and runbook #17; step 17
+          checked, see PR #17 and runbook #18; step 18 checked, see PR #18 and runbook #19; step 19 checked,
+          see PR #19 and runbook #20; step 20 checked, see PR #20 and runbook #21; step 21 checked, see
+          PR #21 and runbook #22; step 22 checked, see PR #22 and runbook #23; step 23 checked, see PR
+          #23 and runbook #24; step 24 checked, see PR #24 and runbook #25; step 25 checked, see PR #25
+          and runbook #26; step 26 checked, see PR #26 and runbook #27; step 27 checked, see PR #27 and
+          runbook #28; step 28 checked, see PR #28 and runbook #29; step 29 checked, see PR #29 and runbook
+          #30; step 30 checked, see PR #30 and runbook #31; step 31 checked, see PR #31 and runbook #32;
+          step 32 checked, see PR #32 and runbook #33; step 33 checked, see PR #33 and runbook #34; step
+          34 checked, see PR #34 and runbook #35; step 35 checked, see PR #35 and runbook #36; step 36
+          checked, see PR #36 and runbook #37; step 37 checked, see PR #37 and runbook #38; step 38 checked,
+          see PR #38 and runbook #39; step 39 checked, see PR #39 and runbook #40; step 40 checked, see
+          PR #40 and runbook #41; step 41 checked, see PR #41 and runbook #42; step 42 checked, see PR
+          #42 and runbook #43; step 43 checked, see PR #43 and runbook #44; step 44 checked, see PR #44
+          and runbook #45; step 45 checked, see PR #45 and runbook #46; step 46 checked, see PR #46 and
+          runbook #47; step 47 checked, see PR #47 and runbook #48; step 48 checked, see PR #48 and runbook
+          #49; step 49 checked, see PR #49 and runbook #50; step 50 checked, see PR #50 and runbook #51;
+          step 51 checked, see PR #51 and runbook #52; step 52 checked, see PR #52 and runbook #53; step
+          53 checked, see PR #53 and runbook #54; step 54 checked, see PR #54 and runbook #55; step 55
+          checked, see PR #55 and runbook #56; step 56 checked, see PR #56 and runbook #57; step 57 checked,
+          see PR #57 and runbook #58; step 58 checked, see PR #58 and runbook #59; step 59 checked, see
+          PR #59 and runbook #60;'
+      failures: none

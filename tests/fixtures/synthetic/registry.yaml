@@ -1,0 +1,85 @@
+# server-lock registry (synthetic test fixture)
+# Hosts are LOCKED unless explicitly unlocked for a task
+# Edit only through server-lock
+# Format: version 1
+
+version: 1
+default_state: "LOCKED"
+
+hosts:
+  - name: "mr-alpha-server"
+    aliases: ["mr-alpha"]
+    ip: "192.0.2.10"
+    group: "cluster"
+    state: "UNLOCKED"
+    unlocked_for: "example-task"
+    unlocked_by_text: "Freigabe für Wartung – ok ✓"
+    unlocked_at: "2026-01-03T10:00:00Z"
+    note: "example maintenance window"
+  - name: "mr-gamma-nas"
+    aliases: []
+    ip: "192.0.2.30"
+    group: "cluster"
+    state: "LOCKED"
+    unlocked_for: null
+    unlocked_by_text: null
+    unlocked_at: null
+  - name: "mr-beta-server"
+    aliases: ["mr-beta"]
+    ip: "192.0.2.20"
+    group: "compute"
+    state: "LOCKED"
+    unlocked_for: null
+    unlocked_by_text: null
+    unlocked_at: null
+  - name: "mr-delta-server"
+    aliases: ["mr-delta", "delta-server"]
+    ip: "192.0.2.21"
+    group: "compute"
+    state: "LOCKED"
+    unlocked_for: null
+    unlocked_by_text: null
+    unlocked_at: null
+  - name: "mr-epsilon-device"
+    aliases: ["mr-epsilon"]
+    ip: "192.0.2.40"
+    group: "media"
+    state: "LOCKED"
+    unlocked_for: null
+    unlocked_by_text: null
+    unlocked_at: null
+  - name: "mr-zeta-device"
+    aliases: []
+    ip: "192.0.2.41"
+    group: "media"
+    state: "LOCKED"
+    unlocked_for: null
+    unlocked_by_text: null
+    unlocked_at: null
+  - name: "mr-eta-device"
+    aliases: ["mr-eta"]
+    ip: "192.0.2.50"
+    group: "lab"
+    state: "LOCKED"
+    unlocked_for: null
+    unlocked_by_text: null
+    unlocked_at: null
+
+# Standing exceptions (synthetic): reviewed lanes and general approvals
+exceptions:
+  - id: "example-review"
+    purpose: "example review lane"
+    preferred_for_review: "mr-beta-server"
+    preferred_url: "http://192.0.2.20:8080/v1"
+    preferred_model: "example-model-a"
+    fallback_for_review: "mr-delta-server"
+    fallback_url: "http://delta-server.invalid:8080/v1"
+    fallback_model: "example-model-b"
+    added_by_text: "owner, 2026-01-02"
+  - id: "example-inference"
+    host: "mr-delta-server"
+    url: "http://192.0.2.21:8080/v1"
+    purpose: "example inference"
+  - id: "example-general"
+    purpose: "example general exception"
+    url: "https://example.invalid/"

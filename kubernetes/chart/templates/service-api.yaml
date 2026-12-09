@@ -1,0 +1,44 @@
+{{- /*
+API LoadBalancer (plan 1.12, D4): MetalLB fixed IP (metallb.io/loadBalancerIPs), externalTrafficPolicy Local
+(keeps the client address for loadBalancerSourceRanges and the NetworkPolicy), LAN source ranges only. IP and
+ranges come from the external values file (PENDING(deploy) otherwise); a /0 range is refused.
+*/ -}}
+{{- $fn := include "msm.fullname" . -}}
+{{- if ne .Values.service.type "LoadBalancer" -}}
+{{- fail "service.type must be LoadBalancer (MetalLB, source ranges; no NodePort / ClusterIP for the API)" -}}
+{{- end -}}
+{{- $ip := include "msm.pending" (dict "value" .Values.service.loadBalancerIP "key" "service.loadBalancerIP") -}}
+{{- if and $ip (not (regexMatch "^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])$" $ip)) -}}
+{{- fail "service.loadBalancerIP must be an IPv4 address" -}}
+{{- end -}}
+{{- $ranges := .Values.service.loadBalancerSourceRanges -}}
+{{- $_ := include "msm.pending" (dict "value" $ranges "key" "service.loadBalancerSourceRanges") -}}
+{{- range $ranges -}}
+{{- if not (regexMatch "^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])/([1-9]|[12][0-9]|3[0-2])$" (toString .)) -}}
+{{- fail "service.loadBalancerSourceRanges entries must be IPv4 CIDRs with a prefix length 1-32" -}}
+{{- end -}}
+{{- end -}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fn }}-api
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "msm.labels" . | nindent 4 }}
+    app.kubernetes.io/component: api
+  annotations:
+    metallb.io/loadBalancerIPs: {{ $ip | quote }}
+spec:
+  type: {{ .Values.service.type }}
+  # No NodePort (B19:l4): MetalLB does not need it, and loadBalancerSourceRanges would not apply to it.
+  allocateLoadBalancerNodePorts: false
+  externalTrafficPolicy: {{ .Values.service.externalTrafficPolicy }}
+  loadBalancerSourceRanges:
+    {{- toYaml $ranges | nindent 4 }}
+  selector:
+    {{- include "msm.selectorLabels" (dict "ctx" . "component" "api") | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .Values.api.port }}
+      targetPort: http
+      protocol: TCP

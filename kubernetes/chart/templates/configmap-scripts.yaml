@@ -1,0 +1,15 @@
+{{- /* files/backup.sh (CronJob) and files/restore.sh (runbook: run in a pod with the backup PV) verbatim. */ -}}
+{{- $fn := include "msm.fullname" . -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $fn }}-scripts
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "msm.labels" . | nindent 4 }}
+    app.kubernetes.io/component: backup
+data:
+  backup.sh: |
+    {{- .Files.Get "files/backup.sh" | nindent 4 }}
+  restore.sh: |
+    {{- .Files.Get "files/restore.sh" | nindent 4 }}

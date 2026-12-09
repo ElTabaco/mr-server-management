@@ -1,0 +1,218 @@
+"""T03: secret guard (plan 1.2 'Secret guard', e13) against tests/data/secret_corpus.json.
+
+Secret-shaped values are built at test time from recipes; the repo never holds a secret-shaped literal.
+"""
+
+import json
+import string
+from pathlib import Path
+
+import pytest
+
+from msm_inventory import secret_guard
+
+CORPUS = json.loads(
+    (Path(__file__).resolve().parent / "data" / "secret_corpus.json").read_text(encoding="utf-8")
+)
+B64 = string.ascii_letters + string.digits + "+/"
+B64URL = string.ascii_letters + string.digits + "-_"
+ALNUM = string.ascii_letters + string.digits
+UPPER = string.ascii_uppercase + string.digits
+
+
+def _seq(alphabet: str, n: int, step: int = 7) -> str:
+    return "".join(alphabet[(i * step + 3) % len(alphabet)] for i in range(n))
+
+
+def build(recipe: dict) -> str:
+    if "value" in recipe:
+        return recipe["value"]
+    gen, n = recipe["gen"], recipe.get("n", 0)
+    if gen == "b64":
+        body = _seq(B64, n) + recipe.get("pad", "")
+    elif gen == "b64url":
+        body = _seq(B64URL, n)
+    elif gen == "alnum":
+        body = _seq(ALNUM, n)
+    elif gen == "upper":
+        body = _seq(UPPER, n, step=5)
+    elif gen == "hex":
+        body = "".join("0123456789abcdef"[(i * 5 + 1) % 16] for i in range(n))
+        body = body.upper() if recipe.get("case") == "upper" else body
+    elif gen == "pem":
+        kind = recipe["type"]
+        body = "-----BEGIN " + (kind + " " if kind else "") + "PRIVATE" + " KEY-----"
+        body = body.lower() if recipe.get("lower") else body
+    elif gen == "jwt":
+        body = "eyJ" + _seq(B64URL, 20) + ".eyJ" + _seq(B64URL, 30, step=11) + "." + _seq(B64URL, 43, step=13)
+    else:
+        raise AssertionError(gen)
+    return recipe.get("prefix", "") + body + recipe.get("suffix", "")
+
+
+def _rid(r):
+    return json.dumps(r, sort_keys=True)
+
+
+@pytest.mark.parametrize("recipe", CORPUS["reject_values"], ids=_rid)
+def test_secret_shaped_value_is_rejected(recipe):
+    value = build(recipe)
+    assert secret_guard.is_secret_value(value)
+    with pytest.raises(secret_guard.SecretRejected):
+        secret_guard.check({"notes": value})
+
+
+@pytest.mark.parametrize("recipe", CORPUS["allow_values"], ids=_rid)
+def test_allowed_value_passes(recipe):
+    value = build(recipe)
+    assert not secret_guard.is_secret_value(value)
+    secret_guard.check({"notes": value, "list": [value]})
+
+
+def test_hex_upper_case_is_not_exempt_but_lower_40_and_64_are():
+    assert not secret_guard.is_secret_value(build({"gen": "hex", "n": 40, "case": "lower"}))
+    assert not secret_guard.is_secret_value(build({"gen": "hex", "n": 64, "case": "lower"}))
+    assert secret_guard.is_secret_value(build({"gen": "hex", "n": 40, "case": "upper"}))
+
+
+@pytest.mark.parametrize("key", CORPUS["reject_keys"])
+def test_secret_named_key_is_rejected(key):
+    assert secret_guard.is_secret_key(key)
+    with pytest.raises(secret_guard.SecretRejected) as exc:
+        secret_guard.check({"attributes": {key: "x"}})
+    assert exc.value.path == f"$.attributes.{key}"
+
+
+@pytest.mark.parametrize("key", CORPUS["allow_keys"])
+def test_allowed_key_passes(key):
+    assert not secret_guard.is_secret_key(key)
+    secret_guard.check({key: "x"})
+
+
+def test_secret_key_is_rejected_even_with_an_empty_value():
+    # fail closed: a secret-named field has no legitimate place in the inventory
+    for value in (None, "", 0, [], {}):
+        with pytest.raises(secret_guard.SecretRejected):
+            secret_guard.check({"token": value})
+
+
+def test_path_points_into_nested_lists_and_message_never_contains_the_value():
+    value = build({"gen": "b64", "n": 48})
+    with pytest.raises(secret_guard.SecretRejected) as exc:
+        secret_guard.check({"hosts": [{"name": "a"}, {"attributes": {"x": ["ok", value]}}]})
+    assert exc.value.path == "$.hosts[1].attributes.x[1]"
+    assert value not in str(exc.value)
+    assert str(exc.value) == "secret-shaped value refused at $.hosts[1].attributes.x[1]"
+
+
+def test_non_string_leaves_pass():
+    secret_guard.check({"n": 10**60, "f": 1.5, "b": True, "z": None})
+
+
+# ---------------------------------------------------------------- B2 rework (s1/s2, r9)
+
+
+@pytest.mark.parametrize(
+    ("key", "norm"),
+    [
+        ("privateKey", "private_key"),
+        ("APIKey", "api_key"),
+        ("Api.Key", "api_key"),
+        ("x-api-key", "x_api_key"),
+        ("password ", "password"),
+        ("SessionCookie", "session_cookie"),
+        ("__db--pass__", "db_pass"),
+        ("to\u212aen", "to_en"),  # non-ASCII is a separator, never case-folded (same in PG)
+    ],
+)
+def test_keys_are_normalised_camel_and_separator_aware(key, norm):
+    assert secret_guard.normalize_key(key) == norm
+
+
+def test_a_secret_shaped_key_is_rejected_by_its_value_shape():
+    key = build({"gen": "b64", "n": 44})
+    with pytest.raises(secret_guard.SecretRejected):
+        secret_guard.check({key: 1})
+
+
+def test_bytes_values_are_inspected_too():
+    with pytest.raises(secret_guard.SecretRejected):
+        secret_guard.check({"note": build({"gen": "b64", "n": 48}).encode()})
+    secret_guard.check({"note": b"short"})
+
+
+def test_value_scan_has_no_catastrophic_backtracking():
+    import time
+
+    hostile = "1_" * 5000 + "X" + "/a" * 5000 + "-" * 10
+    start = time.monotonic()
+    secret_guard.is_secret_value(hostile)
+    assert time.monotonic() - start < 1.0
+
+
+# ---------------------------------------------------------------- B4B5 rework (s3: ReDoS, s4: gaps)
+
+# Worst-case shapes for every rule of the guard, each 10k characters: runs that almost form an identifier or a
+# path (the old IDENT_RE/PATH_RE backtracked exponentially on them), repeated rule prefixes ('sk-', 'eyJ',
+# 'BEGIN ', '://', 'SHA256:', 'authorization:') that make a backtracking matcher rescan the rest of the input.
+REDOS_INPUTS = {
+    "ident_almost": ("aa_" * 3400)[:9999] + "+",
+    "kebab_camel": ("ab-" * 3333) + "aB",
+    "path_almost": ("/ab_cd" * 1666) + "/aB+",
+    "sk_repeat": "sk-" * 3334,
+    "jwt_repeat": "eyJ" * 3334,
+    "jwt_long": "eyJ" + "a" * 9997,
+    "pem_repeat": "BEGIN " * 1667,
+    "pem_long": "begin " + "a" * 9994,
+    "url_colons": "://" + ":" * 9997,
+    "url_repeat": "://a:" * 2000,
+    "fingerprint_repeat": "SHA256:" * 1429,
+    "run_39": ("a" * 39 + " ") * 250,
+    "auth_repeat": "authorization:" * 715,
+    "upper_words": ("AB-" * 3333) + "a",
+    "separators": "-" * 10000,
+    "slashes": "/" * 10000,
+}
+
+
+@pytest.mark.parametrize("name", sorted(REDOS_INPUTS))
+def test_every_rule_is_linear_on_10k_worst_case_inputs(name):
+    import time
+
+    value = REDOS_INPUTS[name]
+    assert len(value) >= 9999
+    for fn in (secret_guard.is_secret_value, secret_guard.is_secret_key, secret_guard.normalize_key):
+        start = time.perf_counter()
+        fn(value)
+        elapsed = time.perf_counter() - start
+        assert elapsed < 0.05, f"{fn.__name__}({name}) took {elapsed * 1000:.1f} ms"
+
+
+def test_long_runs_are_never_exempt_and_huge_values_are_refused():
+    ident = "-".join(["abc"] * 80)  # 319 chars, a valid identifier shape, but longer than MAX_EXEMPT_RUN
+    assert len(ident) > secret_guard.MAX_EXEMPT_RUN
+    assert secret_guard.is_secret_value(ident)
+    assert not secret_guard.is_secret_value("-".join(["abc"] * 20))
+    assert secret_guard.is_secret_value("x " * (secret_guard.MAX_VALUE_CHARS // 2 + 1))
+
+
+def test_identifier_and_path_exemption_rules_are_unchanged():
+    ok = [
+        "llm-gpu-server-example-review-lane-alpha-beta-gamma",
+        "MR_ALPHA_SERVER_EXAMPLE_SUDO_PASSWORD_REFERENCE_X",
+        "/srv/models/example-review/llm-gpu-server-alpha/delta",
+        "//srv/models/Example/llm-gpu-server-alpha-beta-gamma//",
+        "aa_bb_cc_dd_ee_ff_gg_hh_ii_jj_kk_ll_mm_nn_oo_pp",
+    ]
+    bad = [
+        "llm-gpu-server-example-review-lane-alpha-betaGamma",  # camelCase word is not a word
+        "-llm-gpu-server-example-review-lane-alpha-beta-gamma",  # leading separator
+        "llm-gpu-server-example-review-lane-alpha-beta-gamma-",  # trailing separator
+        "llm+gpu-server-example-review-lane-alpha-beta-gamma",  # '+' is no separator
+        "/srv/models/example-review/llm-gpu-server-alpha/delta+",
+        "ab-" + "x" * 37,  # two words only and an alphanumeric stretch > 32
+    ]
+    for s in ok:
+        assert not secret_guard.is_secret_value(s), s
+    for s in bad:
+        assert secret_guard.is_secret_value(s), s

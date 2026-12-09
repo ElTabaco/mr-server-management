@@ -1,0 +1,10 @@
+{"ts": "2026-01-02T09:00:00Z", "action": "add", "host": "mr-alpha-server", "by": "owner", "aliases": ["mr-alpha"], "group": "cluster", "ip": "192.0.2.10", "state": "LOCKED"}
+{"ts": "2026-01-02T09:05:00Z", "action": "exception-add", "exception_id": "example-review", "by": "owner", "purpose": "example review lane", "model": "example-model-a", "url": "http://192.0.2.20:8080/v1"}
+{"ts": "2026-01-03T10:00:00Z", "action": "unlock", "host": "mr-alpha-server", "by": "owner", "task": "example-task", "authorization": "Freigabe für Wartung – ok ✓", "previous_state": "LOCKED"}
+{"ts": "2026-01-04T08:00:00Z", "action": "relock", "host": "mr-gamma-nas", "by": "hermes", "previous_state": "UNLOCKED", "previous_task": "example-old-task"}
+{"ts": "2026-01-04T20:00:00Z", "action": "relock", "all": true, "by": "hermes"}
+{"ts": "2026-01-05T09:00:00Z", "action": "add", "host": "mr-zeta-device", "by": "owner", "aliases": [], "group": "media", "ip": "192.0.2.41", "state": "LOCKED"}
+{"ts": "2026-01-06T09:00:00Z", "action": "unlock", "host": "mr-beta-server", "by": "owner", "task": "example-bench", "authorization": "benchmark run approved", "previous_state": "LOCKED"}
+{"ts": "2026-01-06T12:00:00Z", "action": "relock", "host": "mr-beta-server", "by": "hermes", "previous_state": "UNLOCKED", "previous_task": "example-bench"}
+{"ts": "2026-01-07T09:00:00Z", "action": "unlock", "host": "mr-omega-device", "by": "owner", "task": "example-legacy", "authorization": "legacy entry", "previous_state": "LOCKED"}
+{"ts": "2026-01-07T10:00:00Z", "action": "unlock", "host": "mr-omega-device", "by": "owner", "task": "example-multiline", "authorization": "first line of the owner text\nsecond line", "previous_state": "LOCKED"}

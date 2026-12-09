@@ -1,0 +1,17 @@
+# Test values for helm lint / template in scripts/validate.sh and CI only. Documentation-only names and
+# addresses (RFC 2606 .invalid, RFC 5737 TEST-NET); never deployed. They also stand in for the external values
+# file, so they set every key kubernetes/apply.sh requires.
+api:
+  image:
+    tag: "0.0.0-test"
+    digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+nfs:
+  server: nfs.example.invalid
+  basePath: /export/server-management
+service:
+  loadBalancerIP: 192.0.2.80
+  loadBalancerSourceRanges:
+    - 192.0.2.0/24
+networkPolicy:
+  lanCidrs:
+    - 192.0.2.0/24

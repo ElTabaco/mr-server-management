@@ -1,0 +1,1179 @@
+{
+ "format": "msm-synthetic-dataset/1",
+ "doc": "Canonical synthetic dataset (plan 1.15). Single source of every test expectation; only RFC 5737 IPs, 00:00:5e:00:53:xx MACs, *.invalid names and Greek mr-* hosts. derive.py turns it into expected_snapshot.json; T58B transcribes it into the source formats.",
+ "import_at": "2026-01-01T00:00:00Z",
+ "settings": {
+  "lock.version": 1,
+  "lock.default_state": "LOCKED"
+ },
+ "texts": {
+  "ssh_config.header": [
+   "# Synthetic SSH config (test fixture, plan 1.15)",
+   "# Hosts are grouped by GROUP blocks below"
+  ],
+  "ssh_config.defaults": [
+   "Host *",
+   "    User svcuser",
+   "    IdentityFile /home/example/.ssh/id_example",
+   "    IdentitiesOnly yes",
+   "    StrictHostKeyChecking accept-new",
+   "    ConnectTimeout 10",
+   "    ServerAliveInterval 30"
+  ],
+  "lock_registry.header": [
+   "# server-lock registry (synthetic test fixture)",
+   "# Hosts are LOCKED unless explicitly unlocked for a task",
+   "# Edit only through server-lock",
+   "# Format: version 1",
+   ""
+  ],
+  "lock_registry.exceptions_comment": [
+   "# Standing exceptions (synthetic): reviewed lanes and general approvals"
+  ],
+  "ssh_sudo.password_login_comment": [
+   "# Hosts that log in with a password instead of a key"
+  ],
+  "llm_registry.header": [
+   "# LLM server registry (synthetic test fixture)",
+   "# Managed by server-registry",
+   ""
+  ]
+ },
+ "vault": {
+  "title": "# Server Groups",
+  "intro": [
+   "Synthetic overview of the example home lab (test fixture)."
+  ],
+  "notes": [
+   "## Notes",
+   "",
+   "Free notes section that belongs to no group."
+  ]
+ },
+ "entity_types": [
+  {
+   "name": "adb-device",
+   "applies_to": "host",
+   "description": "Android device reachable over ADB",
+   "required_facts": [
+    "interface.mac"
+   ]
+  },
+  {
+   "name": "device",
+   "applies_to": "host",
+   "description": "Small device",
+   "required_facts": [
+    "interface.mac"
+   ]
+  },
+  {
+   "name": "nas",
+   "applies_to": "host",
+   "description": "Network storage",
+   "required_facts": [
+    "os.kernel",
+    "storage>=1"
+   ]
+  },
+  {
+   "name": "server",
+   "applies_to": "host",
+   "description": "Server",
+   "required_facts": [
+    "hardware.cpu",
+    "os.kernel",
+    "interface.mac"
+   ]
+  }
+ ],
+ "groups": [
+  {
+   "name": "cluster",
+   "sort_order": 10,
+   "description": "Example cluster nodes",
+   "usage_rule": "cluster workloads only",
+   "hard_restriction": null,
+   "ssh_comment": [
+    "# Example cluster nodes",
+    "# cluster workloads only"
+   ],
+   "vault": {
+    "heading": "## cluster",
+    "intro": [
+     "Example cluster nodes."
+    ],
+    "columns": [
+     "Host",
+     "IP",
+     "User",
+     "Access",
+     "Role/Status"
+    ]
+   }
+  },
+  {
+   "name": "compute",
+   "sort_order": 20,
+   "description": "Example compute nodes",
+   "usage_rule": "LLM inference",
+   "hard_restriction": null,
+   "ssh_comment": [
+    "# Example compute nodes",
+    "# LLM inference"
+   ],
+   "vault": {
+    "heading": "## compute",
+    "intro": [
+     "Example compute nodes."
+    ],
+    "columns": [
+     "Host",
+     "IP",
+     "User",
+     "Access",
+     "Role/Status"
+    ]
+   }
+  },
+  {
+   "name": "media",
+   "sort_order": 30,
+   "description": "Example media devices",
+   "usage_rule": "media playback",
+   "hard_restriction": "media only",
+   "ssh_comment": [
+    "# Example media devices",
+    "# media playback",
+    "# HARD: media only"
+   ],
+   "vault": {
+    "heading": "## media",
+    "intro": [
+     "Example media devices. HARD: media only."
+    ],
+    "columns": [
+     "Host",
+     "IP",
+     "User",
+     "Access",
+     "Role/Status"
+    ]
+   }
+  },
+  {
+   "name": "lab",
+   "sort_order": 40,
+   "description": "Example lab",
+   "usage_rule": "experiments",
+   "hard_restriction": null,
+   "ssh_comment": [
+    "# Example lab",
+    "# experiments"
+   ],
+   "vault": {
+    "heading": "## lab",
+    "intro": [
+     "Example lab hosts."
+    ],
+    "columns": [
+     "Host",
+     "IP",
+     "User",
+     "Access",
+     "Role/Status"
+    ]
+   }
+  },
+  {
+   "name": "spare",
+   "sort_order": 50,
+   "description": "Spare capacity",
+   "usage_rule": "no hosts yet",
+   "hard_restriction": null,
+   "ssh_comment": [
+    "# Spare capacity",
+    "# no hosts yet"
+   ],
+   "vault": {
+    "heading": "## spare",
+    "intro": [
+     "No hosts yet."
+    ],
+    "columns": [
+     "Host",
+     "IP",
+     "User",
+     "Access",
+     "Role/Status"
+    ]
+   }
+  }
+ ],
+ "hosts": [
+  {
+   "name": "mr-alpha-server",
+   "entity_type": "server",
+   "group": "cluster",
+   "aliases": [
+    "mr-alpha"
+   ],
+   "ip": "192.0.2.10",
+   "mac": "00:00:5e:00:53:10",
+   "role": "control node, active",
+   "is_container_host": false,
+   "access": [
+    {
+     "protocol": "ssh",
+     "port": 22,
+     "credential_ref": null,
+     "sudo_secret_ref": "MR_ALPHA_SUDO_PASSWORD",
+     "password_login": false
+    }
+   ],
+   "ssh_options": [
+    [
+     "HostName",
+     "192.0.2.10"
+    ],
+    [
+     "User",
+     "svcuser"
+    ]
+   ],
+   "artifacts": {
+    "ssh_config": {
+     "sort_order": 10,
+     "names": [
+      "mr-alpha-server",
+      "mr-alpha"
+     ],
+     "comment_before": [
+      "# mr-alpha-server: example cluster control node"
+     ]
+    },
+    "ssh_sudo": {
+     "sort_order": 10,
+     "names": [
+      "mr-alpha-server",
+      "mr-alpha",
+      "192.0.2.10"
+     ],
+     "comment_before": [
+      "# cluster"
+     ]
+    },
+    "lock_registry": {
+     "sort_order": 10,
+     "names": [],
+     "comment_before": []
+    },
+    "server_groups": {
+     "sort_order": 10,
+     "names": [],
+     "comment_before": []
+    }
+   },
+   "lock": {
+    "state": "UNLOCKED",
+    "unlocked_for": "example-task",
+    "unlocked_by_text": "Freigabe für Wartung – ok ✓",
+    "unlocked_at": "2026-01-03T10:00:00Z",
+    "extra": {
+     "note": "example maintenance window"
+    },
+    "extra_order": [
+     "note"
+    ]
+   },
+   "vault_row": {
+    "cells": {
+     "Access": "ssh key, sudo",
+     "Role/Status": "control node, active"
+    },
+    "sort_order": 10
+   },
+   "vault_prose": [
+    "### mr-alpha-server",
+    "",
+    "- **CPU:** example-cpu-1",
+    "- **MAC:** 00:00:5e:00:53:10"
+   ],
+   "storage": [],
+   "doc_links": [
+    {
+     "kind": "vault",
+     "target": "Projects/Server-Groups#mr-alpha-server",
+     "title": "mr-alpha-server"
+    }
+   ],
+   "llm": null
+  },
+  {
+   "name": "mr-gamma-nas",
+   "entity_type": "nas",
+   "group": "cluster",
+   "aliases": [],
+   "ip": "192.0.2.30",
+   "mac": "00:00:5e:00:53:30",
+   "role": "storage, not a K8s node",
+   "is_container_host": false,
+   "access": [
+    {
+     "protocol": "ssh",
+     "port": 22,
+     "credential_ref": null,
+     "sudo_secret_ref": null,
+     "password_login": false
+    }
+   ],
+   "ssh_options": [
+    [
+     "HostName",
+     "192.0.2.30"
+    ],
+    [
+     "User",
+     "nasuser"
+    ]
+   ],
+   "artifacts": {
+    "ssh_config": {
+     "sort_order": 20,
+     "names": [
+      "mr-gamma-nas"
+     ],
+     "comment_before": []
+    },
+    "lock_registry": {
+     "sort_order": 20,
+     "names": [],
+     "comment_before": []
+    },
+    "server_groups": {
+     "sort_order": 20,
+     "names": [],
+     "comment_before": []
+    }
+   },
+   "lock": {
+    "state": "LOCKED",
+    "unlocked_for": null,
+    "unlocked_by_text": null,
+    "unlocked_at": null,
+    "extra": {},
+    "extra_order": []
+   },
+   "vault_row": {
+    "cells": {
+     "Access": "ssh key",
+     "Role/Status": "storage, not a K8s node"
+    },
+    "sort_order": 20
+   },
+   "vault_prose": [
+    "### mr-gamma-nas",
+    "",
+    "- **MAC:** 00:00:5e:00:53:30",
+    "- Storage export for the example cluster."
+   ],
+   "storage": [
+    {
+     "mount": "/srv/export/example",
+     "fs": "nfs",
+     "size": "2T",
+     "export_rule": "192.0.2.0/24(ro)",
+     "purpose": "example media export"
+    }
+   ],
+   "doc_links": [
+    {
+     "kind": "vault",
+     "target": "Projects/Server-Groups#mr-gamma-nas",
+     "title": "mr-gamma-nas"
+    }
+   ],
+   "llm": null
+  },
+  {
+   "name": "mr-beta-server",
+   "entity_type": "server",
+   "group": "compute",
+   "aliases": [
+    "mr-beta"
+   ],
+   "ip": "192.0.2.20",
+   "mac": "00:00:5e:00:53:20",
+   "role": "LLM inference, active",
+   "is_container_host": false,
+   "access": [
+    {
+     "protocol": "ssh",
+     "port": 22,
+     "credential_ref": null,
+     "sudo_secret_ref": "MR_BETA_SUDO_PASSWORD",
+     "password_login": false
+    }
+   ],
+   "ssh_options": [
+    [
+     "HostName",
+     "192.0.2.20"
+    ],
+    [
+     "User",
+     "svcuser"
+    ]
+   ],
+   "artifacts": {
+    "ssh_config": {
+     "sort_order": 10,
+     "names": [
+      "mr-beta-server",
+      "mr-beta"
+     ],
+     "comment_before": [
+      "# mr-beta-server: example LLM node"
+     ]
+    },
+    "ssh_sudo": {
+     "sort_order": 20,
+     "names": [
+      "mr-beta-server",
+      "mr-beta"
+     ],
+     "comment_before": [
+      "# compute"
+     ]
+    },
+    "lock_registry": {
+     "sort_order": 30,
+     "names": [],
+     "comment_before": []
+    },
+    "server_groups": {
+     "sort_order": 10,
+     "names": [],
+     "comment_before": []
+    }
+   },
+   "lock": {
+    "state": "LOCKED",
+    "unlocked_for": null,
+    "unlocked_by_text": null,
+    "unlocked_at": null,
+    "extra": {},
+    "extra_order": []
+   },
+   "vault_row": {
+    "cells": {
+     "Access": "ssh key, sudo",
+     "Role/Status": "LLM inference, active"
+    },
+    "sort_order": 10
+   },
+   "vault_prose": [
+    "### mr-beta-server",
+    "",
+    "- **MAC:** 00:00:5e:00:53:20"
+   ],
+   "storage": [],
+   "doc_links": [
+    {
+     "kind": "vault",
+     "target": "Projects/Server-Groups#mr-beta-server",
+     "title": "mr-beta-server"
+    }
+   ],
+   "llm": {
+    "record_name": "mr-beta-server",
+    "sort_order": 10,
+    "record": {
+     "server": {
+      "name": "mr-beta-server",
+      "hostname": "mr-beta",
+      "address": "192.0.2.20",
+      "operating_system": "Debian 13",
+      "kernel": "6.12.0-example"
+     },
+     "access": {
+      "ssh_user": "ops",
+      "auth_method": "publickey",
+      "credential_ref": null,
+      "key_ref": null
+     },
+     "hardware": {
+      "cpu": "example-cpu-2",
+      "cpu_threads": 16,
+      "ram": "64 GiB",
+      "ram_speed": null,
+      "gpu": "example-gpu-1",
+      "gpu_vram": null,
+      "storage": null
+     },
+     "software": {
+      "llama_cpp": "example-build",
+      "ollama": null,
+      "other_runtimes": null
+     },
+     "llm": {
+      "model": "example-model-a",
+      "architecture": null,
+      "quantization": "Q4_K_M",
+      "backend": "llama.cpp",
+      "context": 32768,
+      "gpu_offload": null,
+      "cpu_threads": null,
+      "other_parameters": "--example-flag --threads 8",
+      "alias": "example-alias",
+      "endpoint": "http://192.0.2.20:8080/v1"
+     },
+     "optimization": {
+      "objective": "example inference objective",
+      "benchmark": null,
+      "selected_reason": null
+     },
+     "state": {
+      "state": "LLM_ACTIVE",
+      "llm_active": true,
+      "workload_lock": true,
+      "authorized_workload": null,
+      "lock_owner": "hermes",
+      "lock_reason": "example inference workload",
+      "lock_created_at": "2026-01-10T09:00:00Z"
+     },
+     "verification": {
+      "last_verified_at": {
+       "$yaml": "date",
+       "v": "2026-01-15"
+      },
+      "last_verification_result": "ok",
+      "last_verification_alias_served": "example-alias"
+     },
+     "checklist": {
+      "server_identity_recorded": true,
+      "hardware_discovered": true,
+      "software_backend_discovered": true,
+      "optimization_objective_known": true,
+      "model_candidates_evaluated": true,
+      "user_approved_model_selection": true,
+      "model_selected": true,
+      "model_installed": true,
+      "configuration_optimized": true,
+      "benchmark_completed": false,
+      "final_configuration_validated": false,
+      "workload_lock_state_established": false,
+      "server_record_updated": false,
+      "lessons_learned_recorded": false,
+      "subagent_knowledge_improved": false,
+      "final_report_presented": false
+     },
+     "history": {
+      "integration_date": "2026-01-10T09:00:00Z",
+      "changes": [
+       {
+        "at": "2026-01-10T09:00:00Z",
+        "action": "deploy",
+        "detail": "initial example deployment"
+       },
+       {
+        "at": "2026-01-15T14:30:00Z",
+        "action": "tune",
+        "detail": "example context increase"
+       }
+      ],
+      "failures": [],
+      "fixes": [],
+      "lessons_learned": []
+     }
+    }
+   }
+  },
+  {
+   "name": "mr-delta-server",
+   "entity_type": "server",
+   "group": "compute",
+   "aliases": [
+    "mr-delta",
+    "delta-server"
+   ],
+   "ip": "192.0.2.21",
+   "mac": "00:00:5e:00:53:21",
+   "role": "LLM fallback, idle",
+   "is_container_host": false,
+   "access": [
+    {
+     "protocol": "ssh",
+     "port": 22,
+     "credential_ref": null,
+     "sudo_secret_ref": "MR_DELTA_SSH_PASSWORD",
+     "password_login": true
+    }
+   ],
+   "ssh_options": [
+    [
+     "HostName",
+     "192.0.2.21"
+    ],
+    [
+     "User",
+     "svcuser"
+    ],
+    [
+     "PubkeyAuthentication",
+     "no"
+    ],
+    [
+     "PreferredAuthentications",
+     "password"
+    ]
+   ],
+   "artifacts": {
+    "ssh_config": {
+     "sort_order": 20,
+     "names": [
+      "mr-delta-server",
+      "mr-delta",
+      "delta-server"
+     ],
+     "comment_before": []
+    },
+    "ssh_sudo": {
+     "sort_order": 30,
+     "names": [
+      "mr-delta-server",
+      "mr-delta",
+      "delta-server"
+     ],
+     "comment_before": []
+    },
+    "lock_registry": {
+     "sort_order": 40,
+     "names": [],
+     "comment_before": []
+    },
+    "server_groups": {
+     "sort_order": 20,
+     "names": [],
+     "comment_before": []
+    }
+   },
+   "lock": {
+    "state": "LOCKED",
+    "unlocked_for": null,
+    "unlocked_by_text": null,
+    "unlocked_at": null,
+    "extra": {},
+    "extra_order": []
+   },
+   "vault_row": {
+    "cells": {
+     "Access": "password",
+     "Role/Status": "LLM fallback, idle"
+    },
+    "sort_order": 20
+   },
+   "vault_prose": [
+    "### mr-delta-server",
+    "",
+    "- **MAC:** 00:00:5e:00:53:21"
+   ],
+   "storage": [],
+   "doc_links": [
+    {
+     "kind": "vault",
+     "target": "Projects/Server-Groups#mr-delta-server",
+     "title": "mr-delta-server"
+    }
+   ],
+   "llm": {
+    "record_name": "delta-server",
+    "sort_order": 20,
+    "record": {
+     "server": {
+      "name": "delta-server",
+      "hostname": null,
+      "address": "192.0.2.21",
+      "operating_system": null,
+      "kernel": null
+     },
+     "llm": {
+      "model": "example-model-b",
+      "quantization": "Q5_K_M",
+      "context": 8192
+     },
+     "state": {
+      "state": "AVAILABLE",
+      "llm_active": false,
+      "workload_lock": false,
+      "authorized_workload": null,
+      "lock_owner": null,
+      "lock_reason": null,
+      "lock_created_at": null
+     },
+     "history": {
+      "changes": [
+       {
+        "at": "2026-01-12T08:00:00Z",
+        "action": "deploy",
+        "detail": "example fallback - long synthetic maintenance note: step 1 checked, see PR #1 and runbook #2; step 2 checked, see PR #2 and runbook #3; step 3 checked, see PR #3 and runbook #4; step 4 checked, see PR #4 and runbook #5; step 5 checked, see PR #5 and runbook #6; step 6 checked, see PR #6 and runbook #7; step 7 checked, see PR #7 and runbook #8; step 8 checked, see PR #8 and runbook #9; step 9 checked, see PR #9 and runbook #10; step 10 checked, see PR #10 and runbook #11; step 11 checked, see PR #11 and runbook #12; step 12 checked, see PR #12 and runbook #13; step 13 checked, see PR #13 and runbook #14; step 14 checked, see PR #14 and runbook #15; step 15 checked, see PR #15 and runbook #16; step 16 checked, see PR #16 and runbook #17; step 17 checked, see PR #17 and runbook #18; step 18 checked, see PR #18 and runbook #19; step 19 checked, see PR #19 and runbook #20; step 20 checked, see PR #20 and runbook #21; step 21 checked, see PR #21 and runbook #22; step 22 checked, see PR #22 and runbook #23; step 23 checked, see PR #23 and runbook #24; step 24 checked, see PR #24 and runbook #25; step 25 checked, see PR #25 and runbook #26; step 26 checked, see PR #26 and runbook #27; step 27 checked, see PR #27 and runbook #28; step 28 checked, see PR #28 and runbook #29; step 29 checked, see PR #29 and runbook #30; step 30 checked, see PR #30 and runbook #31; step 31 checked, see PR #31 and runbook #32; step 32 checked, see PR #32 and runbook #33; step 33 checked, see PR #33 and runbook #34; step 34 checked, see PR #34 and runbook #35; step 35 checked, see PR #35 and runbook #36; step 36 checked, see PR #36 and runbook #37; step 37 checked, see PR #37 and runbook #38; step 38 checked, see PR #38 and runbook #39; step 39 checked, see PR #39 and runbook #40; step 40 checked, see PR #40 and runbook #41; step 41 checked, see PR #41 and runbook #42; step 42 checked, see PR #42 and runbook #43; step 43 checked, see PR #43 and runbook #44; step 44 checked, see PR #44 and runbook #45; step 45 checked, see PR #45 and runbook #46; step 46 checked, see PR #46 and runbook #47; step 47 checked, see PR #47 and runbook #48; step 48 checked, see PR #48 and runbook #49; step 49 checked, see PR #49 and runbook #50; step 50 checked, see PR #50 and runbook #51; step 51 checked, see PR #51 and runbook #52; step 52 checked, see PR #52 and runbook #53; step 53 checked, see PR #53 and runbook #54; step 54 checked, see PR #54 and runbook #55; step 55 checked, see PR #55 and runbook #56; step 56 checked, see PR #56 and runbook #57; step 57 checked, see PR #57 and runbook #58; step 58 checked, see PR #58 and runbook #59; step 59 checked, see PR #59 and runbook #60;"
+       }
+      ],
+      "failures": "none"
+     }
+    }
+   }
+  },
+  {
+   "name": "mr-epsilon-device",
+   "entity_type": "device",
+   "group": "media",
+   "aliases": [
+    "mr-epsilon"
+   ],
+   "ip": "192.0.2.40",
+   "mac": "00:00:5e:00:53:40",
+   "role": "media player",
+   "is_container_host": false,
+   "access": [
+    {
+     "protocol": "ssh",
+     "port": 22,
+     "credential_ref": null,
+     "sudo_secret_ref": "MR_EPSILON_SUDO_PASSWORD",
+     "password_login": false
+    }
+   ],
+   "ssh_options": [
+    [
+     "HostName",
+     "192.0.2.40"
+    ],
+    [
+     "User",
+     "svcuser"
+    ]
+   ],
+   "artifacts": {
+    "ssh_config": {
+     "sort_order": 10,
+     "names": [
+      "mr-epsilon-device",
+      "mr-epsilon"
+     ],
+     "comment_before": [
+      "# mr-epsilon-device: example media player",
+      "# media use only, never batch jobs"
+     ]
+    },
+    "ssh_sudo": {
+     "sort_order": 40,
+     "names": [
+      "mr-epsilon-device",
+      "mr-epsilon"
+     ],
+     "comment_before": [
+      "# media"
+     ]
+    },
+    "lock_registry": {
+     "sort_order": 50,
+     "names": [],
+     "comment_before": []
+    },
+    "server_groups": {
+     "sort_order": 10,
+     "names": [],
+     "comment_before": []
+    }
+   },
+   "lock": {
+    "state": "LOCKED",
+    "unlocked_for": null,
+    "unlocked_by_text": null,
+    "unlocked_at": null,
+    "extra": {},
+    "extra_order": []
+   },
+   "vault_row": {
+    "cells": {
+     "Access": "ssh key, sudo",
+     "Role/Status": "media player"
+    },
+    "sort_order": 10
+   },
+   "vault_prose": [
+    "### mr-epsilon-device",
+    "",
+    "- **MAC:** 00:00:5e:00:53:40"
+   ],
+   "storage": [],
+   "doc_links": [
+    {
+     "kind": "vault",
+     "target": "Projects/Server-Groups#mr-epsilon-device",
+     "title": "mr-epsilon-device"
+    }
+   ],
+   "llm": null
+  },
+  {
+   "name": "mr-zeta-device",
+   "entity_type": "adb-device",
+   "group": "media",
+   "aliases": [],
+   "ip": "192.0.2.41",
+   "mac": "00:00:5e:00:53:41",
+   "role": "media stick",
+   "is_container_host": false,
+   "access": [
+    {
+     "protocol": "adb",
+     "port": 5555,
+     "credential_ref": null,
+     "sudo_secret_ref": null,
+     "password_login": false
+    }
+   ],
+   "ssh_options": [],
+   "artifacts": {
+    "lock_registry": {
+     "sort_order": 60,
+     "names": [],
+     "comment_before": []
+    },
+    "server_groups": {
+     "sort_order": 20,
+     "names": [],
+     "comment_before": []
+    }
+   },
+   "lock": {
+    "state": "LOCKED",
+    "unlocked_for": null,
+    "unlocked_by_text": null,
+    "unlocked_at": null,
+    "extra": {},
+    "extra_order": []
+   },
+   "vault_row": {
+    "cells": {
+     "Access": "adb",
+     "Role/Status": "media stick"
+    },
+    "sort_order": 20
+   },
+   "vault_prose": [
+    "### mr-zeta-device",
+    "",
+    "- **MAC:** 00:00:5e:00:53:41"
+   ],
+   "storage": [],
+   "doc_links": [
+    {
+     "kind": "vault",
+     "target": "Projects/Server-Groups#mr-zeta-device",
+     "title": "mr-zeta-device"
+    }
+   ],
+   "llm": null
+  },
+  {
+   "name": "mr-eta-device",
+   "entity_type": "device",
+   "group": "lab",
+   "aliases": [
+    "mr-eta"
+   ],
+   "ip": "192.0.2.50",
+   "mac": "00:00:5e:00:53:50",
+   "role": "lab container host",
+   "is_container_host": true,
+   "access": [
+    {
+     "protocol": "ssh",
+     "port": 22,
+     "credential_ref": null,
+     "sudo_secret_ref": "MR_ETA_SUDO_PASSWORD",
+     "password_login": false
+    }
+   ],
+   "ssh_options": [
+    [
+     "HostName",
+     "host.containers.internal"
+    ],
+    [
+     "User",
+     "svcuser"
+    ],
+    [
+     "HostKeyAlias",
+     "mr-eta-device"
+    ]
+   ],
+   "artifacts": {
+    "ssh_config": {
+     "sort_order": 10,
+     "names": [
+      "mr-eta-device",
+      "mr-eta",
+      "192.0.2.50"
+     ],
+     "comment_before": [
+      "# mr-eta-device: example container host"
+     ]
+    },
+    "ssh_sudo": {
+     "sort_order": 50,
+     "names": [
+      "mr-eta-device",
+      "mr-eta",
+      "192.0.2.50"
+     ],
+     "comment_before": [
+      "# lab"
+     ]
+    },
+    "lock_registry": {
+     "sort_order": 70,
+     "names": [],
+     "comment_before": []
+    },
+    "server_groups": {
+     "sort_order": 10,
+     "names": [],
+     "comment_before": []
+    }
+   },
+   "lock": {
+    "state": "LOCKED",
+    "unlocked_for": null,
+    "unlocked_by_text": null,
+    "unlocked_at": null,
+    "extra": {},
+    "extra_order": []
+   },
+   "vault_row": {
+    "cells": {
+     "Access": "ssh key, sudo",
+     "Role/Status": "lab container host"
+    },
+    "sort_order": 10
+   },
+   "vault_prose": [
+    "### mr-eta-device",
+    "",
+    "- **MAC:** 00:00:5e:00:53:50"
+   ],
+   "storage": [],
+   "doc_links": [
+    {
+     "kind": "vault",
+     "target": "Projects/Server-Groups#mr-eta-device",
+     "title": "mr-eta-device"
+    }
+   ],
+   "llm": null
+  }
+ ],
+ "exceptions": [
+  {
+   "id": "example-review",
+   "sort_order": 10,
+   "fields": {
+    "purpose": "example review lane",
+    "preferred_for_review": "mr-beta-server",
+    "preferred_url": "http://192.0.2.20:8080/v1",
+    "preferred_model": "example-model-a",
+    "fallback_for_review": "mr-delta-server",
+    "fallback_url": "http://delta-server.invalid:8080/v1",
+    "fallback_model": "example-model-b",
+    "added_by_text": "owner, 2026-01-02"
+   },
+   "lanes": [
+    {
+     "lane": "preferred",
+     "host": "mr-beta-server",
+     "keys": [
+      "preferred_for_review",
+      "preferred_url",
+      "preferred_model"
+     ]
+    },
+    {
+     "lane": "fallback",
+     "host": "mr-delta-server",
+     "keys": [
+      "fallback_for_review",
+      "fallback_url",
+      "fallback_model"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "example-inference",
+   "sort_order": 20,
+   "fields": {
+    "host": "mr-delta-server",
+    "url": "http://192.0.2.21:8080/v1",
+    "purpose": "example inference"
+   },
+   "lanes": [
+    {
+     "lane": "main",
+     "host": "mr-delta-server",
+     "keys": [
+      "host",
+      "url",
+      "purpose"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "example-general",
+   "sort_order": 30,
+   "fields": {
+    "purpose": "example general exception",
+    "url": "https://example.invalid/"
+   },
+   "lanes": []
+  }
+ ],
+ "audit": [
+  {
+   "ts": "2026-01-02T09:00:00Z",
+   "action": "add",
+   "host": "mr-alpha-server",
+   "by": "owner",
+   "aliases": [
+    "mr-alpha"
+   ],
+   "group": "cluster",
+   "ip": "192.0.2.10",
+   "state": "LOCKED"
+  },
+  {
+   "ts": "2026-01-02T09:05:00Z",
+   "action": "exception-add",
+   "exception_id": "example-review",
+   "by": "owner",
+   "purpose": "example review lane",
+   "model": "example-model-a",
+   "url": "http://192.0.2.20:8080/v1"
+  },
+  {
+   "ts": "2026-01-03T10:00:00Z",
+   "action": "unlock",
+   "host": "mr-alpha-server",
+   "by": "owner",
+   "task": "example-task",
+   "authorization": "Freigabe für Wartung – ok ✓",
+   "previous_state": "LOCKED"
+  },
+  {
+   "ts": "2026-01-04T08:00:00Z",
+   "action": "relock",
+   "host": "mr-gamma-nas",
+   "by": "hermes",
+   "previous_state": "UNLOCKED",
+   "previous_task": "example-old-task"
+  },
+  {
+   "ts": "2026-01-04T20:00:00Z",
+   "action": "relock",
+   "all": true,
+   "by": "hermes"
+  },
+  {
+   "ts": "2026-01-05T09:00:00Z",
+   "action": "add",
+   "host": "mr-zeta-device",
+   "by": "owner",
+   "aliases": [],
+   "group": "media",
+   "ip": "192.0.2.41",
+   "state": "LOCKED"
+  },
+  {
+   "ts": "2026-01-06T09:00:00Z",
+   "action": "unlock",
+   "host": "mr-beta-server",
+   "by": "owner",
+   "task": "example-bench",
+   "authorization": "benchmark run approved",
+   "previous_state": "LOCKED"
+  },
+  {
+   "ts": "2026-01-06T12:00:00Z",
+   "action": "relock",
+   "host": "mr-beta-server",
+   "by": "hermes",
+   "previous_state": "UNLOCKED",
+   "previous_task": "example-bench"
+  },
+  {
+   "ts": "2026-01-07T09:00:00Z",
+   "action": "unlock",
+   "host": "mr-omega-device",
+   "by": "owner",
+   "task": "example-legacy",
+   "authorization": "legacy entry",
+   "previous_state": "LOCKED"
+  },
+  {
+   "ts": "2026-01-07T10:00:00Z",
+   "action": "unlock",
+   "host": "mr-omega-device",
+   "by": "owner",
+   "task": "example-multiline",
+   "authorization": "first line of the owner text\nsecond line",
+   "previous_state": "LOCKED"
+  }
+ ],
+ "services": [
+  {
+   "name": "example-api",
+   "kind": "k8s",
+   "host": null,
+   "namespace": "example",
+   "argo_app": "example-api",
+   "lb_ip": "198.51.100.10",
+   "port": 8080,
+   "protocol": "http",
+   "endpoint_url": null,
+   "status": "active",
+   "source": "notes:Server-Groups.md"
+  },
+  {
+   "name": "mr-beta-server-llm-endpoint",
+   "kind": "llm-endpoint",
+   "host": "mr-beta-server",
+   "namespace": null,
+   "argo_app": null,
+   "lb_ip": null,
+   "port": 8080,
+   "protocol": "http",
+   "endpoint_url": "http://192.0.2.20:8080/v1",
+   "status": null,
+   "source": "import:llm_registry"
+  }
+ ],
+ "survey": {
+  "host": "mr-gamma-nas",
+  "os": {
+   "os_name": "Debian",
+   "os_version": "13",
+   "kernel": "6.12.0-example",
+   "arch": "x86_64"
+  },
+  "hardware": {
+   "cpu": "example-cpu-3",
+   "cpu_cores": 4,
+   "memory_mb": 8192,
+   "arch": "x86_64"
+  }
+ }
+}

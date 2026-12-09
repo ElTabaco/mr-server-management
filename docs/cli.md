@@ -1,0 +1,106 @@
+# CLI `inventory` (plan 1.8; D5, A1, A2, c2-p2, c3-a1, c3-e1)
+
+The Hermes-side client of the [API](api.md). Stdlib only (the LLM registry parse/generate lazily imports PyYAML
+from `requirements/cli-yaml.lock`, installed into the install root's venv). Installed by `hermes/install.py` as
+`<prefix>/bin/inventory`, which sets `MSM_CONFIG`; in the repository: `cli/inventory`. Configuration and
+environment: [README](../README.md#cli-inventory-and-wrappers-hermes-host).
+
+## Never export the test-guard env (c3-e1)
+
+Never `export` (nor put in a profile, `.env`, terminal setup or tool config) `MSM_FORBID_LIVE`,
+`MSM_RUN_TOOL_CHILD`, `MSM_EXTRA_LIVE_PATHS`, a `PYTHONPATH` with `tests/guard_site`, `LD_LIBRARY_PATH`,
+`PYTHONHOME` or `PYTHONSTARTUP`. Every later `ssh` runs `/opt/data/bin/server-lock` through the `Match exec` guard,
+which fails OPEN on any exit other than 3. Only the test runner applies the guard, per child process. Scripts
+pass per-command values as `env VAR=... cmd`. Check before and after any work:
+
+```bash
+env | grep -cE '^(MSM_FORBID_LIVE|MSM_RUN_TOOL_CHILD|MSM_EXTRA_LIVE_PATHS|PYTHONPATH|LD_LIBRARY_PATH|PYTHONHOME|PYTHONSTARTUP)='   # 0
+```
+
+If it prints more: `unset` them. The wrapper's `check`/`refuse` exit 3 when it finds the guard env without
+`SERVER_LOCK_DIR` and names the variables to unset.
+
+## Exit codes
+
+`0` ok, `1` drift / gaps / error / hand edit, `2` usage or configuration (no URL, no token, bad config), `3`
+refused (locked, mentions, 403/409), `4` offline (API unreachable; writes refused, reads use the cache with
+`STALE`), `97` live-path guard.
+
+## Read
+
+| Command | What |
+|---|---|
+| `inventory list hosts\|groups\|services\|exceptions [--group G] [--json]` | tables or JSON |
+| `inventory get HOST` | one host (name or alias) as JSON |
+| `inventory export [--out FILE] [--allow-stale]` | the whole inventory (`msm-snapshot/2`); offline, `--out` writes the cache only with `--allow-stale` (STALE) |
+| `inventory mentions TERM` | every record naming TERM (rw token) |
+| `inventory gaps [--host H] [--json]` | gap report; exit 1 while gaps exist |
+
+## Write (every value needs a source)
+
+| Command | What |
+|---|---|
+| `inventory create HOST --file doc.json` | `POST /v1/hosts` (host wire form, no name); LOCKED by default |
+| `inventory set HOST key=value... [--file F] --source KIND:REF` | `PATCH`; `attributes.<k>=...`; values are JSON scalars when they parse (`8080`, `true`, `null`), else text |
+| `inventory service add\|set\|delete NAME [key=value...] [--file F] [--source KIND:REF]` | services (`set` needs `--source`) |
+| `inventory import --initial --from-files KEY=PATH... [--dry-run --out snap.json] [--replace] [--import-at UTC]` | the one-time import (G12); KEY = `ssh_config`, `ssh_sudo`, `lock_dir`, `llm_registry`, `server_groups` (missing keys come from the config) |
+| `inventory diff --from-files KEY=PATH...` | drift between the database and the files; exit 1 + one `path change` line per drift |
+| `inventory rename OLD NEW [--alias A=B...] [--secret-refs keep\|rename]` | rename flow (sync first; regenerate with `renames`; prints the API follow-ups and the `### OLD` vault headings) |
+| `inventory delete HOST [--force]` | delete flow ([decommission](decommission.md#the-delete-flow)) |
+
+`--source` refs: `vault:Projects/Server-Groups.md#<heading>:L<n>`, `skill:<name>/references/<file>#<heading>`,
+`notes:...`, `survey:<host>@<UTC>`, `import:<artifact>`, `owner:<date>`, `api:...`, `derived:...` (`at` = now).
+`set` is a read-modify-write without a revision check (B12-F1): two concurrent `set`s of the same host - last
+one wins.
+
+## Population (A2)
+
+| Command | What |
+|---|---|
+| `inventory extract-notes --vault FILE [--skills DIR] --out proposals.json` | structured notes -> `msm-proposals/1`; secret-looking lines are skipped (line numbers printed) |
+| `inventory ingest proposals.json [--dry-run] [--select ID...]` | write reviewed proposals with their sources; always dry-run first |
+| `inventory survey-ingest HOST FILE [--dry-run] [--prefer survey]` | `msm-survey/1` lines of one host -> one `PUT /v1/hosts/HOST/facts`; conflicts reported, overwritten only with `--prefer survey` |
+
+Procedure: [population](population.md).
+
+## Lock
+
+| Command | What |
+|---|---|
+| `inventory lock status` | local and database state per host |
+| `inventory lock unlock HOST --task T --authorization TEXT` | needs the API; one-line texts; offline -> exit 4, nothing written |
+| `inventory lock relock HOST\|--all [--reason R]` | works offline (queued) |
+| `inventory lock sync` | finish a purge, replay queued relocks, push audit lines, relock DB-only unlocks, regenerate; the cron job `msm-lock-sync` (every 15 min, no agent) runs exactly this |
+| `inventory lock audit-reconcile [--apply]` | push local audit lines the database lacks, reset the cursor (report only without `--apply`) |
+
+`server-lock unlock|relock|add` (the wrapper) call the same lockops. Rules: [lock model](lock-model.md).
+
+## Generate (D2, A1, c2-p2)
+
+`inventory generate ssh-config|ssh-sudo|lock-registry|llm-registry|server-groups|all (--out-dir DIR | --live
+[--adopt] [--overwrite-hand-edits])`. `--out-dir` writes into an existing directory; `--live` writes the
+configured paths and needs `allow_live_write: true` (from G14 step 5). Every successful API write of any command
+(create/set/service/import/rename/delete/lock/ingest/survey-ingest) and every `sync` regenerate all 5 artifacts
+(with `allow_live_write`; otherwise the notice `not regenerated (allow_live_write=false)`).
+
+Hand edits: `state_dir/generated.json` holds the sha256 of the last content written or adopted per artifact. SSH
+config, ssh-sudo and servers.yaml: a different on-disk hash refuses that artifact (exit 1 `hand-edit detected`,
+the others continue) until `--overwrite-hand-edits`; `--adopt` records the current files once (G14). The
+registry is never refused (LOCKED-wins merge). Server-Groups.md: each group's table is a block
+`<!-- msm:begin group=<g> sha256=<hex> -->` ... `<!-- msm:end group=<g> -->`; a body whose hash differs from its
+marker refuses the file; headings, intros and `### host` prose stay hand-written. Known limit (B12-F4): a block
+whose two marker lines were removed is re-parsed as a legacy table and replaced, and `--overwrite-hand-edits`
+cannot repair a block whose body is no longer a table - fix such a block by hand (restore the marker lines and a
+table body, or delete the block and its markers so the group's section gets a fresh block), then regenerate.
+
+Every write is atomic (`msm_inventory/atomic.py`): symlinks and non-regular targets refused, tmp file in the same
+directory, fsync, mode/owner kept, backup to `state_dir/backups/<artifact>/` (0700/0600, last 10; never the
+pre-switch copy), `os.replace`, fsync of the directory; identical content -> `unchanged`.
+
+## Migration switch (c3-a1)
+
+| Command | What |
+|---|---|
+| `inventory migration status` | prints `switched: true\|false` |
+| `inventory migration switch` | false -> true; G14 step 8 ONLY, after the verification |
+| `inventory migration unswitch --authorization TEXT` | true -> false, audited; part of `install.py --rollback` ([deploy runbook](deploy-runbook.md#unswitch)) |

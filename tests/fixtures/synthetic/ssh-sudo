@@ -1,0 +1,38 @@
+#!/usr/bin/env python3
+"""ssh-sudo (SYNTHETIC test fixture, plan 1.15): run a command with sudo on a host.
+
+The sudo password is looked up by its secret NAME in the Hermes secret store at run time; this file never
+contains a secret value. Only the HOSTS / PASSWORD_LOGIN region below is managed by mr-server-management.
+"""
+
+import sys
+
+HOSTS = {
+    # cluster
+    "MR_ALPHA_SUDO_PASSWORD": ("mr-alpha-server", "mr-alpha", "192.0.2.10"),
+    # compute
+    "MR_BETA_SUDO_PASSWORD": ("mr-beta-server", "mr-beta"),
+    "MR_DELTA_SSH_PASSWORD": ("mr-delta-server", "mr-delta", "delta-server"),
+    # media
+    "MR_EPSILON_SUDO_PASSWORD": ("mr-epsilon-device", "mr-epsilon"),
+    # lab
+    "MR_ETA_SUDO_PASSWORD": ("mr-eta-device", "mr-eta", "192.0.2.50"),
+}
+# Hosts that log in with a password instead of a key
+PASSWORD_LOGIN = {"MR_DELTA_SSH_PASSWORD"}
+
+
+def secret_name_for(host):
+    return next(k for k, names in HOSTS.items() if host in names)
+
+
+def main(argv):
+    if len(argv) < 3:
+        print("usage: ssh-sudo HOST COMMAND...", file=sys.stderr)
+        return 2
+    print(f"would run on {argv[1]} with the secret named {secret_name_for(argv[1])}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

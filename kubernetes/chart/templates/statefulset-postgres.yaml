@@ -1,0 +1,104 @@
+{{- /*
+PostgreSQL 18 (plan 1.12, D6): one pod, official image pinned by tag + digest, data directory on the static NFS
+PV (pgdata). uid/gid 999 (the image's postgres user owns PGDATA on the share), read-only root filesystem with
+emptyDirs for the socket dir, /tmp and /dev/shm. The superuser msm_admin only ever exists inside this pod and
+the migrate initContainer; its password comes from the Secret by reference.
+*/ -}}
+{{- $fn := include "msm.fullname" . -}}
+{{- $pg := .Values.postgres -}}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $fn }}-postgres
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "msm.labels" . | nindent 4 }}
+    app.kubernetes.io/component: postgres
+spec:
+  replicas: 1
+  serviceName: {{ $fn }}-postgres-headless
+  podManagementPolicy: OrderedReady
+  updateStrategy:
+    type: RollingUpdate
+  selector:
+    matchLabels:
+      {{- include "msm.selectorLabels" (dict "ctx" . "component" "postgres") | nindent 6 }}
+  template:
+    metadata:
+      # Selector labels + app only (B19:l1): no version / chart label, so a chart or API release does not
+      # change the pod template and restart the database.
+      labels:
+        {{- include "msm.selectorLabels" (dict "ctx" . "component" "postgres") | nindent 8 }}
+        app: {{ $fn }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: {{ $pg.terminationGracePeriodSeconds }}
+      securityContext:
+        {{- include "msm.podSecurityContext" $pg.securityContext | nindent 8 }}
+      containers:
+        - name: postgres
+          image: {{ include "msm.image" (dict "image" $pg.image "key" "postgres.image") | quote }}
+          imagePullPolicy: {{ $pg.image.pullPolicy }}
+          env:
+            - name: POSTGRES_USER
+              value: {{ $pg.adminUser | quote }}
+            - name: POSTGRES_DB
+              value: {{ $pg.database | quote }}
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.database }}
+                  key: admin-password
+            - name: PGDATA
+              value: /var/lib/postgresql/18/docker
+          ports:
+            - name: postgres
+              containerPort: {{ $pg.port }}
+              protocol: TCP
+          {{- $ready := list "pg_isready" "-U" $pg.adminUser "-d" $pg.database "-h" "127.0.0.1" "-p" (toString $pg.port) "-q" }}
+          startupProbe:
+            exec:
+              command: {{ toJson $ready }}
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            exec:
+              command: {{ toJson $ready }}
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            exec:
+              command: {{ toJson $ready }}
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 6
+          securityContext:
+            {{- include "msm.containerSecurityContext" . | nindent 12 }}
+          resources:
+            {{- toYaml $pg.resources | nindent 12 }}
+          volumeMounts:
+            - name: pgdata
+              mountPath: /var/lib/postgresql
+            - name: run
+              mountPath: /var/run/postgresql
+            - name: tmp
+              mountPath: /tmp
+            - name: shm
+              mountPath: /dev/shm
+      volumes:
+        - name: pgdata
+          persistentVolumeClaim:
+            claimName: {{ $fn }}-pgdata
+        - name: run
+          emptyDir:
+            sizeLimit: 16Mi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 256Mi
+        - name: shm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 256Mi

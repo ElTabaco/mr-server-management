@@ -1,0 +1,111 @@
+# Population procedure (plan 1.9, A2, s3; gates G15-G17)
+
+The initial import (G12) carries only what the five source files hold. Every other fact - hardware, OS,
+interfaces, storage/exports, services/MetalLB endpoints, roles, prose details - is **population** (A2, mandatory
+in Phase 2 for every host). The order is fixed:
+
+1. **Notes first** (section 1-3): vault, skill references and the owner's intake facts, each value with the
+   source it comes from. Nothing is written without a dry-run and the owner's selection.
+2. **Then read-only probes** (section 4) for what the notes do not hold: host by host, each under its own
+   owner unlock (G16), relocked right after. The survey script changes nothing on the host.
+3. **Gap report** (section 5): whatever is still unknown goes to the owner.
+
+## 1. What to read
+
+| Input | Command | Source written |
+|-------|---------|----------------|
+| Vault file (`Projects/Server-Groups.md`): `### <host> (<free text>)` sections, bullets `- **Key:** value`, two-column key/value tables, `[[wikilinks]]` | `inventory extract-notes --vault FILE [--skills DIR] --out proposals.json` | `vault:<dir>/<file>#<host>:L<line>` |
+| Skill references (`<skills>/<skill>/references/*.md`, same structure) | `--skills DIR` of `extract-notes` | `skill:<skill>/references/<file>#<host>:L<line>` |
+| Free prose of the same files | the agent, by hand, into the same `msm-proposals/1` file (section 2) | `vault:...#<host>:L<line>` |
+| Intake facts (what the owner stated in the intake of this project, or answers later) | the agent, by hand, into the proposals file; or `inventory set HOST key=value --source owner:<date>` | `owner:<date> <where it was said>` |
+| Survey of one host (`survey/host-survey.sh`, `survey/adb-survey.sh`, run after the owner's unlock, G16) | `inventory survey-ingest HOST FILE --dry-run`, then without `--dry-run` | `survey:<host>@<UTC>` |
+
+Group tables are import data (G12) and give no proposals. Only the first token of a `###` heading names a host,
+and only when the file's tables list that host; other `###` headings are not host sections.
+
+## 2. Proposal format and citation rules
+
+```json
+{"format": "msm-proposals/1", "proposals": [
+  {"id": "n1", "host": "<name>", "field": "hardware.cpu", "value": "<text>",
+   "source": "vault:Projects/Server-Groups.md#<host>:L<line>", "confidence": "high"}
+]}
+```
+
+- `id`: a plain token (letters, digits, `. _ -`, at most 32). `host`: the host's name.
+- `field` - exactly these are accepted (`ingest` and this list come from one tuple, `PROPOSAL_FIELDS`):
+  <!-- fields:begin -->
+  host facts `device_hostname`, `role`, `purpose_restriction`, `status`, `is_container_host` (true / false /
+  yes / no), `notes_link`; hardware `hardware.vendor`, `hardware.model`, `hardware.cpu`, `hardware.cpu_cores`,
+  `hardware.memory_mb` (whole numbers for the last two), `hardware.arch`; OS `os.os_name`, `os.os_version`,
+  `os.kernel`, `os.arch`; `interface.mac` (the primary interface); `doc_link` (a wikilink target);
+  `attributes.<key>` (any other fact of the host).
+  <!-- fields:end -->
+- **Cite file and line** of the exact text the value comes from. Never invent a value, never combine two lines
+  into one value.
+- **Never copy a credential.** `extract-notes` gives no proposal for a line whose key is secret-NAMED
+  (password, token, API key, ...) or whose value is secret-SHAPED; it prints `skipped N secret-looking line(s):
+  L12, L40` (line numbers only). `ingest` rejects a secret-named `attributes.<key>` (`secret-named field`) and a
+  secret-shaped value before anything is printed: `rejected <id>: <reason>` - never the value. The agent copies
+  no such line by hand either; a secret stays in `/opt/hermes-secrets` and the inventory holds its NAME only
+  (`sudo_secret_ref`).
+- `confidence`: `high` = the line states the value literally; `medium` = a link or an obvious abbreviation;
+  `low` = an interpretation of prose. Low-confidence proposals go to the owner's review list, never to `--select`
+  without a confirmation.
+
+### What notes cannot carry (use these instead)
+
+| Fact (A2) | Path |
+|-----------|------|
+| Storage volumes and exports | the survey (`storage` / `export` lines); a value the survey cannot see is an owner gap (section 5) |
+| IP / ifname of a non-primary interface | the survey; or `inventory set HOST --file nics.json --source vault:...#<host>:L<n>` with the full `interfaces` list |
+| Services, MetalLB endpoints | `inventory service add NAME host=HOST kind=k8s-app ... lb_ip=<address> --source vault:...#<host>:L<n>` after the owner's review (one command per service, citing the line) |
+
+## 3. Review step (owner)
+
+1. `inventory ingest proposals.json --dry-run` prints one line per proposal (`id host field = value (source)`)
+   and the rejected ones (`rejected <id>: <reason>`). A rejected proposal blocks the whole file: fix or drop it.
+2. The agent shows the owner the summary (counts per host and field, every `low` proposal verbatim).
+3. The owner names the ids to write; the agent runs `inventory ingest proposals.json --select <ids>`.
+4. `inventory gaps` lists what is still missing (exit 1 while gaps exist).
+
+## 4. Read-only probes: survey ingest and conflicts
+
+Only for what section 1-3 left open, one host at a time:
+
+1. The owner unlocks the host for the survey task (G16); the survey runs read-only (`ssh HOST sh -s <
+   survey/host-survey.sh > FILE`; stdout only, no sudo, nothing changed on the host); the host is relocked right
+   after, before anything is ingested.
+2. `inventory survey-ingest HOST FILE --dry-run` - the file is checked strictly first (size, line length, types,
+   `line N: <rule>`, never a value); the plan and the conflicts are printed; nothing is written.
+3. `inventory survey-ingest HOST FILE` - writes in ONE request (one API transaction: a refusal leaves nothing
+   written).
+
+- Each survey fact is compared with the stored value: absent -> written with the survey source; equal ->
+  nothing; different -> `conflict <path>: stored <value> (<source kind>), survey <value>` and the stored value
+  stays. Exit 1 while a conflict is open.
+- Interfaces: `ip -o -4 addr` prints ADDRESS/PREFIX - the prefix is dropped. Loopback (`lo`, 127.0.0.0/8, an
+  all-zero MAC), virtual interfaces (veth, docker, br-, virbr, cni, flannel, cali, vxlan, tunl, kube-, lxc,
+  podman, dummy) and interfaces without an address are not ingested; they are counted in `not ingested`. A
+  surveyed address that is the stored primary address sets ifname and MAC on that interface.
+- The owner decides each conflict: keep the stored value (nothing to do), or re-run with `--prefer survey`
+  (every conflicting value is overwritten and re-stamped with the survey source), or set the value by hand with
+  `inventory set HOST key=value --source owner:<date>`.
+- Kinds the survey reports that are not table facts (services, listening ports, containers) are counted, not
+  ingested; services are added with `inventory service add` after review (section 2 table).
+- Host-controlled text is printed JSON-escaped; unknown kinds are counted as `unknown`, never printed.
+
+## 5. Gap report to the owner
+
+After each population round the agent sends the owner: the `inventory gaps` table (missing required facts per
+host, values without a source, open conflicts), the open survey conflicts, the facts neither notes nor survey
+could carry (section 2 table), and the hosts not surveyed yet. The owner answers with values
+(`--source owner:<date>`), with a survey unlock (G16) or with "leave it open".
+
+## 6. Rules that always hold
+
+- Survey one host at a time: G16 unlocks it for the survey task, and the relock comes right after it.
+- Read-modify-write: `survey-ingest`, `ingest` and `set` read the host, then write; a concurrent writer in
+  between is not detected (the API has no host revision). Run population steps one at a time.
+- `set HOST attributes.<k>=null` removes the attribute; `service set NAME key=null` clears the value and its
+  source (B12-F1).
