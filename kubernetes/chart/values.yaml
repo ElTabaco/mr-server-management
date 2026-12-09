@@ -69,6 +69,14 @@ nfs:
     - timeo=600
     - retrans=3
 
+storage:
+  # -- Static PVs below nfs.basePath (D1): pgdata/ = PostgreSQL data dir (ReadWriteOnce), backup/ = nightly
+  #    dumps (ReadWriteMany). The size is the claim's request; NFS does not enforce it.
+  pgdata:
+    size: 10Gi
+  backup:
+    size: 20Gi
+
 service:
   # -- MetalLB LoadBalancer for the API (LAN only, plain HTTP).
   type: LoadBalancer
