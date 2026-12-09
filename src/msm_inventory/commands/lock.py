@@ -3,6 +3,8 @@
     lock status
     lock unlock HOST --task T --authorization TEXT
     lock relock HOST [--reason R] | lock relock --all [--reason R]
+    lock sync                         (T33B: purge, queue replay, audit push, DB-only relock, regeneration)
+    lock audit-reconcile [--apply]    (T33B)
 
 Semantics and exit codes: msm_inventory.lockops (unlock offline -> 4; relock always works locally, offline ->
 0 + QUEUED). A missing paths.lock_dir (or state_dir for the queue) is a config error (exit 2).
@@ -10,7 +12,7 @@ Semantics and exit codes: msm_inventory.lockops (unlock offline -> 4; relock alw
 
 from __future__ import annotations
 
-from msm_inventory import lockops
+from msm_inventory import lockops, locksync
 
 __all__ = ["register"]
 
@@ -32,12 +34,17 @@ def register(subparsers) -> None:
     q.add_argument("--all", action="store_true", help="relock every UNLOCKED host")
     q.add_argument("--reason")
     q.set_defaults(func=cmd_relock)
+    q = sub.add_parser("sync", help="finish a purge, replay queued relocks, push audit lines, regenerate")
+    q.set_defaults(func=cmd_sync)
+    q = sub.add_parser("audit-reconcile", help="push local audit lines the database lacks, reset the cursor")
+    q.add_argument("--apply", action="store_true", help="push and move the cursor (default: report only)")
+    q.set_defaults(func=cmd_reconcile)
 
 
 def _run(ctx, fn) -> int:
     try:
         return fn()
-    except lockops.LockError as exc:
+    except (lockops.LockError, locksync.SyncError) as exc:
         code = EXIT_USAGE if "config" in str(exc) else 1
         return ctx.fail(str(exc), code)
 
@@ -54,3 +61,11 @@ def cmd_relock(ctx, args) -> int:
     if bool(args.host) == bool(args.all):
         return ctx.fail("relock needs a HOST or --all (not both)", EXIT_USAGE)
     return _run(ctx, lambda: lockops.relock(ctx, None if args.all else args.host, reason=args.reason))
+
+
+def cmd_sync(ctx, args) -> int:  # noqa: ARG001
+    return _run(ctx, lambda: locksync.sync(ctx))
+
+
+def cmd_reconcile(ctx, args) -> int:
+    return _run(ctx, lambda: locksync.audit_reconcile(ctx, args.apply))
