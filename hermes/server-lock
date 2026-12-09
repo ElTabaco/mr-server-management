@@ -1,0 +1,147 @@
+#!/usr/bin/python3
+"""server-lock front-end wrapper (mr-server-management, plan 1.16 / 1.7 rule 13; s1, D3, c2-e3, c3-e1).
+
+Installed in place of the owner's server-lock; the unchanged original lives next to it as
+`server-lock-core`. Every command except unlock, relock and add is exec'd on the core with the same argv
+(enforcement unchanged). unlock / relock / add go to the inventory's lockops through the sibling
+`server-lock.msm.json` ({"msm_config": PATH, "lib_dir": PATH}): unlock needs the API (offline -> exit 4),
+relock always works locally (offline -> queued), add creates the host LOCKED through POST /v1/hosts. Without
+a usable sibling config: relock runs the core's relock (local fail-safe), unlock and add exit 4.
+
+FAIL CLOSED (c3-e1): the SSH guard blocks only on exit 3. For check, refuse and a missing subcommand EVERY
+outcome other than a successful os.execv exits 3 - a missing or non-executable core, an OSError from execv,
+MSM_FORBID_LIVE=1 without SERVER_LOCK_DIR, any exception (SystemExit included). Other commands keep their
+codes (precondition 2, missing core 3). No live default: the core and the sibling config are found next to
+this file."""
+
+import os
+import sys
+
+LOCKOPS = ("unlock", "relock", "add")
+FAIL_CLOSED = ("check", "refuse")
+EXIT_LOCKED, EXIT_USAGE, EXIT_OFFLINE = 3, 2, 4
+SIBLING = "server-lock.msm.json"
+
+
+def _here():
+    return os.path.dirname(os.path.realpath(__file__))
+
+
+def _say(message):
+    """One line on stderr, best effort (never raises)."""
+    try:  # noqa: SIM105 - stdlib os/sys only at this level; a failing stderr must not change the exit code
+        os.write(2, ("server-lock: " + str(message) + "\n").encode("utf-8", "replace"))
+    except BaseException:  # noqa: BLE001, S110
+        pass
+
+
+def _exec_core(argv):
+    """exec the sibling core with ARGV[1:]; returns only when nothing was exec'd (the exit code)."""
+    if os.environ.get("MSM_FORBID_LIVE") == "1" and not os.environ.get("SERVER_LOCK_DIR"):
+        _say(
+            "MSM_FORBID_LIVE=1 requires SERVER_LOCK_DIR; nothing run (test guard env leaked? unset"
+            " MSM_FORBID_LIVE MSM_RUN_TOOL_CHILD MSM_EXTRA_LIVE_PATHS PYTHONPATH in that shell)"
+        )
+        return EXIT_USAGE
+    core = os.path.join(_here(), "server-lock-core")
+    if not os.path.isfile(core) or not os.access(core, os.X_OK):
+        _say("server-lock-core is missing or not executable: treated as LOCKED")
+        return EXIT_LOCKED
+    os.execv(core, [core, *argv[1:]])  # noqa: S606 - the core is the sibling file, argv passed unchanged
+    return EXIT_LOCKED  # not reached: execv either replaces this process or raises
+
+
+def _sibling():
+    """The sibling config {msm_config, lib_dir} when it is usable, else None (never raises)."""
+    import json
+
+    try:
+        with open(os.path.join(_here(), SIBLING), encoding="utf-8") as fh:
+            cfg = json.load(fh)
+        lib, conf = cfg["lib_dir"], cfg["msm_config"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if not (isinstance(lib, str) and isinstance(conf, str)):
+        return None
+    if not (os.path.isfile(os.path.join(lib, "msm_inventory", "__init__.py")) and os.path.isfile(conf)):
+        return None
+    return cfg
+
+
+def _add(cli, environ, args):
+    import argparse
+
+    from msm_inventory import client as api_client
+    from msm_inventory import config, regen
+
+    parser = argparse.ArgumentParser(prog="server-lock add")
+    parser.add_argument("name")
+    parser.add_argument("--group", required=True)
+    parser.add_argument("--ip")
+    parser.add_argument("--alias", action="append", default=[])
+    try:
+        ns = parser.parse_args(args)
+    except SystemExit as exc:
+        return exc.code if isinstance(exc.code, int) else EXIT_USAGE
+    ctx = cli.Context(config.load(environ), environ, sys.stdout, sys.stderr)
+    doc = {"name": ns.name, "group": ns.group, "aliases": ns.alias}
+    if ns.ip:
+        doc["interfaces"] = [{"ip": ns.ip, "is_primary": True}]
+    try:
+        ctx.client().request("POST", "/hosts", doc)
+    except api_client.Offline:
+        _say("add needs the inventory API (offline; unknown hosts stay LOCKED)")
+        return EXIT_OFFLINE
+    except api_client.ApiError as exc:
+        _say(f"add refused: {exc.error or exc.status}")
+        return EXIT_LOCKED
+    print(f"added {ns.name} (LOCKED)")
+    return 1 if regen.after_write(ctx) else 0
+
+
+def _lockops(cmd, argv):
+    cfg = _sibling()
+    if cfg is not None:
+        sys.path.insert(0, cfg["lib_dir"])
+        try:
+            from msm_inventory import cli
+            from msm_inventory import config as _config  # noqa: F401 - the lib must be complete
+        except Exception as exc:  # noqa: BLE001 - a broken lib is the same as no lib
+            _say(f"the inventory library cannot be loaded ({type(exc).__name__})")
+            cfg = None
+    if cfg is None:
+        if cmd == "relock":
+            _say(f"{SIBLING} unusable: running the core relock (local; the next sync relocks the database)")
+            return _exec_core(argv)
+        _say(f"{cmd} needs {SIBLING} and the inventory API; nothing changed")
+        return EXIT_OFFLINE
+    environ = dict(os.environ, MSM_CONFIG=cfg["msm_config"])
+    if cmd == "add":
+        return _add(cli, environ, list(argv[2:]))
+    return cli.main(["lock", cmd, *argv[2:]], environ=environ)
+
+
+def main(argv):
+    cmd = argv[1] if len(argv) > 1 else None
+    if cmd in LOCKOPS:
+        return _lockops(cmd, argv)
+    try:
+        return _exec_core(argv)
+    except OSError as exc:
+        _say(f"server-lock-core could not be run ({type(exc).__name__}): treated as LOCKED")
+        return EXIT_LOCKED
+
+
+def run(argv):
+    cmd = argv[1] if len(argv) > 1 else None
+    if cmd is None or cmd in FAIL_CLOSED:
+        try:
+            main(argv)
+        except BaseException as exc:  # noqa: BLE001 - c3-e1: every non-exec outcome is LOCKED
+            _say(f"{type(exc).__name__}: treated as LOCKED")
+        os._exit(EXIT_LOCKED)
+    sys.exit(main(argv))
+
+
+if __name__ == "__main__":
+    run(sys.argv)

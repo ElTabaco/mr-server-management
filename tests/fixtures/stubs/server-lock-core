@@ -1,0 +1,114 @@
+#!/usr/bin/python3
+"""SYNTHETIC minimal server-lock core for CI (plan 1.16, c2-a4) - written from the documented interface of
+plan 0 (registry format, flock, check/refuse/status/review-endpoint/relock), never copied from the
+owner's tool.
+
+No default directory: SERVER_LOCK_DIR is required (missing -> exit 2). Every call writes one line
+`server-lock-core argv=<json of argv[1:]>` to stderr, so a wrapper's argv pass-through is visible.
+
+    check HOST [-q]     exit 3 when HOST (name or alias) is LOCKED or unknown, 0 when UNLOCKED
+    refuse HOST         the same, with a `refused:` message on stderr when it exits 3
+    status              one `<name> <state>` line per host, exit 0
+    review-endpoint URL `review-endpoint <url>` on stdout, exit 0
+    relock HOST         under flock(<dir>/.lock): state LOCKED, unlocked_* removed, one audit.log line, exit 0
+"""
+
+import fcntl
+import json
+import os
+import sys
+import time
+
+HOST_KEYS = ("unlocked_for", "unlocked_by_text", "unlocked_at")
+
+
+def _strip(line):
+    cut = line.find(" #")
+    return line if cut < 0 else line[:cut]
+
+
+def load(path):
+    hosts, cur, section = [], None, None
+    with open(path, encoding="utf-8") as fh:
+        for raw in fh.read().splitlines():
+            line = _strip(raw)
+            if line in ("hosts:", "exceptions:"):
+                section = line[:-1]
+                continue
+            if section != "hosts":
+                continue
+            if line.startswith("  - name: "):
+                cur = {"name": json.loads(line[len("  - name: ") :])}
+                hosts.append(cur)
+            elif line.startswith("    ") and cur is not None and ": " in line:
+                key, _, value = line.strip().partition(": ")
+                cur[key] = json.loads(value)
+    return hosts
+
+
+def find(hosts, name):
+    for h in hosts:
+        if h["name"] == name or name in (h.get("aliases") or []):
+            return h
+    return None
+
+
+def relock(base, name):
+    path = os.path.join(base, "registry.yaml")
+    with open(os.path.join(base, ".lock"), "a", encoding="utf-8") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        with open(path, encoding="utf-8") as fh:
+            lines = fh.read().splitlines(keepends=True)
+        out, mine = [], False
+        for line in lines:
+            if line.startswith("  - name: "):
+                mine = json.loads(_strip(line.rstrip("\n"))[len("  - name: ") :]) == name
+            elif mine and line.startswith("    state: "):
+                line = '    state: "LOCKED"\n'
+            elif mine and line.strip().partition(":")[0] in HOST_KEYS:
+                continue
+            out.append(line)
+        with open(path + ".tmp", "w", encoding="utf-8") as fh:
+            fh.write("".join(out))
+        os.replace(path + ".tmp", path)
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        with open(os.path.join(base, "audit.log"), "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"ts": stamp, "action": "relock", "host": name, "by": "stub-core"}) + "\n")
+
+
+def main(argv):
+    print("server-lock-core argv=" + json.dumps(argv[1:]), file=sys.stderr)
+    base = os.environ.get("SERVER_LOCK_DIR")
+    if not base:
+        print("server-lock-core: SERVER_LOCK_DIR is required (no default)", file=sys.stderr)
+        return 2
+    cmd = argv[1] if len(argv) > 1 else None
+    if cmd == "review-endpoint" and len(argv) == 3:
+        print(f"review-endpoint {argv[2]}")
+        return 0
+    hosts = load(os.path.join(base, "registry.yaml"))
+    if cmd == "status" and len(argv) == 2:
+        for h in hosts:
+            print(f"{h['name']} {h.get('state', 'LOCKED')}")
+        return 0
+    if cmd in ("check", "refuse") and len(argv) >= 3:
+        host = find(hosts, argv[2])
+        if host is not None and host.get("state") == "UNLOCKED":
+            if "-q" not in argv[3:]:
+                print(f"UNLOCKED {host['name']}")
+            return 0
+        if cmd == "refuse":
+            print(f"refused: {argv[2]} is LOCKED", file=sys.stderr)
+        elif "-q" not in argv[3:]:
+            print(f"LOCKED {argv[2]}")
+        return 3
+    if cmd == "relock" and len(argv) == 3:
+        relock(base, argv[2])
+        print(f"relocked {argv[2]}")
+        return 0
+    print("usage: server-lock-core check|refuse|status|review-endpoint|relock ...", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
