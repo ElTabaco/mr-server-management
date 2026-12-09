@@ -59,7 +59,7 @@ jobs:
           fetch "$base/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" actionlint.tar.gz "$ACTIONLINT_SHA256"
           tar xzf actionlint.tar.gz -C "$HOME/bin" actionlint
           python -m venv "$RUNNER_TEMP/tools"
-          "$RUNNER_TEMP/tools/bin/pip" install --quiet --require-hashes -r requirements/ci-tools.lock
+          "$RUNNER_TEMP/tools/bin/pip" install --quiet --require-hashes -r "$GITHUB_WORKSPACE/requirements/ci-tools.lock"
           echo "$HOME/bin" >> "$GITHUB_PATH"
           echo "$RUNNER_TEMP/tools/bin" >> "$GITHUB_PATH"
           echo "SHELLCHECK=$RUNNER_TEMP/tools/bin/shellcheck" >> "$GITHUB_ENV"

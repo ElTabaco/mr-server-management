@@ -118,8 +118,22 @@ def test_no_ci_tool_trusts_a_checksum_file_of_the_same_release():
 
 def test_the_tools_venv_installs_from_a_hashed_lock():
     run = "\n".join(s.get("run", "") for s in _doc("validate.yml")["jobs"]["validate"]["steps"])
-    assert "--require-hashes -r requirements/ci-tools.lock" in run
+    assert re.search(r"--require-hashes -r \S*requirements/ci-tools\.lock", run)
     assert "yamllint==" not in run and "shellcheck-py==" not in run
+
+
+def test_repo_paths_after_a_cd_are_anchored_at_the_workspace():
+    """T56 CI round 1: the tools step cds to $RUNNER_TEMP, so a relative repo path no longer resolves."""
+    for step in _doc("validate.yml")["jobs"]["validate"]["steps"]:
+        lines = step.get("run", "").splitlines()
+        cds = [i for i, ln in enumerate(lines) if re.search(r"(^|[;&|]\s*)cd\s", ln.strip())]
+        if not cds:
+            continue
+        for ln in lines[cds[0] + 1 :]:
+            for path in re.findall(r"(\S*(?:requirements|scripts|kubernetes)/\S+)", ln):
+                assert path.startswith('"$GITHUB_WORKSPACE/'), (
+                    f"{step.get('name')}: {path} is relative after cd"
+                )
 
 
 def test_validate_sh_reads_crd_schemas_from_a_pinned_catalog_commit():
