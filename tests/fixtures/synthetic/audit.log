@@ -7,3 +7,4 @@
 {"ts": "2026-01-06T09:00:00Z", "action": "unlock", "host": "mr-beta-server", "by": "owner", "task": "example-bench", "authorization": "benchmark run approved", "previous_state": "LOCKED"}
 {"ts": "2026-01-06T12:00:00Z", "action": "relock", "host": "mr-beta-server", "by": "hermes", "previous_state": "UNLOCKED", "previous_task": "example-bench"}
 {"ts": "2026-01-07T09:00:00Z", "action": "unlock", "host": "mr-omega-device", "by": "owner", "task": "example-legacy", "authorization": "legacy entry", "previous_state": "LOCKED"}
+{"ts": "2026-01-07T10:00:00Z", "action": "unlock", "host": "mr-omega-device", "by": "owner", "task": "example-multiline", "authorization": "first line of the owner text\nsecond line", "previous_state": "LOCKED"}

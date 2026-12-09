@@ -95,6 +95,12 @@ CREATE INDEX lock_exception_lane_host_idx ON lock_exception_lane (host_id);
 -- One row per audit.log line. natural_key = sha256(canonical JSON of the line) + ':' + n, n = the n-th
 -- identical line (1-based); canonical JSON = json.dumps(line, sort_keys=True, separators=(',', ':'),
 -- ensure_ascii=False) encoded as UTF-8. host_id survives a host delete as NULL; host_text keeps the name.
+-- B16-D1 (b): journal free text of an audit line - the rules of msm_single_line, except that a LINE FEED is
+-- data (the owner's server-lock journals texts with a newline). Mirrors validate.check_journal_text.
+CREATE FUNCTION msm_journal_text(v text) RETURNS boolean
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE
+    RETURN v IS NULL OR msm_single_line(replace(v, E'\n', ''));
+
 CREATE TABLE lock_audit (
     seq bigserial NOT NULL UNIQUE,
     ts_text text NOT NULL CHECK (msm_single_line(ts_text)),
@@ -102,10 +108,10 @@ CREATE TABLE lock_audit (
     host_id bigint REFERENCES host (id) ON DELETE SET NULL,
     host_text text CHECK (msm_single_line(host_text)),
     by_user text CHECK (msm_single_line(by_user)),
-    task text CHECK (msm_single_line(task)),
-    authorization_text text CHECK (msm_single_line(authorization_text)),
+    task text CHECK (msm_journal_text(task)),
+    authorization_text text CHECK (msm_journal_text(authorization_text)),
     previous_state text CHECK (msm_single_line(previous_state)),
-    previous_task text CHECK (msm_single_line(previous_task)),
+    previous_task text CHECK (msm_journal_text(previous_task)),
     exception_id text CHECK (msm_single_line(exception_id)),
     details jsonb NOT NULL DEFAULT '{}' CHECK (jsonb_typeof(details) = 'object'),
     key_order text[] NOT NULL DEFAULT '{}' CHECK (msm_array_shape_ok(key_order)),

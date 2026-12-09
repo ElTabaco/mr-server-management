@@ -25,6 +25,7 @@ __all__ = [
     "check_attribute_key",
     "check_comment",
     "check_exception_id",
+    "check_journal_text",
     "check_group_name",
     "check_host_name",
     "check_markdown_cell",
@@ -244,6 +245,28 @@ def check_text(value: object) -> str:
     return _single_line("text", value)
 
 
+JOURNAL_FORBIDDEN_RE = re.compile(
+    "[\x00-\x09\x0b-\x1f\x7f-\x9f\u061c\u180e\u2028\u2029\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff]"
+)
+
+
+def check_journal_text(value: object) -> str:
+    """B16-D1 (b): a free-text value of an audit journal line (task, authorization, previous_task, details).
+    The rules of check_text, except that a LINE FEED is data: the owner's server-lock journals texts with a
+    newline (JSON-escaped in audit.log). Every other control/separator character stays refused. Renderers of
+    line-based formats must escape it. Mirrored by msm_journal_text in 0002."""
+    s = _string("journal_text", value)
+    if len(s) > TEXT_MAX:
+        raise ValidationError("journal_text", f"longer than {TEXT_MAX} characters")
+    if JOURNAL_FORBIDDEN_RE.search(s):
+        raise ValidationError("journal_text", "contains a control character other than a line feed")
+    try:
+        s.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ValidationError("journal_text", "contains a lone surrogate (not encodable as UTF-8)") from None
+    return s
+
+
 def check_note(value: object) -> str:
     """Single-line free-text note (B11-D1: string leaves of an LLM record such as history details): the rules
     of check_text with the cap NOTE_MAX (16384). Not a KINDS entry: only the LLM record paths use it."""
@@ -270,13 +293,14 @@ def check_artifact_text(artifact: str, slot: str, lines: list[str]) -> None:
     Mirrored by msm_artifact_text_ok in 0001."""
     for line in lines:
         _single_line("artifact_text", line)
-    if (artifact, slot) == ("llm_registry", "header"):  # B10-D2: comment lines, then blank lines only
+    if slot == "header" and artifact in ("llm_registry", "lock_registry"):  # B10-D2, B16-D1 (c): comments,
+        # then blank lines only (the owner's tools write a blank line after their header)
         body = list(lines)
         while body and body[-1] == "":
             body.pop()
         if len(body) != len(lines) and not body:
             raise ValidationError(
-                "artifact_text", "llm_registry.header blank lines must follow a comment line"
+                "artifact_text", f"{artifact}.header blank lines must follow a comment line"
             )
         lines = body
     if (artifact, slot) != ("ssh_config", "defaults"):

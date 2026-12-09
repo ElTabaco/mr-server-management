@@ -43,7 +43,7 @@ from msm_api import mentions
 from msm_api.errors import db_error
 from msm_inventory import secret_guard
 from msm_inventory import validate as v
-from msm_inventory.parsers.lock_audit import COLUMN_KEYS, canonical
+from msm_inventory.parsers.lock_audit import COLUMN_KEYS, IDENTIFIER_KEYS, canonical
 
 router = APIRouter(tags=["lock"])
 
@@ -343,23 +343,27 @@ def _check_line(i: int, entry: dict) -> list[dict]:
         if line.get(key) is not None and not isinstance(line[key], str):
             issues.append(_issue(f"{p}.line.{key}", "structure", "must be a string"))
 
-    def leaves(value: object, path: str) -> None:
+    def leaves(value: object, path: str, free: bool) -> None:
         if isinstance(value, str):
             try:
-                v.check_text(value)
+                v.check_journal_text(value) if free else v.check_text(value)  # B16-D1 (b)
             except v.ValidationError as exc:
                 issues.append(_issue(path, exc.kind, exc.reason))
         elif isinstance(value, list):
             for j, item in enumerate(value):
-                leaves(item, f"{path}[{j}]")
+                leaves(item, f"{path}[{j}]", free)
         elif isinstance(value, dict):
             for k, item in value.items():
                 if not _key_ok(k):  # B9:r6: a bad or secret-shaped key is reported at the parent path
                     issues.append(_issue(path, "key", "a key is not single-line text or is secret-shaped"))
                     continue
-                leaves(item, f"{path}.{k}")
+                leaves(item, f"{path}.{k}", free)
 
-    leaves(line, f"{p}.line")
+    for key, item in line.items():
+        if not _key_ok(key):
+            issues.append(_issue(f"{p}.line", "key", "a key is not single-line text or is secret-shaped"))
+            continue
+        leaves(item, f"{p}.line.{key}", key not in IDENTIFIER_KEYS)
     try:
         secret_guard.check(line, f"{p}.line")
     except secret_guard.SecretRejected as exc:

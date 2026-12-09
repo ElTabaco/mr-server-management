@@ -2,6 +2,7 @@
 # Hosts are LOCKED unless explicitly unlocked for a task
 # Edit only through server-lock
 # Format: version 1
+
 version: 1
 default_state: "LOCKED"
 

@@ -148,8 +148,9 @@ CREATE FUNCTION msm_artifact_text_ok(art text, slot text, body text[]) RETURNS b
                                OR (x.n > 1 AND (x.line !~ '^    [A-Za-z]+ [^ ]+$'
                                    OR NOT coalesce(msm_ssh_option_ok(split_part(substr(x.line, 5), ' ', 1),
                                                                      split_part(substr(x.line, 5), ' ', 2)), false))))
-        -- B10-D2: the servers.yaml header may end with blank lines (the live file has one before `servers:`)
-        WHEN art = 'llm_registry' AND slot = 'header' THEN
+        -- B10-D2: the servers.yaml header may end with blank lines (the live file has one before `servers:`);
+        -- B16-D1 (c): so may the lock registry header (server-lock's dump() writes one before `version:`)
+        WHEN art IN ('llm_registry', 'lock_registry') AND slot = 'header' THEN
             msm_comment_lines_ok(body[1:coalesce((SELECT max(x.n) FROM unnest(body) WITH ORDINALITY AS x(line, n)
                                                    WHERE x.line <> ''), 0)])
             AND (cardinality(body) = 0 OR body[1] <> '')

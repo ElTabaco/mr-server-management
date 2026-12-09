@@ -379,8 +379,8 @@ def test_comment_columns_refuse_lines_without_a_leading_hash(db, line):
         "llm_registry.header",
     ):
         art, sl = slot.split(".")
-        if (slot, line) == ("llm_registry.header", ""):
-            continue  # B10-D2: blank lines after the header comments (test below)
+        if slot in ("llm_registry.header", "lock_registry.header") and line == "":
+            continue  # B10-D2, B16-D1 (c): blank lines after the header comments (test below)
         with pytest.raises(errors.CheckViolation):
             db.execute(
                 "INSERT INTO artifact_text (artifact, slot, body) VALUES (%s, %s, %s)",
@@ -396,9 +396,14 @@ def test_the_llm_registry_header_may_end_with_blank_lines(db):
     for body in (["", "# a"], ["# a", "", "# b"], [""]):
         with pytest.raises(errors.CheckViolation), db.transaction():
             db.execute(sql, (body,))
+    lock = "INSERT INTO artifact_text (artifact, slot, body) VALUES ('lock_registry', 'header', %s)"
+    db.execute(lock, (["# a", ""],))  # B16-D1 (c): server-lock's dump() writes a blank line after its header
+    for body in (["", "# a"], ["# a", "", "# b"], [""]):
+        with pytest.raises(errors.CheckViolation), db.transaction():
+            db.execute(lock, (body,))
     with pytest.raises(errors.CheckViolation), db.transaction():
         db.execute(
-            "INSERT INTO artifact_text (artifact, slot, body) VALUES ('lock_registry', 'header', %s)",
+            "INSERT INTO artifact_text (artifact, slot, body) VALUES ('ssh_config', 'header', %s)",
             (["# a", ""],),
         )
 

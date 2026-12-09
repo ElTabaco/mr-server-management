@@ -1,8 +1,9 @@
 """SSH config generator (plan 0 fact 3, 1.5, 2.1 T27). Stdlib only.
 
 render_ssh_config(snapshot) -> text, in the layout parsers/ssh_config reads:
-    <ssh_config.header slot: comment lines> + blank      (only when the slot has lines)
-    <generators.ssh_guard.SSH_GUARD_BLOCK>                 ALWAYS, the first directive of the file
+    <ssh_config.header slot: comment lines>                (may be empty)
+    <generators.ssh_guard.SSH_GUARD_DIRECTIVES>            ALWAYS, the first directive of the file, directly
+                                                           after the header (B16-D1: the live config's form)
     blank + <ssh_config.defaults slot: one `Host *` block> (only when the slot has lines)
     per group (sort_order, name): blank, `# ===== GROUP: <name> =====`, group ssh_comment lines, then its
     hosts (artifacts.ssh_config sort_order, name), each: [blank], comment_before lines, `Host <names...>`,
@@ -24,7 +25,7 @@ import os
 from msm_inventory import atomic
 from msm_inventory import validate as v
 from msm_inventory.generators import RenderError
-from msm_inventory.generators.ssh_guard import SSH_GUARD_BLOCK
+from msm_inventory.generators.ssh_guard import SSH_GUARD_DIRECTIVES
 from msm_inventory.parsers import ssh_config as parser
 from msm_inventory.parsers.errors import ParseError
 
@@ -91,9 +92,9 @@ def _model(snapshot: dict) -> list[dict]:
 
 def _check_invariants(lines: list[str], guard_at: int) -> None:
     first = next(i for i, line in enumerate(lines) if line and not line.startswith("#"))
-    if first != guard_at + 2 or lines[first] != SSH_GUARD_BLOCK[2]:
+    if first != guard_at or lines[first] != SSH_GUARD_DIRECTIVES[0]:
         raise RenderError("the first directive must be the server-lock guard")
-    guard = range(guard_at, guard_at + len(SSH_GUARD_BLOCK))
+    guard = range(guard_at, guard_at + len(SSH_GUARD_DIRECTIVES))
     for i, line in enumerate(lines):
         if i in guard or line == "" or line.startswith("#"):
             continue
@@ -106,9 +107,9 @@ def _check_invariants(lines: list[str], guard_at: int) -> None:
 
 def render_ssh_config(snapshot: dict) -> str:
     header, defaults, groups = _slot(snapshot, "header"), _slot(snapshot, "defaults"), _model(snapshot)
-    out = [*header, ""] if header else []
+    out = list(header)
     guard_at = len(out)
-    out += SSH_GUARD_BLOCK
+    out += SSH_GUARD_DIRECTIVES
     if defaults:
         out += ["", *defaults]
     for g in groups:
@@ -122,7 +123,7 @@ def render_ssh_config(snapshot: dict) -> str:
     _check_invariants(out, guard_at)
     text = "\n".join(out) + "\n"
     if not defaults and not groups:
-        if text.split("\n")[:-1] != [*header, *([""] if header else []), *SSH_GUARD_BLOCK]:
+        if text.split("\n")[:-1] != [*header, *SSH_GUARD_DIRECTIVES]:
             raise RenderError("a header + guard file must contain nothing else")
         return text
     try:

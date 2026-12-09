@@ -266,3 +266,26 @@ def test_security_definer_lock_change_is_not_public_from_its_own_migration(db):
 
     text = (Path(__file__).resolve().parent.parent / "migrations" / "0002_lock_llm.sql").read_text("utf-8")
     assert "REVOKE ALL ON FUNCTION msm_lock_change" in text and "FROM PUBLIC" in text
+
+
+def test_b16_d1_free_text_audit_columns_keep_line_feeds(db):
+    seq = _audit(
+        db, None, "mr-omega-box", task="a\nb", authorization_text="first\nsecond", previous_task="x\ny"
+    )
+    row = db.execute("SELECT task, authorization_text, previous_task FROM lock_audit WHERE seq = %s", (seq,))
+    assert row.fetchone() == ("a\nb", "first\nsecond", "x\ny")
+
+
+@pytest.mark.parametrize(
+    "cols",
+    [
+        {"authorization_text": "a\x07b"},
+        {"authorization_text": "a\rb"},
+        {"action": "un\nlock"},
+        {"by_user": "a\nb"},
+        {"host_text": "a\nb"},
+    ],
+)
+def test_b16_d1_identifiers_and_other_controls_stay_refused(db, cols):
+    with pytest.raises(errors.CheckViolation):
+        _audit(db, None, cols.pop("host_text", "mr-omega-box"), **cols)

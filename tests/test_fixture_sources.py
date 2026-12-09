@@ -109,7 +109,9 @@ def test_adb_host_is_absent_from_ssh_config_and_ssh_sudo():
 
 def test_registry_yaml_dump_format():
     lines = text("registry.yaml").split("\n")
-    assert lines[:4] == DATASET["texts"]["lock_registry.header"]
+    header = DATASET["texts"]["lock_registry.header"]  # B16-D1 (c): ends with the blank line of dump()
+    assert header[-1] == "" and lines[: len(header)] == header
+    lines = lines[len(header) - 4 :]  # the rest as if the header had 4 lines
     assert lines[4:8] == ["version: 1", 'default_state: "LOCKED"', "", "hosts:"]
     assert text("registry.yaml").endswith("\n") and not text("registry.yaml").endswith("\n\n")
     assert sum(1 for line in lines if line.startswith("  - name: ")) == 7
@@ -138,7 +140,7 @@ def test_registry_yaml_dump_format():
 
 def test_audit_log_is_the_dataset_lines_in_order_and_key_order():
     rows = text("audit.log").splitlines()
-    assert len(rows) == 9
+    assert len(rows) == 10  # 9 of plan 1.15 + the B16-D1 line with a line feed in its authorization text
     assert [json.loads(r) for r in rows] == DATASET["audit"]
     assert [list(json.loads(r)) for r in rows] == [list(a) for a in DATASET["audit"]]
     assert rows == [json.dumps(a, ensure_ascii=False) for a in DATASET["audit"]]

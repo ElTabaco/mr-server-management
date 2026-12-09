@@ -18,7 +18,7 @@
   {
    "artifact": "lock_registry",
    "slot": "header",
-   "body": "# server-lock registry (synthetic test fixture)\n# Hosts are LOCKED unless explicitly unlocked for a task\n# Edit only through server-lock\n# Format: version 1"
+   "body": "# server-lock registry (synthetic test fixture)\n# Hosts are LOCKED unless explicitly unlocked for a task\n# Edit only through server-lock\n# Format: version 1\n"
   },
   {
    "artifact": "ssh_config",
@@ -1900,6 +1900,29 @@
    ],
    "source": "import",
    "natural_key": "c9ba53a0e678ad546baf42a5e4cdb307b041562f4665432854d4392a404186ff:1"
+  },
+  {
+   "seq": 10,
+   "line": {
+    "ts": "2026-01-07T10:00:00Z",
+    "action": "unlock",
+    "host": "mr-omega-device",
+    "by": "owner",
+    "task": "example-multiline",
+    "authorization": "first line of the owner text\nsecond line",
+    "previous_state": "LOCKED"
+   },
+   "key_order": [
+    "ts",
+    "action",
+    "host",
+    "by",
+    "task",
+    "authorization",
+    "previous_state"
+   ],
+   "source": "import",
+   "natural_key": "47fb741909370839d86577cc29dcbcc5b15d370dfb8916e509ad75bf8836136c:1"
   }
  ]
 }

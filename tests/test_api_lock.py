@@ -276,7 +276,8 @@ TOKEN = "ghp_" + "Ab1" * 12  # vendor token shape, built at run time
     "extra",
     [
         {"note": TOKEN},  # secret-shaped value: only secret_guard catches it (check_text passes)
-        {"note": "a\nb"},  # multi-line value
+        {"note": "a\x07b"},  # a control character (B16-D1: a line feed in a free-text value is data)
+        {"host": "mr-beta\nx"},  # a multi-line identifier value
         {"nested": {"deeper": [TOKEN]}},
         {"note": "x", "detail": {"api_secret": "plain"}},  # secret-named key
     ],
@@ -414,3 +415,20 @@ def test_relock_all_is_best_effort_per_host(env, monkeypatch):
     assert _count(admin) == before + 1
     assert _lock_row(admin, "mr-alpha-server")[0] == "LOCKED"
     assert _lock_row(admin, "mr-beta-server")[0] == "UNLOCKED"
+
+
+def test_b16_d1_a_multi_line_free_text_value_is_stored_verbatim(env):
+    """B16-D1 (b): real audit.log lines carry owner texts with a JSON-escaped line feed; they are data."""
+    client, admin = env
+    line = {
+        **_line("mr-beta"),
+        "action": "unlock",
+        "authorization": "first line\nsecond line",
+        "note": "a\nb",
+    }
+    r = _post(client, "/lock/audit", {"lines": [{"line": line, "natural_key": natural_key(line, 1)}]})
+    assert r.status_code == 200 and r.json() == {"stored": 1, "known": 0}, r.text
+    row = admin.execute(
+        "SELECT authorization_text, details FROM lock_audit WHERE natural_key = %s", (natural_key(line, 1),)
+    ).fetchone()
+    assert row == ("first line\nsecond line", {"note": "a\nb"})

@@ -335,7 +335,7 @@ def test_comment_slots_refuse_non_comment_lines(slot, line):
     doc = snapshot.normalize(minimal())
     doc["artifact_texts"] = [{"artifact": slot[0], "slot": slot[1], "body": "# ok\n" + line}]
     issues = snapshot.validate(doc)
-    if (slot, line) == (("llm_registry", "header"), ""):  # B10-D2: blank line after the servers.yaml header
+    if slot[1] == "header" and slot[0] in ("llm_registry", "lock_registry") and line == "":  # B10-D2, B16-D1
         assert issues == []
         return
     assert [i.path for i in issues] == ["$.artifact_texts[0].body"], issues
@@ -542,3 +542,28 @@ def test_event_details_take_notes_up_to_16384_and_other_texts_keep_2000():
     host["events"][0]["detail"]["item"]["detail"] = "short"
     host["events"][0]["action"] = ("act " * 600)[:2001]
     assert [i.kind for i in _snapshot.validate(doc)] == ["text"]
+
+
+# ---------------------------------------------------------------- B16-D1 (b): multi-line journal text
+
+
+def _audit_doc(**line) -> dict:
+    doc = minimal()
+    doc["lock_audit"][0]["line"].update(line)
+    return snapshot.normalize(doc)
+
+
+@pytest.mark.parametrize("key", ["authorization", "task", "previous_task", "note"])
+def test_b16_d1_a_free_text_audit_value_may_hold_line_feeds(key):
+    assert snapshot.validate(_audit_doc(**{key: "first line\nsecond line"})) == []
+
+
+@pytest.mark.parametrize("key", ["ts", "action", "host", "by", "previous_state", "exception_id"])
+def test_b16_d1_identifier_audit_values_stay_single_line(key):
+    issues = snapshot.validate(_audit_doc(**{key: "a\nb"}))
+    assert [i.path for i in issues] == [f"$.lock_audit[0].line.{key}"]
+
+
+def test_b16_d1_other_control_characters_stay_refused_in_audit_text():
+    issues = snapshot.validate(_audit_doc(authorization="a\x07b"))
+    assert [i.path for i in issues] == ["$.lock_audit[0].line.authorization"]

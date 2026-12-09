@@ -52,7 +52,7 @@ def test_counts_match_plan_1_15():
         "example-inference",
         "example-general",
     ]
-    assert len(DATASET["audit"]) == 9
+    assert len(DATASET["audit"]) == 10  # 9 of plan 1.15 + the B16-D1 multi-line line
     assert [s["name"] for s in DATASET["services"]] == ["example-api", "mr-beta-server-llm-endpoint"]
     by_group = {}
     for h in hosts:
@@ -121,6 +121,7 @@ def test_audit_lines_of_plan_1_15():
         ("unlock", "mr-beta-server"),
         ("relock", "mr-beta-server"),
         ("unlock", "mr-omega-device"),
+        ("unlock", "mr-omega-device"),  # B16-D1 (b): the real form - a line feed in the authorization text
     ]
     assert lines[4]["all"] is True
     assert "mr-omega-device" not in {h["name"] for h in DATASET["hosts"]}

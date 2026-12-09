@@ -17,7 +17,7 @@ from subproc import run_tool
 
 from msm_inventory.generators import RenderError
 from msm_inventory.generators.ssh_config import render_ssh_config, write_ssh_config
-from msm_inventory.generators.ssh_guard import GUARD_PATH, SSH_GUARD_BLOCK
+from msm_inventory.generators.ssh_guard import GUARD_PATH, SSH_GUARD_BLOCK, SSH_GUARD_DIRECTIVES
 from msm_inventory.parsers import ssh_config as parser
 
 FIX = Path(__file__).resolve().parent / "fixtures" / "synthetic"
@@ -45,9 +45,9 @@ def test_render_of_the_expected_snapshot_is_byte_equal_to_the_fixture():
 def test_an_empty_snapshot_renders_the_header_and_the_guard_only():
     header = [t for t in EXPECTED["artifact_texts"] if (t["artifact"], t["slot"]) == ("ssh_config", "header")]
     empty = {"format": EXPECTED["format"], "settings": EXPECTED["settings"], "groups": [], "hosts": []}
-    assert render_ssh_config(empty | {"artifact_texts": []}) == "\n".join(SSH_GUARD_BLOCK) + "\n"
-    text = render_ssh_config(empty | {"artifact_texts": header})
-    assert text == header[0]["body"] + "\n\n" + "\n".join(SSH_GUARD_BLOCK) + "\n"
+    assert render_ssh_config(empty | {"artifact_texts": []}) == "\n".join(SSH_GUARD_DIRECTIVES) + "\n"
+    text = render_ssh_config(empty | {"artifact_texts": header})  # B16-D1: the real form, no blank line
+    assert text == header[0]["body"] + "\n" + "\n".join(SSH_GUARD_DIRECTIVES) + "\n"
 
 
 def test_the_guard_is_always_the_first_directive():
@@ -222,9 +222,9 @@ def test_validation_refuses_before_the_invariants_and_the_reparse_run(monkeypatc
 def test_the_invariants_refuse_any_directive_outside_the_guard(extra):
     from msm_inventory.generators import ssh_config as gen
 
-    lines = [*SSH_GUARD_BLOCK, "", "Host *", "    User svcuser", *extra]
+    lines = [*SSH_GUARD_DIRECTIVES, "", "Host *", "    User svcuser", *extra]
     with pytest.raises(RenderError):
         gen._check_invariants(lines, 0)
-    gen._check_invariants([*SSH_GUARD_BLOCK, "", "Host *", "    User svcuser"], 0)
+    gen._check_invariants([*SSH_GUARD_DIRECTIVES, "", "Host *", "    User svcuser"], 0)
     with pytest.raises(RenderError):  # the guard is not the first directive
-        gen._check_invariants(["Host *", "    User svcuser", "", *SSH_GUARD_BLOCK], 3)
+        gen._check_invariants(["Host *", "    User svcuser", "", *SSH_GUARD_DIRECTIVES], 3)

@@ -2,9 +2,9 @@
 
 Layout (blank line = exactly one empty line between blocks; two in a row -> ParseError):
 
-    <header comment lines>                       -> SshConfig.header
-    <blank>
-    <generators.ssh_guard.SSH_GUARD_BLOCK>       must be byte-identical (missing/altered -> ParseError)
+    <header comment lines>                       -> SshConfig.header (may be empty)
+    <generators.ssh_guard.SSH_GUARD_DIRECTIVES>  directly after the header, no blank line (B16-D1: the REAL
+                                                 form of the live config; missing/altered -> ParseError)
     <blank>
     Host *                                       -> SshConfig.defaults (verbatim lines)
         <Keyword> <value>
@@ -30,7 +30,7 @@ import re
 from dataclasses import dataclass, field
 
 from msm_inventory import validate
-from msm_inventory.generators.ssh_guard import SSH_GUARD_BLOCK
+from msm_inventory.generators.ssh_guard import SSH_GUARD_DIRECTIVES
 from msm_inventory.parsers.errors import ParseError
 
 __all__ = ["GROUP_RE", "SshConfig", "SshGroup", "SshHost", "parse"]
@@ -180,22 +180,21 @@ def parse(text: str) -> SshConfig:
     if not pars:
         raise ParseError(1, "empty SSH config")
     cfg = SshConfig()
-    idx = 0
-    if all(line.startswith("#") for _, line in pars[0]) and pars[0][0][1] != SSH_GUARD_BLOCK[0]:
-        cfg.header = [_comment(line, no) for no, line in pars[0]]
-        idx = 1
-    # guard
-    if idx >= len(pars) or pars[idx][0][1] != SSH_GUARD_BLOCK[0]:
-        no = pars[idx][0][0] if idx < len(pars) else len(lines)
-        raise ParseError(no, "server-lock guard block missing (must follow the header)")
-    guard = pars[idx]
-    for i, expected in enumerate(SSH_GUARD_BLOCK):
+    # header + guard: ONE paragraph - comment lines, then exactly the guard directives (B16-D1)
+    first = pars[0]
+    at = next((i for i, (_, line) in enumerate(first) if not line.startswith("#")), len(first))
+    if at == len(first) or not first[at][1].startswith("Match "):
+        no = first[at][0] if at < len(first) else (pars[1][0][0] if len(pars) > 1 else len(lines))
+        raise ParseError(no, "server-lock guard block missing (must directly follow the header)")
+    cfg.header = [_comment(line, no) for no, line in first[:at]]
+    guard = first[at:]
+    for i, expected in enumerate(SSH_GUARD_DIRECTIVES):
         if i >= len(guard) or guard[i][1] != expected:
             no = guard[i][0] if i < len(guard) else guard[-1][0] + 1
             raise ParseError(no, "server-lock guard block altered")
-    if len(guard) != len(SSH_GUARD_BLOCK):
-        raise ParseError(guard[len(SSH_GUARD_BLOCK)][0], "server-lock guard block altered (extra line)")
-    idx += 1
+    if len(guard) != len(SSH_GUARD_DIRECTIVES):
+        raise ParseError(guard[len(SSH_GUARD_DIRECTIVES)][0], "server-lock guard block altered (extra line)")
+    idx = 1
     # defaults
     if idx >= len(pars) or pars[idx][0][1] != "Host *":
         no = pars[idx][0][0] if idx < len(pars) else len(lines)

@@ -202,8 +202,12 @@ def test_the_llm_registry_header_may_end_with_blank_lines_only():
     for lines in (["", "# a"], ["# a", "", "# b"], [""]):
         with pytest.raises(validate.ValidationError):
             validate.check_artifact_text("llm_registry", "header", lines)
+    validate.check_artifact_text("lock_registry", "header", ["# a", ""])  # B16-D1 (c): server-lock's dump()
+    for lines in (["", "# a"], ["# a", "", "# b"], [""]):
+        with pytest.raises(validate.ValidationError):
+            validate.check_artifact_text("lock_registry", "header", lines)
     with pytest.raises(validate.ValidationError):
-        validate.check_artifact_text("lock_registry", "header", ["# a", ""])
+        validate.check_artifact_text("ssh_config", "header", ["# a", ""])
 
 
 # ---------------------------------------------------------------- B11-D1 (TFIX): note cap
@@ -220,3 +224,19 @@ def test_note_text_takes_up_to_16384_characters_and_text_keeps_2000():
         validate.check_note("line one\nline two")
     with pytest.raises(validate.ValidationError):
         validate.check_text("t" * 2001)
+
+
+# ---------------------------------------------------------------- B16-D1 (b): journal free text
+
+
+@pytest.mark.parametrize("value", ["one line", "first line\nsecond line", "a\n\nb", "ä – ✓\nok"])
+def test_b16_d1_journal_text_keeps_line_feeds(value):
+    assert validate.check_journal_text(value) == value
+
+
+@pytest.mark.parametrize("value", ["a\rb", "a\x07b", "a\u2028b", "a\x00", "a\tb", "x" * 2001, 7])
+def test_b16_d1_journal_text_refuses_every_other_control_character(value):
+    with pytest.raises(validate.ValidationError):
+        validate.check_journal_text(value)
+    with pytest.raises(validate.ValidationError):
+        validate.check_text("a\nb")

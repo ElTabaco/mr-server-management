@@ -25,6 +25,7 @@ from typing import NamedTuple
 
 from msm_inventory import secret_guard
 from msm_inventory import validate as v
+from msm_inventory.parsers.lock_audit import IDENTIFIER_KEYS as AUDIT_IDENTIFIER_KEYS
 
 __all__ = ["FORMAT", "TAG_KINDS", "Issue", "normalize", "validate"]
 
@@ -281,7 +282,12 @@ class _Checker:
         if value is None and nullable:
             return True
         try:
-            v.check_note(value) if kind == "note" else v.check(kind, value)
+            if kind == "note":
+                v.check_note(value)
+            elif kind == "journal_text":
+                v.check_journal_text(value)
+            else:
+                v.check(kind, value)
         except v.ValidationError as exc:
             self.add(path, kind, exc.reason)
             return False
@@ -654,7 +660,9 @@ def validate(doc: object) -> list[Issue]:
         p = f"$.lock_audit[{i}]"
         a = c.mapping(p, a) or {}
         c.closed(p, a, "audit")
-        c.leaves(f"{p}.line", c.mapping(f"{p}.line", a.get("line", {})) or {}, "text")
+        for key, item in (c.mapping(f"{p}.line", a.get("line", {})) or {}).items():  # B16-D1 (b)
+            kind = "text" if key in AUDIT_IDENTIFIER_KEYS else "journal_text"
+            c.leaves(f"{p}.line.{key}", item, kind)
         c.lines(f"{p}.key_order", a.get("key_order", []), "text")
         c.one_of(f"{p}.source", a.get("source"), AUDIT_SOURCES)
         c.kind(f"{p}.natural_key", "text", a.get("natural_key"), nullable=False)

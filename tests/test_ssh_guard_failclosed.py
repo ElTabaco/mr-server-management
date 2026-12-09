@@ -58,7 +58,7 @@ def _setup(tmp: Path, unlocked: str | None = None, core: bool = True) -> Path:
         (bin_dir / "server-lock-core").chmod(0o700)
     (lock / "registry.yaml").write_text(_registry(unlocked), encoding="utf-8")
     text = render_ssh_config(EXPECTED)
-    guard = "\n".join(SSH_GUARD_BLOCK)
+    guard = "\n".join(SSH_GUARD_BLOCK[2:])  # B16-D1: the real form carries the two directives only
     assert text.count(guard) == 1 and text.count(GUARD_PATH) == 1
     conf = tmp / "ssh.conf"
     conf.write_text(text.replace(GUARD_PATH, str(bin_dir / "server-lock")), encoding="utf-8")

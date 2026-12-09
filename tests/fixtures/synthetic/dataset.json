@@ -24,7 +24,8 @@
    "# server-lock registry (synthetic test fixture)",
    "# Hosts are LOCKED unless explicitly unlocked for a task",
    "# Edit only through server-lock",
-   "# Format: version 1"
+   "# Format: version 1",
+   ""
   ],
   "lock_registry.exceptions_comment": [
    "# Standing exceptions (synthetic): reviewed lanes and general approvals"
@@ -1120,6 +1121,15 @@
    "by": "owner",
    "task": "example-legacy",
    "authorization": "legacy entry",
+   "previous_state": "LOCKED"
+  },
+  {
+   "ts": "2026-01-07T10:00:00Z",
+   "action": "unlock",
+   "host": "mr-omega-device",
+   "by": "owner",
+   "task": "example-multiline",
+   "authorization": "first line of the owner text\nsecond line",
    "previous_state": "LOCKED"
   }
  ],

@@ -18,7 +18,7 @@ from dataclasses import dataclass
 
 from msm_inventory.parsers.errors import ParseError, finite_float, refuse_constant
 
-__all__ = ["COLUMN_KEYS", "AuditLine", "canonical", "natural_key", "parse"]
+__all__ = ["COLUMN_KEYS", "IDENTIFIER_KEYS", "AuditLine", "canonical", "natural_key", "parse"]
 
 # audit line key -> lock_audit column; every other key goes to `details`.
 COLUMN_KEYS = {
@@ -32,6 +32,10 @@ COLUMN_KEYS = {
     "previous_task": "previous_task",
     "exception_id": "exception_id",
 }
+# B16-D1 (b): keys whose values are identifiers (single-line text). Every other string value of a line (task,
+# authorization, previous_task, details) is journal free text that may hold a line feed - kept as data (the
+# line itself is one JSON line, the newline JSON-escaped); validate.check_journal_text.
+IDENTIFIER_KEYS = frozenset({"ts", "action", "host", "by", "previous_state", "exception_id"})
 
 
 def canonical(line: dict) -> str:

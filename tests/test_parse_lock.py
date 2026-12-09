@@ -227,3 +227,28 @@ def test_malformed_registry_values_raise_parse_error(value):
     assert text != REGISTRY
     with pytest.raises(ParseError):
         lock_registry.parse(text)
+
+
+# ---------------------------------------------------------------- B16-D1 (c), (b): the real forms
+
+
+def test_b16_d1_the_blank_line_after_the_header_is_part_of_the_header():
+    """server-lock's dump() writes HEADER (ending in a newline) + "\\n".join(...): one blank line follows."""
+    text = (FIX / "registry.yaml").read_text(encoding="utf-8")
+    assert "# Format: version 1\n\nversion: 1\n" in text
+    reg = lock_registry.parse(text)
+    assert reg.header[-1] == "" and reg.header[:-1] == [x for x in reg.header if x]
+    tight = lock_registry.parse(text.replace("# Format: version 1\n\n", "# Format: version 1\n"))
+    assert tight.header == reg.header[:-1]
+
+
+def test_b16_d1_a_comment_after_the_header_blank_is_not_header():
+    text = (FIX / "registry.yaml").read_text(encoding="utf-8")
+    with pytest.raises(ParseError):
+        lock_registry.parse(text.replace("# Format: version 1\n\n", "# Format: version 1\n\n# stray\n"))
+
+
+def test_b16_d1_an_audit_value_with_an_escaped_line_feed_is_kept_as_data():
+    rows = lock_audit.parse((FIX / "audit.log").read_text(encoding="utf-8"))
+    multi = [r for r in rows if "\n" in (r.line.get("authorization") or "")]
+    assert len(multi) == 1 and multi[0].columns()["authorization_text"].count("\n") == 1

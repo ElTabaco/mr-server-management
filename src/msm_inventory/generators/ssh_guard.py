@@ -9,7 +9,7 @@ lines are the ones of the T58B fixture (the parser contract). Tests rewrite the 
 
 from __future__ import annotations
 
-__all__ = ["GUARD_PATH", "SSH_GUARD_BLOCK"]
+__all__ = ["GUARD_PATH", "SSH_GUARD_BLOCK", "SSH_GUARD_DIRECTIVES"]
 
 GUARD_PATH = "/opt/data/bin/server-lock"
 SSH_GUARD_BLOCK: tuple[str, ...] = (
@@ -18,3 +18,6 @@ SSH_GUARD_BLOCK: tuple[str, ...] = (
     f'Match exec "{GUARD_PATH} check %n -q >/dev/null 2>&1; [ \\"$?\\" = 3 ]"',
     "    ProxyCommand /bin/false",
 )
+# B16-D1: the REAL guard form of the live config - the two directives directly after the header paragraph
+# (no blank line, no guard comment lines). The generator writes exactly this; the parser reads exactly this.
+SSH_GUARD_DIRECTIVES: tuple[str, ...] = SSH_GUARD_BLOCK[2:]

@@ -5,6 +5,8 @@ first ' #' is cut off (so a value that contains ' #' breaks the JSON and fails c
 JSON document after 'key: '. Layout (server-lock dump()):
 
     <header comment lines>          -> Registry.header
+    [<blank>...]                    -> trailing "" entries of Registry.header (B16-D1 (c): server-lock's
+                                       dump() writes HEADER, which ends in a newline: one blank line follows)
     version: 1
     default_state: "LOCKED"
     <blank>
@@ -78,10 +80,14 @@ def parse(text: str) -> Registry:
     in_header = True
     for line_no, raw in enumerate(text.split("\n"), 1):
         if raw.startswith("#"):
-            if in_header:
+            if in_header and (not reg.header or reg.header[-1] != ""):
                 reg.header.append(raw)
             else:
+                in_header = False
                 pending_comments.append(raw)
+            continue
+        if in_header and raw == "" and reg.header:  # the blank line(s) after the header are part of it
+            reg.header.append("")
             continue
         in_header = False
         line = strip_comment(raw)
