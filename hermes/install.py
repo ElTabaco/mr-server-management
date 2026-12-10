@@ -31,14 +31,24 @@ failed (nothing changed), 4 API offline during --rollback (switched not reset).
     --authorization TEXT` (without TEXT: `migration status` must say false); offline -> exit 4 `switched not
     reset` after (1)-(5); (7) verify tools + artifacts == manifest, `server-lock check` = 3 for every host,
     cron clean, switched false. A second --rollback changes nothing.
---drop-pre-switch DIR
-    Removes DIR only when it verifies against its manifest (decommission / final switch).
---dry-run belongs to install only; with --pre-switch-copy, --drop-pre-switch or --rollback it is exit 2 before
-anything happens (B15:i1). --pre-switch-copy reads every source once under the lock flock and checks the
-bytes it copies (B15:i2). --rollback step (1) also refuses (3) a copy whose registry holds an UNLOCKED host
-(B15:i2) and a config whose artifact paths differ from the manifest's (B15:i3). The cron job of G14 step 6
-has the fixed name and script name `msm-lock-sync`; step (3) finds a leftover job by that name or by the
-command text in any `hermes cron list` layout (B15:i4).
+--drop-pre-switch DIR [--config C]
+    Removes DIR only when it verifies against its manifest (decommission / final switch). With --config C
+    (P2-D7 B5) C's pre_switch_dir is set to null atomically (mode kept) when it names DIR; a DIR that is
+    already gone is then accepted (only the stale config value is cleared); a C naming another copy stays.
+--upgrade-lib --prefix P --config C --lib L --server-lock T --server-registry R [--dry-run]
+    Post-switch library upgrade (P2-D7 B5; no --pre-switch: the copy is dropped after the final switch).
+    Refused (3, nothing changed) unless T and R are byte-identical to this checkout's wrappers and each has
+    its core next to it. When L/msm_inventory already equals this checkout's package: no-op. Else: the
+    `server-lock check` codes of every registry host are taken, the old L/msm_inventory is copied to
+    L-backup-<UTC>/ (0700), the package is swapped atomically, venv, launcher and sibling configs are
+    (re)written like install; when the wrapper's check codes then differ, the old package is put back from
+    the backup (exit 3).
+--dry-run belongs to install and --upgrade-lib only; with --pre-switch-copy, --drop-pre-switch or --rollback
+it is exit 2 before anything happens (B15:i1). --pre-switch-copy reads every source once under the lock flock
+and checks the bytes it copies (B15:i2). --rollback step (1) also refuses (3) a copy whose registry holds an
+UNLOCKED host (B15:i2) and a config whose artifact paths differ from the manifest's (B15:i3). The cron job of
+G14 step 6 has the fixed name and script name `msm-lock-sync`; step (3) finds a leftover job by that name or
+by the command text in any `hermes cron list` layout (B15:i4).
 Manifest verification ignores exactly DIR/cron-id (written after the manifest, c4-e6) and the DIR/unswitch-*
 archives of earlier rollbacks.
 """
@@ -277,10 +287,48 @@ def unlocked_count(registry):
 
 
 def drop_pre_switch(args):
-    verify(args.drop_pre_switch)
-    shutil.rmtree(args.drop_pre_switch)
-    print("pre-switch copy removed (unswitch is no longer possible)")
+    directory = os.path.abspath(args.drop_pre_switch)
+    config = os.path.abspath(args.config) if args.config else None
+    if os.path.lexists(directory) or config is None:
+        verify(directory)
+        shutil.rmtree(directory)
+        print("pre-switch copy removed (unswitch is no longer possible)")
+    elif not _names_copy(config, directory):
+        raise Stop(EXIT_REFUSED, "the pre-switch dir does not exist and the config does not name it")
+    else:
+        print("pre-switch copy already removed")
+    if config is not None:
+        clear_pre_switch_dir(config, directory)
     return EXIT_OK
+
+
+def _read_json(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            doc = json.load(fh)
+    except (OSError, ValueError) as exc:
+        raise Stop(EXIT_USAGE, f"--config cannot be read ({type(exc).__name__})") from None
+    if not isinstance(doc, dict):
+        raise Stop(EXIT_USAGE, "--config is not a JSON object")
+    return doc
+
+
+def _names_copy(config, directory):
+    value = _read_json(config).get("pre_switch_dir")
+    return isinstance(value, str) and os.path.abspath(value) == directory
+
+
+def clear_pre_switch_dir(config, directory):
+    """P2-D7 B5: pre_switch_dir -> null (atomic, mode kept) when the config names DIRECTORY."""
+    doc = _read_json(config)
+    if doc.get("pre_switch_dir") is None:
+        return
+    if not _names_copy(config, directory):
+        print("config: pre_switch_dir names another copy (unchanged)")
+        return
+    doc["pre_switch_dir"] = None
+    put(config, (json.dumps(doc, indent=1) + "\n").encode(), stat.S_IMODE(os.stat(config).st_mode))
+    print("config: pre_switch_dir = null")
 
 
 # ------------------------------------------------------------------------------------------------ install
@@ -314,6 +362,24 @@ def _same_tree(a, b):
         os.path.isfile(os.path.join(b, c)) and read(os.path.join(a, c)) == read(os.path.join(b, c))
         for c in cmp
     )
+
+
+def _identical_tree(a, b):
+    """The same files (no __pycache__) with the same bytes in both trees."""
+    return os.path.isdir(a) and _same_tree(a, b) and _same_tree(b, a)
+
+
+def swap_lib(lib, src):
+    """L/msm_inventory := a copy of SRC, swapped in by rename (no moment without a package)."""
+    dst = os.path.join(lib, "msm_inventory")
+    new, old = os.path.join(lib, ".msm_inventory.new"), os.path.join(lib, ".msm_inventory.old")
+    shutil.rmtree(new, ignore_errors=True)
+    shutil.rmtree(old, ignore_errors=True)
+    shutil.copytree(src, new, ignore=shutil.ignore_patterns("__pycache__"))
+    if os.path.isdir(dst):
+        os.replace(dst, old)
+    os.replace(new, dst)
+    shutil.rmtree(old, ignore_errors=True)
 
 
 def install_lib(lib):
@@ -416,6 +482,73 @@ def install_tool(role, entry, hosts):
         )
 
 
+def write_runtime(prefix, config, lib, tool_paths):
+    """venv, launcher and the sibling configs next to TOOL_PATHS (role -> tool path); returns the python."""
+    python = install_venv(prefix, lib)
+    write_if_changed(os.path.join(prefix, "bin", "inventory"), launcher_text(config, python).encode(), 0o755)
+    sibling = {"msm_config": config, "lib_dir": lib, "python": python}  # B14-D1: the venv with PyYAML
+    sibling = json.dumps(sibling, indent=1, sort_keys=True).encode() + b"\n"
+    for role, path in tool_paths.items():
+        write_if_changed(os.path.join(os.path.dirname(path), SIBLING[role]), sibling, 0o600)
+    return python
+
+
+def upgrade_lib(args):
+    """P2-D7 B5: the post-switch library upgrade (see the module doc)."""
+    names = ("prefix", "config", "lib", "server_lock", "server_registry")
+    missing = [n for n in names if not getattr(args, n)]
+    if missing:
+        raise Stop(EXIT_USAGE, "--upgrade-lib needs --" + ", --".join(m.replace("_", "-") for m in missing))
+    if args.pre_switch:
+        raise Stop(EXIT_USAGE, "--upgrade-lib is the post-switch mode: no --pre-switch")
+    prefix, lib, config = (os.path.abspath(p) for p in (args.prefix, args.lib, args.config))
+    cfg = load_config(config)
+    tools = {
+        "server_lock": os.path.abspath(args.server_lock),
+        "server_registry": os.path.abspath(args.server_registry),
+    }
+    for role, path in tools.items():
+        core = os.path.join(os.path.dirname(path), CORE[role])
+        wrapped = os.path.isfile(path) and read(path) == read(WRAPPER[role])
+        if not (wrapped and os.path.isfile(core) and not is_wrapper(read(core))):
+            raise Stop(
+                EXIT_REFUSED,
+                f"{role} is not the installed wrapper with its core next to it (nothing changed)",
+            )
+    src, dst = os.path.join(SRC, "msm_inventory"), os.path.join(lib, "msm_inventory")
+    current = _identical_tree(src, dst)
+    if args.dry_run:
+        todo = "already current" if current else f"backup to {lib}-backup-<UTC>/, then swap"
+        print(f"dry-run: lib {dst}: {todo}; venv + launcher -> {prefix}")
+        return EXIT_OK
+    if current:
+        write_runtime(prefix, config, lib, tools)
+        print("lib: already current (nothing to upgrade)")
+        return EXIT_OK
+    hosts = [n for n, _s in registry_hosts(artifact_paths(cfg)["lock_registry"])]
+    before = check_codes(tools["server_lock"], hosts)
+    stamp = dt.datetime.now(dt.UTC).strftime("%Y%m%dT%H%M%S.%fZ")
+    backup = f"{lib}-backup-{stamp}"
+    os.mkdir(backup, 0o700)
+    os.chmod(backup, 0o700)
+    if os.path.isdir(dst):
+        shutil.copytree(
+            dst, os.path.join(backup, "msm_inventory"), ignore=shutil.ignore_patterns("__pycache__")
+        )
+    swap_lib(lib, src)
+    write_runtime(prefix, config, lib, tools)
+    if check_codes(tools["server_lock"], hosts) != before:
+        old = os.path.join(backup, "msm_inventory")
+        if os.path.isdir(old):
+            swap_lib(lib, old)
+        raise Stop(
+            EXIT_REFUSED,
+            f"the wrapper answers differently after the upgrade: the old lib is restored from {backup}",
+        )
+    print(f"lib upgraded: {dst} (old lib kept in {backup})")
+    return EXIT_OK
+
+
 def install(args):
     missing = [n for n in ("prefix", "config", "lib", "pre_switch") if not getattr(args, n)]
     if missing:
@@ -433,14 +566,9 @@ def install(args):
             print(f"dry-run: {role}: {todo}")
         return EXIT_OK
     install_lib(lib)
-    python = install_venv(prefix, lib)
-    write_if_changed(os.path.join(prefix, "bin", "inventory"), launcher_text(config, python).encode(), 0o755)
-    sibling = {"msm_config": config, "lib_dir": lib, "python": python}  # B14-D1: the venv with PyYAML
-    sibling = json.dumps(sibling, indent=1, sort_keys=True).encode() + b"\n"
+    write_runtime(prefix, config, lib, {role: manifest[role]["path"] for role in TOOLS})
     hosts = [n for n, _s in registry_hosts(artifact_paths(cfg)["lock_registry"])]
     for role in TOOLS:
-        directory = os.path.dirname(manifest[role]["path"])
-        write_if_changed(os.path.join(directory, SIBLING[role]), sibling, 0o600)
         if states[role] == "original":
             install_tool(role, manifest[role], hosts)
             print(f"{role}: wrapper installed (core kept next to it)")
@@ -671,6 +799,7 @@ def parser():
     p.add_argument("--pre-switch-copy", metavar="DIR")
     p.add_argument("--drop-pre-switch", metavar="DIR")
     p.add_argument("--rollback", action="store_true")
+    p.add_argument("--upgrade-lib", action="store_true")
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--prefix")
     p.add_argument("--config")
@@ -689,12 +818,22 @@ def main(argv=None):
         args = p.parse_args(argv)
     except SystemExit as exc:
         return EXIT_USAGE if exc.code else EXIT_OK
-    modes = [m for m in (args.pre_switch_copy, args.drop_pre_switch, args.rollback) if m]
+    modes = [m for m in (args.pre_switch_copy, args.drop_pre_switch, args.rollback, args.upgrade_lib) if m]
     try:
         if len(modes) > 1:
-            raise Stop(EXIT_USAGE, "choose one of --pre-switch-copy, --drop-pre-switch, --rollback, install")
-        if modes and args.dry_run:  # B15:i1: a preview must never perform a real change
-            raise Stop(EXIT_USAGE, "--dry-run is for install only (never with a copy, drop or rollback)")
+            raise Stop(
+                EXIT_USAGE,
+                "choose one of --pre-switch-copy, --drop-pre-switch, --rollback, --upgrade-lib, install",
+            )
+        if (
+            modes and args.dry_run and not args.upgrade_lib
+        ):  # B15:i1: a preview must never perform a real change
+            raise Stop(
+                EXIT_USAGE,
+                "--dry-run is for install and --upgrade-lib only (never with a copy, drop or rollback)",
+            )
+        if args.upgrade_lib:
+            return upgrade_lib(args)
         if args.pre_switch_copy:
             return pre_switch_copy(args)
         if args.drop_pre_switch:

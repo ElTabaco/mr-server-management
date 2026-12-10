@@ -12,7 +12,9 @@ nothing; different -> a CONFLICT, printed with the stored value's source kind an
 interfaces go out in ONE request, PUT /v1/hosts/HOST/facts, which the API applies in one transaction (B16:s1:
 a refusal leaves nothing written). Exit 0, or 1 while a conflict stays open (the gap report lists it too).
 --dry-run prints the plan and writes nothing. The file is parsed strictly first (survey.parse: caps, types,
-line numbers, never a value); host-controlled text is printed JSON-escaped (B16:s2).
+line numbers, never a value); host-controlled text is printed JSON-escaped (B16:s2). Identity (P2-D7 B1): the
+stored primary IP must be among the surveyed addresses and a stored device_hostname must equal the surveyed
+one, else exit 2 and nothing is written (survey.identity).
 
 extract-notes: the structured parts of the vault file (and of <skills>/<skill>/references/*.md) ->
 msm-proposals/1 (msm_inventory.ingest.notes), written to --out (0600). Free prose is the agent's part
@@ -46,7 +48,7 @@ from msm_inventory.ingest import notes, survey
 __all__ = ["register"]
 
 EXIT_OK, EXIT_ERROR, EXIT_USAGE = 0, 1, 2
-INT_FACTS = ("hardware.cpu_cores", "hardware.memory_mb")
+INT_FACTS = ("hardware.cpu_cores", "hardware.cpu_threads", "hardware.memory_mb")
 
 
 def register(subparsers) -> None:
@@ -115,6 +117,9 @@ def cmd_survey_ingest(ctx, args) -> int:
 
     def go() -> int:
         host = ctx.client().get(f"/hosts/{_q(args.host)}")
+        why = survey.identity(host, parsed)
+        if why:  # P2-D7 B1: the label is the caller's word; the addresses and device_hostname are the proof
+            return ctx.fail(f"survey refused: identity not proven: {why}", EXIT_USAGE)
         plan = survey.plan(host, parsed.facts, source, args.prefer == "survey")
         for path, old, new in plan.changes:
             ctx.print(

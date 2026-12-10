@@ -44,7 +44,12 @@ COLUMN_MAP: dict[str, str] = {  # B14:g2: the record layout of the owner's serve
 # state.workload_lock is a boolean there and llm_server.workload_lock is text: it stays literal in the layout
 # and
 # the API's lock rule reads the record itself (msm_api.routes.llm).
-_INT_COLUMNS = {"llm_server.context_length", "hardware.cpu_cores", "hardware.memory_mb"}
+_INT_COLUMNS = {
+    "llm_server.context_length",
+    "hardware.cpu_cores",
+    "hardware.cpu_threads",
+    "hardware.memory_mb",
+}
 _BOOL_COLUMNS = {"llm_server.llm_active"}
 CHECKLIST_REF = "llm_server.checklist"
 EVENTS_REF = "event.detail"

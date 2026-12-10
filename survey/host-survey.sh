@@ -1,8 +1,18 @@
 #!/bin/sh
 # host-survey.sh - read-only host survey of mr-server-management (plan 1.9 Survey; A2, s3; T37).
 #
-# Run ON the host, e.g. `ssh HOST sh -s < host-survey.sh`. Prints msm-survey/1 JSON lines on stdout:
+# Run ON the host: `ssh HOST sh -s -- NAME < host-survey.sh`. NAME (optional $1, like adb-survey.sh's HOST) is
+# the inventory name every line is labelled with; without it the label is `uname -n`. `uname -n` is always
+# reported as os.device_hostname: survey-ingest proves the identity from it and the surveyed addresses
+# (P2-D7 B1). Prints msm-survey/1 JSON lines on stdout:
 #   {"format":"msm-survey/1","host":H,"at":UTC,"kind":K,"facts":{...}}
+# P2-D7: os_name is the distro NAME only (version in os_version); hardware cpu_cores = PHYSICAL cores (lscpu
+# sockets x cores per socket/cluster, else cpuinfo physical ids x cpu cores), cpu_threads = logical CPUs
+# (cpuinfo processor lines, else nproc); cpu = lscpu 'Model name', else cpuinfo 'model name'; product = DMI
+# product_name ("<product_version> (<product_name>)" on LENOVO when product_version is a real name), else the
+# device-tree model (ARM boards). Storage: one entry per source device, its shortest mount path (bind mounts of
+# one filesystem are no separate volumes).
+# MSM_SURVEY_ROOT (tests only, unset on a host): prefix of the /proc, /sys and /etc files read.
 # kinds: os, hardware, interface (one per interface), storage (one per mounted filesystem), export (one per
 # /etc/exports line, when readable), service (running systemd services), listen (TCP listeners, no process
 # names), container (names, when podman/docker answer without privileges; podman only where the caller's
@@ -44,7 +54,9 @@ readfile() {
     fi
 }
 
-HOST=$(uname -n 2>/dev/null)
+ROOT=${MSM_SURVEY_ROOT:-}
+DEVICE_HOSTNAME=$(uname -n 2>/dev/null)
+HOST=${1:-$DEVICE_HOSTNAME}
 AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 
 emit() {
@@ -55,35 +67,93 @@ emit() {
 # ---------------------------------------------------------------- os
 OS_NAME=""
 OS_VERSION=""
-if [ -r /etc/os-release ]; then
-    OS_NAME=$(sed -n 's/^NAME="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' /etc/os-release 2>/dev/null | head -n 1)
-    OS_VERSION=$(sed -n 's/^VERSION_ID="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' /etc/os-release 2>/dev/null | head -n 1)
+if [ -r "$ROOT/etc/os-release" ]; then
+    OS_NAME=$(sed -n 's/^NAME="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "$ROOT/etc/os-release" 2>/dev/null | head -n 1)
+    OS_VERSION=$(sed -n 's/^VERSION_ID="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "$ROOT/etc/os-release" 2>/dev/null | head -n 1)
 fi
 KERNEL=$(uname -r 2>/dev/null)
 ARCH=$(uname -m 2>/dev/null)
-emit os "\"os_name\":$(js "$OS_NAME"),\"os_version\":$(js "$OS_VERSION"),\"kernel\":$(js "$KERNEL"),\"arch\":$(js "$ARCH")"
+emit os "\"os_name\":$(js "$OS_NAME"),\"os_version\":$(js "$OS_VERSION"),\"kernel\":$(js "$KERNEL"),\"arch\":$(js "$ARCH"),\"device_hostname\":$(js "$DEVICE_HOSTNAME")"
 
 # ---------------------------------------------------------------- hardware
 CPU=""
 CORES=""
+THREADS=""
 MEM_MB=""
-if [ -r /proc/cpuinfo ]; then
-    CPU=$(sed -n 's/^model name[[:space:]]*:[[:space:]]*//p' /proc/cpuinfo 2>/dev/null | head -n 1)
-    CORES=$(grep -c '^processor' /proc/cpuinfo 2>/dev/null)
+CPUINFO="$ROOT/proc/cpuinfo"
+LSCPU=""
+if has lscpu; then
+    LSCPU=$(lscpu 2>/dev/null)
 fi
-if [ -z "$CORES" ] && has nproc; then
-    CORES=$(nproc 2>/dev/null)
+# value of the lscpu line "$1: value" (LC_ALL=C labels)
+lscpu_field() {
+    printf '%s\n' "$LSCPU" | sed -n "s/^$1:[[:space:]]*//p" | head -n 1
+}
+if [ -n "$LSCPU" ]; then
+    CPU=$(lscpu_field 'Model name')
+    PER=$(lscpu_field 'Core(s) per socket')
+    case "$PER" in
+        '' | *[!0-9]*) PER=$(lscpu_field 'Core(s) per cluster') ;;
+    esac
+    SOCKETS=$(lscpu_field 'Socket(s)')
+    case "$SOCKETS" in
+        '' | *[!0-9]*) SOCKETS=$(lscpu_field 'Cluster(s)') ;;
+    esac
+    case "$SOCKETS" in
+        '' | *[!0-9]*) SOCKETS=1 ;;
+    esac
+    case "$PER" in
+        '' | *[!0-9]*) ;;
+        *) CORES=$((SOCKETS * PER)) ;;
+    esac
 fi
-if [ -r /proc/meminfo ]; then
-    MEM_KB=$(sed -n 's/^MemTotal:[[:space:]]*\([0-9]*\) kB$/\1/p' /proc/meminfo 2>/dev/null | head -n 1)
+if [ -r "$CPUINFO" ]; then
+    if [ -z "$CPU" ]; then
+        CPU=$(sed -n 's/^model name[[:space:]]*:[[:space:]]*//p' "$CPUINFO" 2>/dev/null | head -n 1)
+    fi
+    THREADS=$(grep -c '^processor' "$CPUINFO" 2>/dev/null)
+    if [ -z "$CORES" ]; then
+        # x86 without lscpu: distinct physical ids x "cpu cores" (absent on ARM: no value)
+        CORES=$(awk -F: '/^physical id/ { gsub(/[[:space:]]/, "", $2); ids[$2] = 1 }
+            /^cpu cores/ && per == "" { gsub(/[[:space:]]/, "", $2); per = $2 }
+            END { n = 0; for (i in ids) n++; if (n == 0) n = 1; if (per != "") print n * per }' "$CPUINFO" 2>/dev/null)
+    fi
+fi
+case "$THREADS" in
+    '' | 0 | *[!0-9]*) THREADS="" ;;
+esac
+if [ -z "$THREADS" ] && has nproc; then
+    THREADS=$(nproc 2>/dev/null)
+fi
+if [ -r "$ROOT/proc/meminfo" ]; then
+    MEM_KB=$(sed -n 's/^MemTotal:[[:space:]]*\([0-9]*\) kB$/\1/p' "$ROOT/proc/meminfo" 2>/dev/null | head -n 1)
     case "$MEM_KB" in
         '' | *[!0-9]*) MEM_MB="" ;;
         *) MEM_MB=$((MEM_KB / 1024)) ;;
     esac
 fi
-VENDOR=$(readfile /sys/class/dmi/id/sys_vendor)
-PRODUCT=$(readfile /sys/class/dmi/id/product_name)
-emit hardware "\"cpu\":$(js "$CPU"),\"cpu_cores\":$(jn "$CORES"),\"memory_mb\":$(jn "$MEM_MB"),\"arch\":$(js "$ARCH"),\"vendor\":$(js "$VENDOR"),\"product\":$(js "$PRODUCT")"
+# a DMI product_version that names the machine (not a placeholder or a bare version number)
+real_name() {
+    case "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" in
+        '' | none | n/a | invalid | 'not applicable' | 'not specified' | 'to be filled by o.e.m.' | \
+            'default string' | 'system version' | type1productconfigid | x.x) return 1 ;;
+    esac
+    case "$1" in
+        *[a-z]*) return 0 ;;
+    esac
+    return 1
+}
+DMI="$ROOT/sys/class/dmi/id"
+VENDOR=$(readfile "$DMI/sys_vendor")
+PRODUCT=$(readfile "$DMI/product_name")
+PRODUCT_VERSION=$(readfile "$DMI/product_version")
+if [ -n "$PRODUCT" ] && [ "$(printf '%s' "$VENDOR" | tr '[:lower:]' '[:upper:]')" = LENOVO ] && real_name "$PRODUCT_VERSION"; then
+    PRODUCT="$PRODUCT_VERSION ($PRODUCT)"
+fi
+if [ -z "$PRODUCT" ] && [ -r "$ROOT/proc/device-tree/model" ]; then
+    PRODUCT=$(tr -d '\000' < "$ROOT/proc/device-tree/model" 2>/dev/null | head -n 1)
+fi
+emit hardware "\"cpu\":$(js "$CPU"),\"cpu_cores\":$(jn "$CORES"),\"cpu_threads\":$(jn "$THREADS"),\"memory_mb\":$(jn "$MEM_MB"),\"arch\":$(js "$ARCH"),\"vendor\":$(js "$VENDOR"),\"product\":$(js "$PRODUCT")"
 
 # ---------------------------------------------------------------- interfaces
 if [ -d /sys/class/net ]; then
@@ -105,7 +175,13 @@ fi
 PSEUDO='^(proc|sysfs|devtmpfs|devpts|cgroup2?|securityfs|pstore|bpf|tracefs|debugfs|mqueue|hugetlbfs|autofs|configfs|fusectl|nsfs|tmpfs|ramfs|binfmt_misc)$'
 FSLIST=""
 if has df; then
-    FSLIST=$(df -PT 2>/dev/null | awk -v skip="$PSEUDO" 'NR != 1 && $2 !~ skip { print $2, $3, $7 }')
+    # one entry per source device ($1), its shortest mount path, in the order the devices first appear
+    FSLIST=$(df -PT 2>/dev/null | awk -v skip="$PSEUDO" '
+        NR != 1 && $2 !~ skip {
+            if (!($1 in short)) { order[n++] = $1; short[$1] = $7; entry[$1] = $2 " " $3 " " $7 }
+            else if (length($7) < length(short[$1])) { short[$1] = $7; entry[$1] = $2 " " $3 " " $7 }
+        }
+        END { for (i = 0; i < n; i++) print entry[order[i]] }')
 fi
 if [ -n "$FSLIST" ]; then
     # size_mb is a positive integer or null (the ingest refuses 0): KiB rounded UP to whole MiB, so a real

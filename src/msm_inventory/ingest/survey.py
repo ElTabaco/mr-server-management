@@ -10,14 +10,21 @@ is untrusted:
   `facts` must be an object;
 - every kept fact has the column's type: text passes validate.check_text (single line, no control character)
   and has no secret shape; integers are positive; ip is ADDRESS[/PREFIX] that ipaddress reads (the prefix of
-  `ip -o -4 addr` is dropped); mac is six hex pairs joined by colons. A broken rule refuses the file:
-  `line N: <rule>`, never the value.
+  `ip -o -4 addr` is dropped); mac is a link address of 1-20 hex pairs joined by colons (P2-D7 B2). A broken
+  rule refuses the file: `line N: <rule>`, never the value. Two exceptions skip and count instead (P2-D7 B3):
+  a storage line with a secret-shaped value (`flagged-storage`) and a link address that is not 6 bytes (the
+  interface is kept without mac, `non-ethernet-mac`); a flagged hardware / os value still refuses the file.
 - facts = {"hardware": {col: v}, "os": {col: v}, "interfaces": [{ifname, ip, mac}], "storage": [{mount, fs,
   size_bytes, export_rule}]} - null values dropped; hardware `product` -> `model`; storage `size_mb` ->
   size_bytes; an `export` line sets export_rule of the volume whose mount is its path.
-- interfaces (B16:s1): loopback (ifname lo, 127.0.0.0/8, ::1, an all-zero MAC), virtual interfaces
-  (VIRTUAL_PREFIXES: container bridges, veth, CNI, flannel, ...) and interfaces without an address are NOT
-  facts; they are counted in `other` as loopback / virtual-interface / interface-without-address.
+- interfaces (B16:s1): loopback (ifname lo, 127.0.0.0/8, ::1), virtual interfaces (VIRTUAL_PREFIXES:
+  container bridges, veth, CNI, flannel, tunnels sit/ip6tnl/gre, ...) and interfaces without an address are
+  NOT facts; they are counted in `other` as loopback / virtual-interface / interface-without-address. An
+  all-zero link address of any length is no address (mac dropped).
+- identity (P2-D7 B1): the os line's `device_hostname` (host-survey.sh: `uname -n`) and every non-loopback
+  surveyed address are kept in Survey.device_hostname / Survey.addresses (never facts). identity(host_doc,
+  survey) is None when the stored primary IP is among the surveyed addresses and, when the host has a
+  stored device_hostname, the surveyed one equals it (case-insensitive); else the reason (no value).
 - kinds that are not facts of these tables (service, listen, container) are counted in `other`.
 - ref = `survey:<host>@<at>` (the source of every fact).
 
@@ -41,12 +48,13 @@ from dataclasses import dataclass, field
 from msm_inventory import secret_guard, validate
 
 FORMAT = "msm-survey/1"
-HW_KEYS = ("vendor", "model", "cpu", "cpu_cores", "memory_mb", "arch")
+HW_KEYS = ("vendor", "model", "cpu", "cpu_cores", "cpu_threads", "memory_mb", "arch")
 OS_KEYS = ("os_name", "os_version", "kernel", "arch")
 NIC_KEYS = ("ifname", "ip", "mac")
-INT_KEYS = ("cpu_cores", "memory_mb", "size_mb")
+INT_KEYS = ("cpu_cores", "cpu_threads", "memory_mb", "size_mb")
 UTC_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
-MAC_RE = re.compile(r"[0-9a-f]{2}(?::[0-9a-f]{2}){5}")
+LINK_ADDR_RE = re.compile(r"[0-9a-f]{2}(?::[0-9a-f]{2}){0,19}")  # P2-D7 B2: 1-20 bytes (IPoIB: 20)
+MAC_BYTES = 6
 OTHER_KINDS = ("service", "listen", "container")
 KINDS = ("os", "hardware", "interface", "storage", "export", *OTHER_KINDS)
 VIRTUAL_PREFIXES = (
@@ -71,8 +79,11 @@ VIRTUAL_PREFIXES = (
     "zt",
     "cilium",
     "nodelocaldns",
+    # P2-D7 B2: IP-in-IP / GRE tunnels (a NAS's sit0 has the 4-byte link address 00:00:00:00)
+    "sit",
+    "ip6tnl",
+    "gre",
 )
-ZERO_MAC = ":".join(("00",) * 6)  # the loopback MAC
 MAX_BYTES = 1024 * 1024
 MAX_LINE = 16384
 MAX_ITEMS = 256
@@ -90,6 +101,8 @@ class Survey:
     at: str
     ignored: int = 0
     other: dict = field(default_factory=dict)
+    device_hostname: str | None = None
+    addresses: set = field(default_factory=set)
 
 
 @dataclass
@@ -109,6 +122,11 @@ def _text(n: int, key: str, value: object) -> str:
     if secret_guard.is_secret_value(value):
         raise SurveyError(f"line {n}: {key} looks like a secret")
     return value
+
+
+def _flagged(data: dict) -> bool:
+    """A secret-shaped text value in DATA (P2-D7 B3: such a storage line is skipped, never printed)."""
+    return any(isinstance(v, str) and secret_guard.is_secret_value(v) for v in data.values())
 
 
 def _int(n: int, key: str, value: object) -> int:
@@ -137,28 +155,41 @@ def address(value: object) -> ipaddress.IPv4Address | ipaddress.IPv6Address | No
         return None
 
 
-def _nic(n: int, data: dict, other: dict) -> dict | None:
+def _count_other(other: dict, reason: str) -> None:
+    other[reason] = other.get(reason, 0) + 1
+
+
+def _nic(n: int, data: dict, other: dict, addresses: set | None = None) -> dict | None:
     nic = _clean(n, data, NIC_KEYS)
     if "ip" in nic:
         ip = address(nic["ip"])
         if ip is None:
             raise SurveyError(f"line {n}: ip is not an address")
         nic["ip"] = str(ip)
+    dropped_mac = False
     if "mac" in nic:
-        nic["mac"] = nic["mac"].lower()
-        if not MAC_RE.fullmatch(nic["mac"]):
-            raise SurveyError(f"line {n}: mac is not six hex pairs joined by colons")
+        mac = nic.pop("mac").lower()
+        if not LINK_ADDR_RE.fullmatch(mac):
+            raise SurveyError(f"line {n}: mac is not 1-20 hex pairs joined by colons")
+        if mac.count(":") + 1 == MAC_BYTES and not set(mac) <= {"0", ":"}:
+            nic["mac"] = mac
+        else:  # P2-D7 B2: all zero = no link address (loopback, tunnels); not 6 bytes = no MAC (IPoIB, ...)
+            dropped_mac = not set(mac) <= {"0", ":"}
     ifname = nic.get("ifname") or ""
     ip = address(nic.get("ip"))
-    if ifname == "lo" or (ip is not None and ip.is_loopback) or nic.get("mac") == ZERO_MAC:
+    if ip is not None and not ip.is_loopback and addresses is not None:
+        addresses.add(str(ip))
+    if ifname == "lo" or (ip is not None and ip.is_loopback):
         reason = "loopback"
     elif ifname.startswith(VIRTUAL_PREFIXES):
         reason = "virtual-interface"
     elif ip is None:
         reason = "interface-without-address"
     else:
+        if dropped_mac:
+            _count_other(other, "non-ethernet-mac")
         return nic
-    other[reason] = other.get(reason, 0) + 1
+    _count_other(other, reason)
     return None
 
 
@@ -194,6 +225,7 @@ def parse(text: str, host: str) -> Survey:  # noqa: C901, PLR0912 - one branch p
         raise SurveyError(f"the survey file is larger than {MAX_BYTES} bytes")
     facts: dict = {"hardware": {}, "os": {}, "interfaces": [], "storage": []}
     at, ignored, other, exports, counts = None, 0, {}, {}, {}
+    device_hostname, addresses = None, set()
     for n, raw in enumerate(text.splitlines(), 1):
         if not raw.strip():
             continue
@@ -216,13 +248,18 @@ def parse(text: str, host: str) -> Survey:  # noqa: C901, PLR0912 - one branch p
             facts["hardware"].update(_clean(n, data, HW_KEYS, {"product": "model"}))
         elif kind == "os":
             facts["os"].update(_clean(n, data, OS_KEYS))
+            if data.get("device_hostname") is not None:
+                device_hostname = _text(n, "device_hostname", data["device_hostname"])
         elif kind == "interface":
             _count(n, counts, kind)
-            nic = _nic(n, data, other)
+            nic = _nic(n, data, other, addresses)
             if nic:
                 facts["interfaces"].append(nic)
         elif kind == "storage":
             _count(n, counts, kind)
+            if _flagged(data):
+                _count_other(other, "flagged-storage")  # P2-D7 B3: skipped and counted, never printed
+                continue
             vol = _clean(n, data, ("mount", "fs", "size_mb"))
             if "size_mb" in vol:
                 vol["size_bytes"] = vol.pop("size_mb") * 1024 * 1024
@@ -240,7 +277,32 @@ def parse(text: str, host: str) -> Survey:  # noqa: C901, PLR0912 - one branch p
     for vol in facts["storage"]:
         if vol["mount"] in exports:
             vol["export_rule"] = exports[vol["mount"]]
-    return Survey(facts=facts, ref=f"survey:{host}@{at}", at=at, ignored=ignored, other=other)
+    return Survey(
+        facts=facts,
+        ref=f"survey:{host}@{at}",
+        at=at,
+        ignored=ignored,
+        other=other,
+        device_hostname=device_hostname,
+        addresses=addresses,
+    )
+
+
+def identity(host: dict, parsed: Survey) -> str | None:
+    """P2-D7 B1: None when PARSED is a survey of HOST (the stored host document), else the reason (no value).
+    The stored primary IP must be among the surveyed addresses; a stored device_hostname must equal the
+    surveyed one (case-insensitive)."""
+    nics = host.get("interfaces") or []
+    primary = [address(n.get("ip")) for n in nics if n.get("is_primary")]
+    primary = [ip for ip in primary if ip is not None]
+    if not primary:
+        return "the host has no stored primary IP"
+    if not any(str(ip) in parsed.addresses for ip in primary):
+        return "the stored primary IP is not among the surveyed addresses"
+    stored = host.get("device_hostname")
+    if stored and (parsed.device_hostname or "").lower() != stored.lower():
+        return "the surveyed device_hostname differs from the stored one"
+    return None
 
 
 def _kind(sources: dict | None, key: str) -> str | None:

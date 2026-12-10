@@ -172,6 +172,8 @@ REDOS_INPUTS = {
     "upper_words": ("AB-" * 3333) + "a",
     "separators": "-" * 10000,
     "slashes": "/" * 10000,
+    "camel_path": ("/AbcDef" * 1429) + "Q",  # P2-D7: CamelCase path words
+    "camel_humps": "/a/" + "Abcd" * 2500 + "/b",
 }
 
 
@@ -216,3 +218,53 @@ def test_identifier_and_path_exemption_rules_are_unchanged():
         assert not secret_guard.is_secret_value(s), s
     for s in bad:
         assert secret_guard.is_secret_value(s), s
+
+
+# ---------------------------------------------------------------- P2-D7 B3: CamelCase path words
+
+
+def test_p2d7_camel_case_path_words_are_exempt():
+    """A '/'-path segment word may be CamelCase (NAS app dirs, e.g. a Container Manager share path)."""
+    ok = [
+        "/volume9/appdata/ContainerManager/all_shares/omega-box",
+        "/volume9/@appdata/OmegaStation/all_shares/epsilon-photo",
+        "/srv/PhotoStation6/EtaArchive/zeta-share/theta",
+        "//srv/OmegaBox/AlphaBetaGamma/all_shares/epsilon-photo//",
+    ]
+    for s in ok:
+        assert not secret_guard.is_secret_value(s), s
+
+
+def test_p2d7_camel_case_words_outside_paths_and_bad_humps_stay_refused():
+    bad = [
+        "pkg-OmegaApplicationService-notification_send",  # an identifier: the plain word rule only
+        "llm-gpu-server-example-review-lane-alpha-betaGamma",
+        "/srv/ABCdefGhi/omega/all_shares/epsilon-photo-box",  # 'ABCdef' is no hump sequence
+        "/srv/omega/EtaArchive/zeta-share/theta-boxQ",  # trailing single upper-case letter
+        "/srv/OmegaAb/EtaArchive/zeta-share/theta-boxes",  # hump 'Ab' shorter than 3 letters
+        "/srv/AlphaBetaGammaDeltaEpsilonZetaEtaThetaIota/x",  # alphanumeric stretch > 32
+        "/srv/Omega+Box/EtaArchive/zeta-share/theta-boxes",  # '+' is never a path
+    ]
+    for s in bad:
+        assert secret_guard.is_secret_value(s), s
+
+
+def test_p2d7_random_tokens_are_still_refused():
+    """Seeded random secrets of 40-64 chars (base64, base64url, alphanumeric, '/'-joined mixed-case chunks):
+    the CamelCase path rule must not exempt a single one."""
+    import random
+
+    rnd = random.Random(20261210)  # noqa: S311 - test data, not a secret
+    exempt = []
+    for i in range(4000):
+        n = 40 + i % 25
+        alphabet = (B64, B64URL, ALNUM)[i % 3]
+        token = "".join(rnd.choice(alphabet) for _ in range(n))
+        if i % 4 == 3:  # path-shaped: mixed-case chunks of 5-12 letters joined by '/'
+            chunks = [
+                "".join(rnd.choice(string.ascii_letters) for _ in range(rnd.randint(5, 12))) for _ in range(6)
+            ]
+            token = "/" + "/".join(chunks)
+        if not secret_guard.is_secret_value(token):
+            exempt.append(token)
+    assert exempt == []

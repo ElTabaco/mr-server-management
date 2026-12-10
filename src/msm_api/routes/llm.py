@@ -60,7 +60,7 @@ LLM_COLS = (
     "lock_reason",
 )
 FACT_COLS = {
-    "hardware": ("vendor", "model", "cpu", "cpu_cores", "memory_mb", "gpu", "arch"),
+    "hardware": ("vendor", "model", "cpu", "cpu_cores", "cpu_threads", "memory_mb", "gpu", "arch"),
     "os_info": ("os_name", "os_version", "kernel", "arch"),
 }
 AUTH_KIND = "llm-authorization"
@@ -190,7 +190,9 @@ def _row(conn, record_name: str, lock: bool = False) -> dict | None:
 def _facts(conn, table: str, hid: int, lock: bool = False) -> dict | None:
     cols = FACT_COLS[table]
     query = {
-        "hardware": "SELECT vendor, model, cpu, cpu_cores, memory_mb, gpu, arch, sources FROM hardware",
+        "hardware": (
+            "SELECT vendor, model, cpu, cpu_cores, cpu_threads, memory_mb, gpu, arch, sources FROM hardware"
+        ),
         "os_info": "SELECT os_name, os_version, kernel, arch, sources FROM os_info",
     }[table]
     query += " WHERE host_id = %s" + (

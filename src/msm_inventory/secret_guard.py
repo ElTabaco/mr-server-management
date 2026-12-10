@@ -29,7 +29,9 @@ Values (str; bytes are decoded as latin-1 first) - rejected when longer than MAX
   lower-case hex of length 40 or 64 (git SHA-1, sha256), or, when no alphanumeric stretch is longer than 32,
   a separated identifier of >= 3 words ('llm-gpu-server-...', 'MR_ALPHA_..._PASSWORD') or a path of >= 2
   '/'-segments made of such words. A word is [A-Z0-9]+ or [A-Z]?[a-z0-9]+ with a lower-case letter; words
-  are separated by [_-]+.
+  are separated by [_-]+. P2-D7 (B3): in a PATH segment a word may also be CamelCase - at least
+  MIN_CAMEL_HUMPS humps of CAMEL_HUMP_RE and nothing else ('ContainerManager', 'PhotoStation6'); identifiers
+  keep the plain word rule. The DB copy of this rule is migrations/0005_survey_cpu_guard.sql.
 Messages carry the JSON path only, never the value.
 """
 
@@ -116,6 +118,8 @@ WORD_LOWER_RE = r"^[A-Z]?[a-z0-9]+$"
 HAS_LOWER_RE = r"[a-z]"
 SEP_RE = r"[_-]+"
 SLASH_RE = r"/+"
+CAMEL_HUMP_RE = r"[A-Z][a-z]{2,}[0-9]*"
+MIN_CAMEL_HUMPS = 2
 
 _non_alnum = re.compile(NON_ALNUM_RE)
 _camel1 = re.compile(CAMEL1_RE)
@@ -137,6 +141,7 @@ _word_lower = re.compile(WORD_LOWER_RE)
 _has_lower = re.compile(HAS_LOWER_RE)
 _sep = re.compile(SEP_RE)
 _slash = re.compile(SLASH_RE)
+_camel_hump = re.compile(CAMEL_HUMP_RE)
 REDACTED_KEY = "<secret-shaped key>"
 
 
@@ -175,6 +180,15 @@ def _segment_ok(segment: str) -> tuple[bool, int]:
     return all(_is_word(w) for w in words), len(words)
 
 
+def _is_camel_word(word: str) -> bool:
+    """P2-D7: MIN_CAMEL_HUMPS+ CAMEL_HUMP_RE humps and nothing else (substitution, no nested quantifier)."""
+    return len(_camel_hump.findall(word)) >= MIN_CAMEL_HUMPS and _camel_hump.sub("", word) == ""
+
+
+def _path_segment_ok(segment: str) -> bool:
+    return all(_is_word(w) or _is_camel_word(w) for w in _sep.split(segment))
+
+
 def _is_ident(run: str) -> bool:
     if "/" in run or "+" in run:
         return False
@@ -187,7 +201,7 @@ def _is_path(run: str) -> bool:
     if "+" in run or "/" not in core:
         return False
     segments = _slash.split(core)
-    return len(segments) >= 2 and all(_segment_ok(s)[0] for s in segments)
+    return len(segments) >= 2 and all(_path_segment_ok(s) for s in segments)
 
 
 def _exempt_run(run: str) -> bool:

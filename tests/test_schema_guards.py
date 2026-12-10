@@ -192,6 +192,36 @@ def test_every_python_rule_constant_is_copied_verbatim_into_0003():
         assert "ARRAY[" + ", ".join(f"'{w}'" for w in words) + "]" in text
 
 
+def test_p2d7_the_camel_case_path_rule_is_copied_verbatim_into_0005():
+    """B3 (P2-D7): 0005 replaces the run exemption; the hump regex and the hump minimum are the Python ones,
+    and the plain word rule of 0003 stays unchanged (identifiers are not relaxed)."""
+    text = (Path(__file__).resolve().parent.parent / "migrations" / "0005_survey_cpu_guard.sql").read_text(
+        encoding="utf-8"
+    )
+    assert f"'{secret_guard.CAMEL_HUMP_RE}'" in text
+    assert f">= {secret_guard.MIN_CAMEL_HUMPS}" in text
+    assert f"'{secret_guard.WORD_LOWER_RE}'" in text and f"'{secret_guard.WORD_UPPER_RE}'" in text
+    assert "CREATE OR REPLACE FUNCTION msm_secret_run_exempt(r text)" in text
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "/volume9/appdata/ContainerManager/all_shares/omega-box",
+        "/srv/PhotoStation6/EtaArchive/zeta-share/theta",
+        "/srv/ABCdefGhi/omega/all_shares/epsilon-photo-box",
+        "pkg-OmegaApplicationService-notification_send",
+        "/srv/OmegaAb/EtaArchive/zeta-share/theta-boxes",
+        "/srv/omega/EtaArchive/zeta-share/theta-boxQ",
+        "/srv/AlphaBetaGammaDeltaEpsilonZetaEtaThetaIota/x",
+    ],
+)
+def test_p2d7_camel_case_path_rule_has_python_db_parity(db, value):
+    py = secret_guard.is_secret_value(value)
+    assert db.execute("SELECT msm_is_secret_value(%s)", (value,)).fetchone()[0] is py
+    assert _db_rejects(db, "host.attributes", {"note": value}) is py
+
+
 def test_no_column_name_of_a_guarded_table_trips_the_key_rule(db):
     cols = db.execute(
         "SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = 'public'"

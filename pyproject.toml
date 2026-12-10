@@ -1,6 +1,6 @@
 [project]
 name = "mr-server-management"
-version = "0.1.0"
+version = "0.1.1"
 description = "Homelab server inventory: PostgreSQL 18 + REST API + Hermes inventory CLI"
 readme = "README.md"
 requires-python = ">=3.13"

@@ -31,7 +31,7 @@ from msm_inventory import validate as v
 router = APIRouter(tags=["hosts"])
 
 TABLES = {  # body key -> (table, columns, integer columns); fixed allow-list
-    "hardware": ("hardware", snapshot_io.HW_COLS, ("cpu_cores", "memory_mb")),
+    "hardware": ("hardware", snapshot_io.HW_COLS, ("cpu_cores", "cpu_threads", "memory_mb")),
     "os": ("os_info", snapshot_io.OS_COLS, ()),
 }
 STORAGE_INTS = ("size_bytes",)

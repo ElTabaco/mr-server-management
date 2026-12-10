@@ -60,6 +60,7 @@ def test_survey_lines_become_facts_and_other_lines_are_counted():
     assert parsed.facts["hardware"] == {
         "cpu": "example-cpu-3",
         "cpu_cores": 4,
+        "cpu_threads": 8,
         "memory_mb": 8192,
         "arch": "x86_64",
         "model": "example-board-3",
@@ -69,7 +70,7 @@ def test_survey_lines_become_facts_and_other_lines_are_counted():
     assert parsed.facts["interfaces"] == [{"ifname": "eth0", "ip": "192.0.2.30", "mac": "00:00:5e:00:53:30"}]
     assert parsed.other == {
         "loopback": 1,
-        "virtual-interface": 2,
+        "virtual-interface": 3,  # docker0, veth, sit0 (P2-D7 B2: a 4-byte all-zero link address)
         "interface-without-address": 1,
         "service": 1,
         "listen": 1,
@@ -429,8 +430,10 @@ def test_a_survey_line_that_breaks_a_rule_refuses_the_file_by_line_number(bad):
 def test_an_unknown_kind_is_counted_never_printed(api, tmp_path):
     url, _admin = api
     path = tmp_path / "s.jsonl"
+    nic = _line("interface", {"ifname": "eth0", "ip": "192.0.2.30/24"})  # P2-D7 B1: the identity proof
     path.write_text(
-        OS_LINE + "\n" + _line("\x1b[2Jforged", {}) + "\n" + _line(["x"], {}) + "\n", encoding="utf-8"
+        OS_LINE + "\n" + nic + "\n" + _line("\x1b[2Jforged", {}) + "\n" + _line(["x"], {}) + "\n",
+        encoding="utf-8",
     )
     parsed = survey.parse(path.read_text(encoding="utf-8"), GAMMA)
     assert parsed.other == {"unknown": 2}

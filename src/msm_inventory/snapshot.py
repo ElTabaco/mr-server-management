@@ -95,7 +95,7 @@ _HOST_TEXT = ("device_hostname", "role", "purpose_restriction", "status", "notes
 # B7:s1 - closed key set of every object (a key outside it is an issue of kind "unknown_key"). The importer
 # builds its rows from fixed column tuples, never from these keys; the closed sets keep a document from
 # smuggling data past validation (and keep diff/round trips exact).
-HW_KEYS = ("vendor", "model", "cpu", "cpu_cores", "memory_mb", "gpu", "arch")
+HW_KEYS = ("vendor", "model", "cpu", "cpu_cores", "cpu_threads", "memory_mb", "gpu", "arch")
 OS_KEYS = ("os_name", "os_version", "kernel", "arch")
 STORAGE_KEYS = ("mount", "fs", "size_bytes", "export_rule", "purpose")
 LLM_KEYS = (

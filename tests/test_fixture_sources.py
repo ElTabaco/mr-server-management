@@ -285,23 +285,25 @@ def test_survey_jsonl():
     assert kinds == [
         "os",
         "hardware",
-        *["interface"] * 5,
+        *["interface"] * 6,
         "storage",
         "storage",
         "export",
         "service",
         "listen",
     ]
-    assert rows[0]["facts"] == DATASET["survey"]["os"]
+    # P2-D7 B1: host-survey.sh reports `uname -n` as device_hostname on the os line (identity, not a fact)
+    assert {k: v for k, v in rows[0]["facts"].items() if k != "device_hostname"} == DATASET["survey"]["os"]
+    assert rows[0]["facts"]["device_hostname"]
     hw = rows[1]["facts"]
-    assert set(hw) == {"cpu", "cpu_cores", "memory_mb", "arch", "vendor", "product"}
+    assert set(hw) == {"cpu", "cpu_cores", "cpu_threads", "memory_mb", "arch", "vendor", "product"}
     assert {k: hw[k] for k in DATASET["survey"]["hardware"]} == DATASET["survey"]["hardware"]
-    assert all(set(r["facts"]) == {"ifname", "ip", "mac"} for r in rows[2:7])
-    assert any(r["facts"]["ifname"] == "lo" for r in rows[2:7])
-    assert all(set(r["facts"]) == {"mount", "fs", "size_mb"} for r in rows[7:9])
+    assert all(set(r["facts"]) == {"ifname", "ip", "mac"} for r in rows[2:8])
+    assert any(r["facts"]["ifname"] == "lo" for r in rows[2:8])
+    assert all(set(r["facts"]) == {"mount", "fs", "size_mb"} for r in rows[8:10])
     gamma = HOSTS["mr-gamma-nas"]["storage"][0]
-    assert rows[8]["facts"]["mount"] == gamma["mount"]
-    assert rows[9]["facts"] == {"path": gamma["mount"], "rule": gamma["export_rule"]}
+    assert rows[9]["facts"]["mount"] == gamma["mount"]
+    assert rows[10]["facts"] == {"path": gamma["mount"], "rule": gamma["export_rule"]}
 
 
 def test_no_secret_shaped_values_in_any_fixture():
