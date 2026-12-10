@@ -22,8 +22,10 @@ render_server_groups(snapshot, text, overwrite=False) -> Rendered(text, appended
 - an old block whose body no longer matches its marker hash is a hand edit -> HandEditError (unless
   overwrite);
 - a legacy table (no markers) of a known group whose columns or rows differ from the database rows ->
-  HandEditError (unless overwrite; B12-F4): the conversion never drops vault text silently, and a block whose
-  two marker lines were removed is checked the same way;
+  LegacyTableDiffers, a HandEditError (unless overwrite; B12-F4): the conversion never drops vault text
+  silently, and a block whose two marker lines were removed is checked the same way;
+- an IP/User note that is blank or ends in whitespace (the parser strips the cell, so it cannot round-trip) ->
+  RenderError `group <g>: a vault <col> note must not be blank or end in whitespace`, overwrite or not;
 - a DB group without a section -> a new section (heading, blank, intro, blank, block, blank) after the last
   group section (`appended`); a block of a group the DB no longer has is removed (`removed`; heading and
   prose stay); a legacy table of an unknown group is left alone (`unmanaged`);
@@ -46,8 +48,8 @@ from msm_inventory.generators import RenderError
 from msm_inventory.parsers import server_groups as parser
 from msm_inventory.parsers.errors import ParseError
 
-__all__ = ["DEFAULT_COLUMNS", "HandEditError", "Rendered", "convert_legacy", "render_server_groups"]
-__all__ += ["write_server_groups"]
+__all__ = ["DEFAULT_COLUMNS", "HandEditError", "LegacyTableDiffers", "Rendered", "convert_legacy"]
+__all__ += ["render_server_groups", "write_server_groups"]
 
 DEFAULT_COLUMNS = ["Host", "IP", "User", "Access", "Role/Status"]
 MISSING = "-"
@@ -56,6 +58,10 @@ _BAD_INTRO_START = ("|", "#", " ", "\t")
 
 class HandEditError(RenderError):
     """A generated block was edited by hand (body hash != marker hash); names the group only."""
+
+
+class LegacyTableDiffers(HandEditError):
+    """B12-F4: a legacy table (no markers) of a known group differs from the database rows - group only."""
 
 
 @dataclass
@@ -125,6 +131,11 @@ def _rows(snapshot: dict, name: str, columns: list[str]) -> list[dict]:
             "IP": _ip(h),
             "User": next((val for key, val in h.get("ssh_options") or [] if key == "User"), None),
         }
+        for col in vault_notes.NOTE_COLUMNS:
+            note = cells.get(col)
+            if isinstance(note, str) and (not note.strip() or note != note.rstrip()):
+                # P2-D5 R1: the parser strips the cell, so such a note cannot survive the round trip
+                raise RenderError(f"group {name}: a vault {col} note must not be blank or end in whitespace")
         cells |= {col: vault_notes.join_cell(values[col], cells.get(col)) for col in vault_notes.NOTE_COLUMNS}
         cells["Host"] = h["name"]
         rows.append({c: MISSING if cells.get(c) in (None, "") else cells[c] for c in columns})
@@ -202,7 +213,7 @@ def render_server_groups(snapshot: dict, text: str, *, overwrite: bool = False) 
         else:
             name = by_heading.get(section.heading)
             if name in want and not overwrite and _legacy_differs(section, want[name]):
-                raise HandEditError(f"legacy table of group {name} differs from the database rows")
+                raise LegacyTableDiffers(f"legacy table of group {name} differs from the database rows")
         start, stop = _section_range(section)
         if name in want:
             if name in placed:

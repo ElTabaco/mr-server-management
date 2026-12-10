@@ -305,3 +305,74 @@ def test_a_refused_regeneration_fails_the_write_command(empty_api, tmp_path):
     )
     assert code == 1
     assert "updated mr-beta-server" in stdout and "hand-edit detected: llm_registry" in err
+
+
+# ---------------------------------------------------------------- G14 / P2-D5 review follow-ups
+
+
+def _without_notes(text: str) -> str:
+    """The vault file as a pre-P2-D5 import saw it: IP and User cells hold the value only."""
+    out = []
+    for line in text.split("\n"):
+        if line.startswith("| mr-"):
+            cells = line.split(" | ")
+            cells[1], cells[2] = cells[1].partition(" ")[0], cells[2].partition(" ")[0]
+            line = " | ".join(cells)
+        out.append(line)
+    return "\n".join(out)
+
+
+def _lossy_import(tmp: Path, url: str, paths: dict) -> None:
+    """B12-F4 / G14: a database imported without the vault notes, the live file still has them."""
+    stripped = tmp / "lossy-Server-Groups.md"
+    stripped.write_text(_without_notes((FIX / "Server-Groups.md").read_text(encoding="utf-8")), "utf-8")
+    assert stripped.read_text(encoding="utf-8") != (FIX / "Server-Groups.md").read_text(encoding="utf-8")
+    _import(tmp, url, {**paths, "server_groups": str(stripped)})
+
+
+def test_b12_f4_a_lossy_database_refuses_the_live_adopt_and_names_the_remedy_first(empty_api, tmp_path):
+    """P2-D5 review R3 (CLI level) + R2 (the hint): `generate all --live --adopt` against a legacy file whose
+    notes the database lacks exits 1, names server_groups and the group only, leaves the file byte-identical,
+    and its hint names the re-import before the lossy --overwrite-hand-edits."""
+    url, _ = empty_api
+    paths = _live(tmp_path)
+    _lossy_import(tmp_path, url, paths)
+    md = Path(paths["server_groups"])
+    before = md.read_bytes()
+    code, stdout, err = run(tmp_path, url, ["generate", "all", "--live", "--adopt"], paths=paths, live=True)
+    assert code == 1
+    line = next(x for x in err.splitlines() if "server_groups" in x)
+    assert line.startswith("inventory: refused: server_groups - legacy table of group compute differs")
+    assert "inventory import --initial --replace" in line and "runbook G12" in line
+    assert line.index("--replace") < line.index("--overwrite-hand-edits")
+    assert "--overwrite-hand-edits drops the vault text the database lacks (lossy)" in line
+    assert "192.0.2" not in err and "administrators" not in err and "delta-box" not in err
+    assert "server_groups: " not in stdout
+    assert md.read_bytes() == before
+    out = tmp_path / "out"
+    out.mkdir()
+    code, stdout, err = run(tmp_path, url, ["generate", "server-groups", "--out-dir", str(out)], paths=paths)
+    assert code == 1
+    assert "refused: server_groups (server-groups) - legacy table of group compute differs" in err
+    assert "192.0.2" not in err and not (out / "Server-Groups.md").exists()
+    assert md.read_bytes() == before
+
+
+def test_a_live_write_keeps_its_backups_in_0700_dirs(empty_api, tmp_path):
+    """G14 follow-up: state_dir/backups was 0755 after the switch (makedirs intermediate dir)."""
+    import os
+    import stat
+
+    url, _ = empty_api
+    paths = _live(tmp_path)
+    _import(tmp_path, url, paths)
+    old = os.umask(0o022)
+    try:
+        code, _out, err = run(tmp_path, url, ["generate", "all", "--live", "--adopt"], paths=paths, live=True)
+    finally:
+        os.umask(old)
+    assert code == 0, err
+    backups = tmp_path / "state" / "backups"
+    assert (backups / "server_groups").is_dir()  # the legacy file was converted: its old bytes backed up
+    for d in (backups, *backups.iterdir()):
+        assert stat.S_IMODE(d.stat().st_mode) == 0o700, d.name

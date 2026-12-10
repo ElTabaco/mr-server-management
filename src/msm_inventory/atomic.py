@@ -2,7 +2,8 @@
 
 write(): resolve the target, refuse symlink/non-regular targets and live paths
 (safety.check_write_target), no-op when the content is identical, tmp file in the same dir -> owner, mode ->
-write all + fsync -> backup of the old content to state_dir/backups/<artifact>/ (dir 0700, files 0600,
+write all + fsync -> backup of the old content to state_dir/backups/<artifact>/ (backups/ and <artifact>/
+0700 - an existing backups/ is tightened, a missing state_dir is created 0700 -, files 0600,
 keep N >= 1; rotation deletes only our own backup files in that dir) -> os.replace -> fsync the dir.
 Any failure before os.replace leaves the target untouched.
 """
@@ -37,17 +38,30 @@ def _fsync_dir(path: str) -> None:
         os.close(fd)
 
 
+def _private_dir(path: str) -> None:
+    """mkdir 0700 (makedirs would create an intermediate dir with the umask's mode, e.g. 0755); a symlink or a
+    non-directory is refused."""
+    os.makedirs(path, mode=0o700, exist_ok=True)
+    if os.path.islink(path) or not os.path.isdir(path):
+        raise AtomicWriteError("backup dir is not a plain directory")
+
+
 def _backup_dir(state_dir: str | os.PathLike, artifact: str) -> str:
     if not isinstance(artifact, str) or not NAME_RE.fullmatch(artifact):
         raise AtomicWriteError("artifact name must match ^[a-z0-9][a-z0-9._-]{0,62}$")
-    root = os.path.realpath(os.path.join(os.fspath(state_dir), "backups"))
+    state = os.fspath(state_dir)
+    root = os.path.realpath(os.path.join(state, "backups"))
     bdir = os.path.join(root, artifact)
     if os.path.dirname(bdir) != root:
         raise AtomicWriteError("backup dir escapes state_dir/backups")
     safety.check_write_target(bdir)
-    os.makedirs(bdir, mode=0o700, exist_ok=True)
-    if os.path.islink(bdir) or not os.path.isdir(bdir):
-        raise AtomicWriteError("backup dir is not a plain directory")
+    if not os.path.isdir(state):  # a missing state_dir is created 0700; an existing one is the owner's
+        os.makedirs(state, mode=0o700, exist_ok=True)
+        os.chmod(state, 0o700)
+    safety.check_write_target(root)
+    _private_dir(root)
+    os.chmod(root, 0o700)  # docs: state_dir/backups and every backups/<artifact>/ are 0700 (G14 follow-up)
+    _private_dir(bdir)
     os.chmod(bdir, 0o700)
     return bdir
 

@@ -70,7 +70,7 @@ Procedure: [population](population.md).
 | `inventory lock status` | local and database state per host |
 | `inventory lock unlock HOST --task T --authorization TEXT` | needs the API; one-line texts; offline -> exit 4, nothing written |
 | `inventory lock relock HOST\|--all [--reason R]` | works offline (queued) |
-| `inventory lock sync` | finish a purge, replay queued relocks, push audit lines, relock DB-only unlocks, regenerate; the cron job `msm-lock-sync` (every 15 min, no agent) runs exactly this |
+| `inventory lock sync` | finish a purge, replay queued relocks, push audit lines, relock DB-only unlocks, regenerate; the cron job `msm-lock-sync` (every 15 min, no agent) runs exactly this. Without an audit cursor it sets the cursor to EOF once switched and when the database holds every audit.log line, else exit 1 with the reason (`migration not switched` / the missing count) and `audit-reconcile` |
 | `inventory lock audit-reconcile [--apply]` | push local audit lines the database lacks, reset the cursor (report only without `--apply`) |
 
 `server-lock unlock|relock|add` (the wrapper) call the same lockops. Rules: [lock model](lock-model.md).
@@ -90,13 +90,19 @@ registry is never refused (LOCKED-wins merge). Server-Groups.md: each group's ta
 `<!-- msm:begin group=<g> sha256=<hex> -->` ... `<!-- msm:end group=<g> -->`; a body whose hash differs from its
 marker refuses the file; headings, intros and `### host` prose stay hand-written. A legacy table (no markers) of
 a known group - the vault file before the switch, or a block whose two marker lines were removed - is replaced
-only when its columns and rows equal the database rows; otherwise the file is refused the same way until
-`--overwrite-hand-edits` (B12-F4). Known limit: `--overwrite-hand-edits`
+only when its columns and rows equal the database rows; otherwise the file is refused (B12-F4) with
+`legacy table of group <g> differs from the database rows` and the remedy: re-import before the switch (runbook
+G12, `inventory import --initial --replace`) or edit the table to the database rows; `--overwrite-hand-edits`
+replaces the table and drops the vault text the database lacks (lossy, named last). A vault IP/User note that is
+blank or ends in whitespace cannot survive the markdown cell and refuses the render with
+`group <g>: a vault <IP|User> note must not be blank or end in whitespace` (never bypassed by
+`--overwrite-hand-edits`). Known limit: `--overwrite-hand-edits`
 cannot repair a block whose body is no longer a table - fix such a block by hand (restore the marker lines and a
 table body, or delete the block and its markers so the group's section gets a fresh block), then regenerate.
 
 Every write is atomic (`msm_inventory/atomic.py`): symlinks and non-regular targets refused, tmp file in the same
-directory, fsync, mode/owner kept, backup to `state_dir/backups/<artifact>/` (0700/0600, last 10; never the
+directory, fsync, mode/owner kept, backup to `state_dir/backups/<artifact>/` (`backups/` and every
+`<artifact>/` 0700 - an existing `backups/` is tightened on the next backup -, files 0600, last 10; never the
 pre-switch copy), `os.replace`, fsync of the directory; identical content -> `unchanged`.
 
 ## Migration switch (c3-a1)

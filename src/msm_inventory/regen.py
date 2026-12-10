@@ -19,7 +19,9 @@ selected artifacts (ARTIFACTS order) from a msm-snapshot/2:
                 the flock, re-reads the local file and merges (rule 3, LOCKED wins; hosts of the offline
                 relock queue count as LOCKED), floors with allowed_removals = removals and renames (rule 7).
               * server_groups: refused only through its block markers (HandEditError; the prose around the
-                blocks is the owner's, so no file hash); --overwrite-hand-edits replaces the edited blocks.
+                blocks is the owner's, so no file hash); --overwrite-hand-edits replaces the edited blocks. A
+                legacy table that differs from the database (LegacyTableDiffers, B12-F4) is refused with the
+                remedy first (re-import, G12) and --overwrite-hand-edits named last, as lossy (P2-D5 R2).
               After every successful write the sha256 of the file now on disk is recorded.
 Report: `<artifact>: written|unchanged` per artifact (stdout for generate, stderr after a write); a refusal is
 one stderr line naming the artifact and the reason, never a value. Exit 0 / 1 (any refusal); a live-path
@@ -45,7 +47,12 @@ from msm_inventory import client as api_client
 from msm_inventory.generators import RenderError
 from msm_inventory.generators.llm_registry import render_llm_registry, write_llm_registry
 from msm_inventory.generators.lock_registry import write_lock_registry
-from msm_inventory.generators.server_groups import HandEditError, render_server_groups, write_server_groups
+from msm_inventory.generators.server_groups import (
+    HandEditError,
+    LegacyTableDiffers,
+    render_server_groups,
+    write_server_groups,
+)
 from msm_inventory.generators.ssh_config import render_ssh_config, write_ssh_config
 from msm_inventory.generators.ssh_sudo import render_ssh_sudo, write_ssh_sudo
 
@@ -195,10 +202,15 @@ def _write_live(art: Artifact, snapshot: dict, ctx, overwrite: bool, removals, r
         return write_llm_registry(target, snapshot, state_dir=state_dir, live=True)
     try:
         status, _ = write_server_groups(target, snapshot, state_dir=state_dir, live=True, overwrite=overwrite)
+    except LegacyTableDiffers as exc:  # P2-D5 R2: the remedy first; the flag is named last and as lossy
+        raise Refused(
+            f"{exc}: if the database lacks vault text (e.g. imported before P2-D5), re-import before the"
+            " switch (runbook G12, `inventory import --initial --replace`), or edit the table to the database"
+            " rows; --overwrite-hand-edits drops the vault text the database lacks (lossy)"
+        ) from None
     except HandEditError:
         raise Refused(
-            "a generated block was edited by hand or a legacy table differs from the database"
-            " (--overwrite-hand-edits replaces it)",
+            "a generated block was edited by hand (--overwrite-hand-edits replaces it)",
             True,
         ) from None
     return status

@@ -107,8 +107,9 @@ after the first space, byte for byte - is stored as `vault_row.cells['IP' / 'Use
 back for every row, and the note follows a later change of the value. An Access cell whose first word is `adb`
 (any case; the real form is `ADB key ...`) gives the adb access row (port 5555). Before the switch the vault file
 still holds legacy tables: rendering replaces a legacy table of a known group only when its columns and rows
-equal the database rows, otherwise it is refused like a hand-edited block until `--overwrite-hand-edits`
-(B12-F4) - a lossy database can never drop vault text silently.
+equal the database rows, otherwise it is refused (B12-F4; the refusal names the re-import first and
+`--overwrite-hand-edits` last, as lossy) - a lossy database can never drop vault text silently. A note that is
+blank or ends in whitespace (reachable only through an API import body) refuses the render with its own reason.
 
 ## Provenance (A2)
 

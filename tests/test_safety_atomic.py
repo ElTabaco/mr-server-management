@@ -267,6 +267,35 @@ def test_backups_are_0600_in_0700_and_rotation_keeps_10_inside_its_dir_only(tmp_
     assert {p: p.read_bytes() for p in (old, outside)} == snapshot
 
 
+@pytest.fixture
+def umask_022():
+    old = os.umask(0o022)
+    try:
+        yield
+    finally:
+        os.umask(old)
+
+
+def test_the_backup_root_and_a_new_state_dir_are_created_0700(tmp_path, state, umask_022):
+    """G14 follow-up: state_dir/backups was created by makedirs as an intermediate dir (umask -> 0755)."""
+    target = tmp_path / "f"
+    target.write_text("old")
+    atomic.write(target, "new", state_dir=state, artifact="server_groups")
+    assert stat.S_IMODE(state.stat().st_mode) == 0o700
+    assert stat.S_IMODE((state / "backups").stat().st_mode) == 0o700
+    assert stat.S_IMODE((state / "backups" / "server_groups").stat().st_mode) == 0o700
+
+
+def test_an_existing_0755_backup_root_is_tightened_on_the_next_backup(tmp_path, state, umask_022):
+    (state / "backups").mkdir(parents=True, mode=0o755)
+    state.chmod(0o750)
+    target = tmp_path / "f"
+    target.write_text("old")
+    atomic.write(target, "new", state_dir=state, artifact="ssh_config")
+    assert stat.S_IMODE((state / "backups").stat().st_mode) == 0o700
+    assert stat.S_IMODE(state.stat().st_mode) == 0o750  # an existing state_dir is the owner's: left alone
+
+
 def test_rotation_ignores_foreign_files_in_the_backup_dir(tmp_path, state):
     bdir = state / "backups" / "a"
     bdir.mkdir(parents=True)

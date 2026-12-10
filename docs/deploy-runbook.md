@@ -179,10 +179,17 @@ report -> the owner decides on the G12/G13/G14 retry.
    `|---|`, no other line (a legacy table that differs from the database is refused, B12-F4 - never pass
    `--overwrite-hand-edits` here). Then `allow_live_write: true`; `inventory generate all --live --adopt`:
    registry diff = only the new exception, the other files identical, Server-Groups = that checked output.
-6. The no-agent cron job `msm-lock-sync` (`inventory lock sync`, every 15 min); its id -> `DIR/cron-id`.
+6. The no-agent cron job `msm-lock-sync` (`inventory lock sync`, every 15 min); its id -> `DIR/cron-id`. Until
+   step 9 its runs exit 1 with `no audit cursor (migration not switched)`; the other sync steps still run.
 7. Verify: `server-lock check` exit codes per host unchanged; `ssh -G <alias>` shows `proxycommand /bin/false`
    for LOCKED hosts; `server-registry.py list` via the API.
 8. ONLY if step 7 passed: `inventory migration switch` -> `switched: true`.
+9. Audit cursor: `inventory lock audit-reconcile` (report only) -> `missing: 0` expected (the G12 import holds
+   every audit.log line); then `inventory lock sync` sets the cursor to EOF itself (stderr `audit cursor set to
+   the end of audit.log`, `pushed: 0`, exit 0). `missing` > 0 -> the report to the owner, then
+   `inventory lock audit-reconcile --apply` (until then the sync refuses with `no audit cursor and <n>
+   audit.log line(s) the database lacks`). `stat -c %a <state_dir>/backups` -> `700` (a CLI before this fix
+   created it 0755: `chmod 0700` it; the next backup tightens it as well).
 
 From here on unlock texts are one line (B17:j1) and the database is the master of every field.
 
