@@ -5,9 +5,9 @@ description: >-
   (GHCR image pinned by digest), LAN only.
 type: application
 # Chart version: bump on every change to templates or default values.
-version: 0.1.3
+version: 0.1.4
 # API version deployed by default (values.yaml api.image.tag; the digest pins it, D9).
-appVersion: "0.1.0"
+appVersion: "0.1.1"
 home: https://github.com/ElTabaco/mr-server-management
 sources:
   - https://github.com/ElTabaco/mr-server-management

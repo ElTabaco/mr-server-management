@@ -13,12 +13,12 @@ api:
   image:
     # -- The API image built by .github/workflows/image.yml (D9: tagged from git, scripts/image-version.sh).
     repository: ghcr.io/eltabaco/mr-server-management-api
-    # -- Release tag X.Y.Z (never "latest"); equals Chart.yaml appVersion. Pinned by the G02 PR (v0.1.0). An empty
+    # -- Release tag X.Y.Z (never "latest"); equals Chart.yaml appVersion. Pinned by the v0.1.1 pin PR. An empty
     #    value fails the render with PENDING(deploy).
-    tag: "0.1.0"
+    tag: "0.1.1"
     # -- Index digest of that tag (sha256:<64 hex>, read from the registry after the image.yml release run); the
     #    pod pulls tag@digest. An empty value fails the render with PENDING(deploy).
-    digest: "sha256:048194d21c11ca4d0089b4db97b8de4bc7f0f8fd0f4f00062f72268f2318ed54"
+    digest: "sha256:a1b01029ac9d5d3d4971f570220d116423322d357600c7b8780c68a82887e7f5"
     pullPolicy: IfNotPresent
   # -- One replica, Recreate (the API is stateless but migrations run in its initContainer).
   replicas: 1
