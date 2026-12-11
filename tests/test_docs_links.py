@@ -223,6 +223,18 @@ def test_p2d7_r12_runbook_has_the_release_upgrade_order_and_data_model_names_000
         "by hand",
     ):
         assert word in section, word
-    # P2-D8: 0006 exists now, so the recipe names the next free number
-    assert "`0007_<name>.sql`" in _text("data-model.md")
-    assert "`0006_<name>.sql`" not in _text("data-model.md")
+    # P2-D9: 0007 exists now, so the recipe names the next free number
+    assert "`0008_<name>.sql`" in _text("data-model.md")
+    assert "`0007_<name>.sql`" not in _text("data-model.md")
+
+
+def test_p2d9_docs_list_the_os_reporting_view():
+    """P2-D9: data-model and README name reporting.os (0007) and its columns for the Grafana page."""
+    model = _text("data-model.md")
+    assert "0007_reporting_os.sql" in model
+    roles = model.split("## Roles (0004)", 1)[1].split("\n## ", 1)[0]
+    assert "`reporting.os`" in roles
+    for col in ("group_name", "os_name", "os_version", "kernel", "arch"):
+        assert f"`{col}`" in roles, col
+    readme = (Path(__file__).resolve().parent.parent / "README.md").read_text(encoding="utf-8")
+    assert "`0001`-`0007`" in readme and "`reporting.os`" in readme

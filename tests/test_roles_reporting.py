@@ -24,6 +24,7 @@ VIEWS = {
     "hardware",  # 0006 (P2-D8)
     "disks",
     "storage",
+    "os",  # 0007 (P2-D9)
 }
 ROLES = ("msm_app", "msm_grafana", "msm_backup")
 PLANTED = "mr-omicron" + "-server"  # synthetic, assembled at run time
