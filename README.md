@@ -50,8 +50,8 @@ Egress is not restricted (documented decision). The LoadBalancer IP is set by `m
 | Key | Default | Meaning |
 |---|---|---|
 | `api.image.repository` | `ghcr.io/eltabaco/mr-server-management-api` | API image (D9, built by `.github/workflows/image.yml`) |
-| `api.image.tag` | `"0.2.0"` (pinned by the v0.2.0 release PR) | release tag `X.Y.Z` = Chart `appVersion`; never `latest` (the image helper refuses it); empty -> PENDING(deploy) |
-| `api.image.digest` | `sha256:9753f4d1c7cab92719e5cb310d040f25d6f43feb7a275fe98f7d4e6e21d4be95` | registry index digest of that tag; the pod pulls `tag@digest`; empty -> PENDING(deploy) |
+| `api.image.tag` | `"0.2.1"` (pinned by the v0.2.1 release PR) | release tag `X.Y.Z` = Chart `appVersion`; never `latest` (the image helper refuses it); empty -> PENDING(deploy) |
+| `api.image.digest` | `sha256:148ffa1d96b018077472ffb985a3d0e76873c28681d99a14ee86a13bc5a2a2e5` | registry index digest of that tag; the pod pulls `tag@digest`; empty -> PENDING(deploy) |
 | `api.image.pullPolicy` | `IfNotPresent` | |
 | `api.replicas` | `1` | Deployment replicas (strategy `Recreate`) |
 | `api.port` | `8080` | container port, Service port, probe and scrape port; FIXED - the image binds 8080, another value fails the render |
