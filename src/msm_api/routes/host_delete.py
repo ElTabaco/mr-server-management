@@ -64,6 +64,7 @@ CASCADE = (
     "hardware",
     "os_info",
     "storage_volume",
+    "disk",
     "service",
     "event",
     "llm_server",

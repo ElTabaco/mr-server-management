@@ -1,12 +1,13 @@
-"""msm-survey/2 lines -> typed facts of one host (plan 1.9, T37 format; T38; B16:s1/s2). Stdlib only.
+"""msm-survey/3 lines -> typed facts of one host (plan 1.9, T37 format; T38; B16:s1/s2; P2-D8). Stdlib only.
 
 parse(text, host) -> Survey(facts, ref, at, ignored, other) - STRICT (B16:s2), the output of a surveyed host
 is untrusted:
 - the file is at most MAX_BYTES, a line at most MAX_LINE characters, at most MAX_ITEMS interface / storage /
   export lines each; a line that is no JSON (or nested too deep) refuses the file;
-- format version (P2-D7 R1): both survey scripts print FORMAT (`msm-survey/2`: hardware cpu_cores = PHYSICAL
-  cores, cpu_threads = logical CPUs). A `msm-survey/1` line (the scripts before 0.1.1, whose cpu_cores counted
-  logical CPUs) or any other `msm-survey/` version refuses the file with a re-survey hint, and so does a
+- format version (P2-D7 R1, P2-D8 A11): both survey scripts print FORMAT (`msm-survey/3`: hardware cpu_cores =
+  PHYSICAL cores, cpu_threads = logical CPUs; disks). A `msm-survey/1` line (the scripts before 0.1.1, whose
+  cpu_cores counted logical CPUs), a `msm-survey/2` line (0.1.1: no disks) or any other `msm-survey/` version
+  refuses the file with a re-survey hint, and so does a
   hardware line with a cpu_cores value but no cpu_threads key (the old meaning under the new label) - after
   migration 0005 such a file would write logical CPUs into cpu_cores again. A line without any msm-survey
   format is counted in `ignored`; a line of another host refuses the file;
@@ -21,8 +22,14 @@ is untrusted:
   and reason are kept in Survey.skipped) and a link address that is not 6 bytes (the interface is kept
   without mac, `non-ethernet-mac`); a flagged hardware / os value still refuses the file.
 - facts = {"hardware": {col: v}, "os": {col: v}, "interfaces": [{ifname, ip, mac}], "storage": [{mount, fs,
-  size_bytes, export_rule}]} - null values dropped; hardware `product` -> `model`; storage `size_mb` ->
-  size_bytes; an `export` line sets export_rule of the volume whose mount is its path.
+  size_bytes, export_rule}], "disks": [{name, model, size_bytes, kind, transport, rotational}]} - null values
+  dropped; hardware `product` -> `model`; storage `size_mb` (host) / `size_kb` (adb) -> size_bytes; an
+  `export` line sets export_rule of the volume whose mount is its path.
+- disks (P2-D8): an `lsblk` line (host-survey.sh: the `lsblk -J -b -d` document + mmc_types) or `disk` lines
+  (sysfs: host-survey.sh without lsblk, adb-survey.sh's eMMC) -> _disk(); what is no physical disk is counted
+  as `excluded-disk` (A5, R8), a disk entry with a secret-shaped value is skipped as `flagged-disk`, one with
+  neither a size nor a kind as `unreadable-disk` (R1); an mmc type other than SD / MMC is dropped and
+  counted as `invalid-mmc-type`.
 - interfaces (B16:s1): loopback (ifname lo, 127.0.0.0/8, ::1), virtual interfaces (VIRTUAL_PREFIXES:
   container bridges, veth, CNI, flannel, tunnels sit/ip6tnl/gre, ...) and interfaces without an address are
   NOT facts; they are counted in `other` as loopback / virtual-interface / interface-without-address. An
@@ -41,8 +48,10 @@ plan(host_doc, facts, source, prefer_survey) -> Plan(changes, conflicts, body): 
 absent -> set; equal -> nothing; different -> a conflict (stored value and its source kind kept) unless
 prefer_survey, then set and re-stamped. Interfaces are matched by address (ipaddress objects), then by
 ifname: a surveyed address that is the stored primary address sets ifname / mac on that interface.
-body = ONE write (B16:s1):
-PUT /v1/hosts/{name}/facts with hardware / os / storage and, when changed, the full `interfaces` list - the
+Disks: _plan_disks (one replace; A9: a notes-only list is replaced by the measured disks when each notes disk
+gets a measured size, else one `disks` conflict - R2). body = ONE write
+(B16:s1): PUT /v1/hosts/{name}/facts with hardware / os / storage / disks and, when changed, the full
+`interfaces` list - the
 API applies it in one transaction, so a refusal leaves nothing written.
 """
 
@@ -56,20 +65,34 @@ from dataclasses import dataclass, field
 
 from msm_inventory import secret_guard, validate
 
-FORMAT = "msm-survey/2"
+FORMAT = "msm-survey/3"
 FORMAT_FAMILY = "msm-survey/"
 LEGACY_FORMAT = "msm-survey/1"
+V2_FORMAT = "msm-survey/2"  # the 0.1.1 scripts: no disk lines (P2-D8 A11)
 HW_KEYS = ("vendor", "model", "cpu", "cpu_cores", "cpu_threads", "memory_mb", "arch")
 OS_KEYS = ("os_name", "os_version", "kernel", "arch")
 NIC_KEYS = ("ifname", "ip", "mac")
-INT_KEYS = ("cpu_cores", "cpu_threads", "memory_mb", "size_mb")
+INT_KEYS = ("cpu_cores", "cpu_threads", "memory_mb", "size_mb", "size_kb")
 UTC_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 LINK_ADDR_RE = re.compile(r"[0-9a-f]{2}(?::[0-9a-f]{2}){0,19}")  # P2-D7 B2: 1-20 bytes (IPoIB: 20)
 MAC_BYTES = 6
 BROADCAST_MAC = "ff:ff:ff:ff:ff:ff"
 MAX_ADDRS = 64
 OTHER_KINDS = ("service", "listen", "container")
-KINDS = ("os", "hardware", "interface", "storage", "export", *OTHER_KINDS)
+KINDS = ("os", "hardware", "interface", "storage", "export", "disk", "lsblk", *OTHER_KINDS)
+# P2-D8 (A5): block devices that are no physical disk - virtual, RAID, optical, network, flash partitions,
+# eMMC boot/RPMB areas, the Synology boot flash. Also excluded: lsblk TYPE other than disk, removable without
+# a size.
+# P2-D8 R8: also ZFS volumes (zd), Ceph RBD, DRBD, persistent memory (pmem, its namespaces), null_blk and - by
+# transport - iSCSI LUNs (EXCLUDED_TRANSPORTS).
+EXCLUDED_DISK_RE = re.compile(
+    r"(?:loop|ram|zram|dm-|md|sr|nbd|mtdblock|zd|rbd|drbd|nullb)[0-9]+|pmem[0-9]+(?:\.[0-9]+)?s?"
+    r"|mmcblk[0-9]+(?:boot[0-9]+|rpmb)|synoboot[0-9]*"
+)
+EXCLUDED_TRANSPORTS = ("iscsi",)
+MMC_KINDS = {"SD": "sd", "MMC": "emmc"}  # device/type of an mmcblk device; any other text is no type (R1)
+SECTOR_BYTES = 512
+DISK_KEYS = ("name", "model", "size_bytes", "kind", "transport", "rotational")
 VIRTUAL_PREFIXES = (
     "veth",
     "docker",
@@ -248,11 +271,15 @@ RESURVEY = "survey the host again with the current survey/ scripts"
 
 
 def _version(n: int, fmt: str) -> None:
-    """P2-D7 R1: only FORMAT is read; the value itself is host-controlled and never printed."""
+    """P2-D7 R1, P2-D8 A11: only FORMAT is read; the value itself is host-controlled and never printed."""
     if fmt == LEGACY_FORMAT:
         raise SurveyError(
             f"line {n}: {LEGACY_FORMAT} is the format of the survey scripts before 0.1.1 (cpu_cores counted "
             f"logical CPUs); {RESURVEY}"
+        )
+    if fmt == V2_FORMAT:
+        raise SurveyError(
+            f"line {n}: {V2_FORMAT} is the format of the 0.1.1 survey scripts (no disk lines); {RESURVEY}"
         )
     if fmt != FORMAT:
         raise SurveyError(f"line {n}: unsupported survey format version (this inventory reads {FORMAT})")
@@ -269,10 +296,104 @@ def _count(n: int, counts: dict, kind: str) -> None:
         raise SurveyError(f"line {n}: more than {MAX_ITEMS} {kind} lines")
 
 
+def _flag(n: int, key: str, value: object) -> bool | None:
+    """lsblk -J: true/false (util-linux >= 2.33) or "0"/"1"; sysfs lines: 0/1."""
+    if value is None or isinstance(value, bool):
+        return value
+    if value in (0, 1, "0", "1") and not isinstance(value, float):
+        return value in (1, "1")
+    raise SurveyError(f"line {n}: {key} must be a boolean, 0 or 1")
+
+
+def _size(n: int, key: str, value: object) -> int | None:
+    """A non-negative integer (lsblk older than 2.33 prints it as a decimal string); 0 = no size."""
+    if isinstance(value, str) and value.isascii() and value.isdigit() and len(value) <= 20:
+        value = int(value)
+    if value is None:
+        return None
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        raise SurveyError(f"line {n}: {key} must be a non-negative integer or null")
+    return value or None
+
+
+def _opt_text(n: int, key: str, value: object) -> str | None:
+    if value is None:
+        return None
+    text = _text(n, key, value).strip()
+    return text or None
+
+
+def _disk(n: int, data: dict, other: dict) -> dict | None:
+    """P2-D8: one block device -> {name, model, size_bytes, kind, transport, rotational} (null values
+    dropped), or None when it is no physical disk (EXCLUDED_DISK_RE, EXCLUDED_TRANSPORTS, an lsblk TYPE
+    other than disk, removable without a size). size: lsblk `size` in bytes, sysfs `size_sectors` in 512-byte
+    sectors (multiplied here, never in the shell). kind: nvme (name/transport), sd / emmc (mmcblk by
+    device/type SD / MMC, else unknown), usb (removable on the usb transport), else hdd / ssd by rotational,
+    unknown without it. R1: an mmc_type other than SD / MMC (e.g. the error text an old adbd printed on
+    stdout) is no type, counted in OTHER as `invalid-mmc-type`; never printed."""
+    name = _opt_text(n, "name", data.get("name"))
+    if name is None:
+        raise SurveyError(f"line {n}: a disk line needs the device name")
+    rotational = _flag(n, "rota", data.get("rota"))
+    removable = _flag(n, "rm", data.get("rm"))
+    size = _size(n, "size", data.get("size"))
+    sectors = _size(n, "size_sectors", data.get("size_sectors"))
+    if size is None and sectors is not None:
+        size = sectors * SECTOR_BYTES
+    dev_type = _opt_text(n, "type", data.get("type"))
+    transport = (_opt_text(n, "tran", data.get("tran")) or "").lower() or None
+    model = _opt_text(n, "model", data.get("model"))
+    mmc_type = _opt_text(n, "mmc_type", data.get("mmc_type"))
+    if (
+        EXCLUDED_DISK_RE.fullmatch(name)
+        or transport in EXCLUDED_TRANSPORTS
+        or (dev_type is not None and dev_type != "disk")
+        or (removable and size is None)
+    ):
+        return None
+    if mmc_type is not None and mmc_type.upper() not in MMC_KINDS:
+        _count_other(other, "invalid-mmc-type")
+    if name.startswith("nvme") and transport is None:
+        transport = "nvme"
+    if name.startswith("mmcblk") and transport is None:
+        transport = "mmc"
+    if transport == "nvme":
+        kind = "nvme"
+    elif transport == "mmc":
+        kind = MMC_KINDS.get((mmc_type or "").upper(), "unknown")
+    elif transport == "usb" and removable:
+        kind = "usb"
+    elif rotational is None:
+        kind = "unknown"
+    else:
+        kind = "hdd" if rotational else "ssd"
+    disk = {
+        "name": name,
+        "model": model,
+        "size_bytes": size,
+        "kind": kind,
+        "transport": transport,
+        "rotational": rotational,
+    }
+    return {k: v for k, v in disk.items() if v is not None}
+
+
+def _add_disk(n: int, disk: dict | None, disks: list, other: dict, skipped: list) -> None:
+    """None = no physical disk (`excluded-disk`). R1: a disk with neither a size nor a kind tells nothing but
+    a device name (a block device whose files could not be read) - skipped as `unreadable-disk`, so it cannot
+    close the disk>=1 gap or replace a notes disk."""
+    if disk is None:
+        _count_other(other, "excluded-disk")
+    elif disk.get("size_bytes") is None and disk["kind"] == "unknown":
+        _skip(n, "unreadable-disk", other, skipped)
+    else:
+        disks.append(disk)
+
+
 def parse(text: str, host: str) -> Survey:  # noqa: C901, PLR0912 - one branch per survey kind
     if len(text.encode("utf-8", "surrogatepass")) > MAX_BYTES:
         raise SurveyError(f"the survey file is larger than {MAX_BYTES} bytes")
-    facts: dict = {"hardware": {}, "os": {}, "interfaces": [], "storage": []}
+    facts: dict = {"hardware": {}, "os": {}, "interfaces": [], "storage": [], "disks": []}
     at, ignored, other, exports, counts = None, 0, {}, {}, {}
     device_hostname, addresses, skipped = None, set(), []
     for n, raw in enumerate(text.splitlines(), 1):
@@ -315,11 +436,32 @@ def parse(text: str, host: str) -> Survey:  # noqa: C901, PLR0912 - one branch p
             if _flagged(data):
                 _skip(n, "flagged-storage", other, skipped)  # P2-D7 B3: skipped and counted, never printed
                 continue
-            vol = _clean(n, data, ("mount", "fs", "size_mb"))
+            vol = _clean(n, data, ("mount", "fs", "size_mb", "size_kb"))
             if "size_mb" in vol:
                 vol["size_bytes"] = vol.pop("size_mb") * 1024 * 1024
+            if "size_kb" in vol:  # P2-D8: adb-survey.sh (df -k; no shell arithmetic on the device)
+                vol["size_bytes"] = vol.pop("size_kb") * 1024
             if vol.get("mount"):
                 facts["storage"].append(vol)
+        elif kind == "disk":
+            _count(n, counts, kind)
+            if _flagged(data):
+                _skip(n, "flagged-disk", other, skipped)  # like a flagged storage line: never printed
+                continue
+            _add_disk(n, _disk(n, data, other), facts["disks"], other, skipped)
+        elif kind == "lsblk":  # P2-D8: the `lsblk -J -b -d` document of host-survey.sh, one line
+            devices, mmc_types = data.get("blockdevices"), data.get("mmc_types") or {}
+            if not isinstance(devices, list) or not isinstance(mmc_types, dict):
+                raise SurveyError(f"line {n}: an lsblk line needs a blockdevices list (and mmc_types object)")
+            for dev in devices:
+                _count(n, counts, "disk")
+                if not isinstance(dev, dict):
+                    raise SurveyError(f"line {n}: a blockdevices entry must be an object")
+                if _flagged(dev):
+                    _skip(n, "flagged-disk", other, skipped)
+                    continue
+                mmc_type = mmc_types.get(dev["name"]) if isinstance(dev.get("name"), str) else None
+                _add_disk(n, _disk(n, {**dev, "mmc_type": mmc_type}, other), facts["disks"], other, skipped)
         elif kind == "export":
             _count(n, counts, kind)
             if _flagged(data):
@@ -448,6 +590,9 @@ def plan(host: dict, facts: dict, source: dict, prefer: bool) -> Plan:  # noqa: 
                 vol_changed = True
     if vol_changed:
         body["storage"] = volumes
+    disks = _plan_disks(host.get("disks") or [], facts.get("disks") or [], source, prefer, changes, conflicts)
+    if disks is not None:
+        body["disks"] = disks
     nics = [dict(n) for n in host.get("interfaces") or []]
     nic_changed = False
     for new in facts["interfaces"]:
@@ -470,3 +615,93 @@ def plan(host: dict, facts: dict, source: dict, prefer: bool) -> Plan:  # noqa: 
     if nic_changed:
         body["interfaces"] = nics
     return Plan(changes=changes, conflicts=conflicts, body=body)
+
+
+def _plain(disk: dict) -> dict:
+    return {k: disk[k] for k in DISK_KEYS if disk.get(k) is not None}
+
+
+def _source_kinds(disk: dict) -> set:
+    return {src.get("kind") for src in (disk.get("sources") or {}).values() if isinstance(src, dict)}
+
+
+def _pair(stored: list[dict], measured: list[dict]) -> list[tuple[dict, int]]:
+    """A9: each notes disk -> the closest measured disk (same transport first when the notes give one, then
+    the nearest size), each measured disk used once."""
+    free = list(range(len(measured)))
+    pairs = []
+    for old in stored:
+        if not free:
+            break
+        same = [i for i in free if old.get("transport") and measured[i].get("transport") == old["transport"]]
+        pool = same or free
+
+        def distance(i: int, old: dict = old) -> float:
+            a, b = old.get("size_bytes"), measured[i].get("size_bytes")
+            return abs(a - b) if a is not None and b is not None else float("inf")
+
+        best = min(pool, key=distance)
+        free.remove(best)
+        pairs.append((old, best))
+    return pairs
+
+
+def _plan_disks(stored, measured, source, prefer, changes, conflicts) -> list | None:  # noqa: PLR0913
+    """P2-D8: the disk list is written as ONE replace (PUT .../facts `disks`); None = no change.
+    - no surveyed disk: nothing (a survey that could not read the block devices removes nothing);
+    - no stored disk: every surveyed disk is set;
+    - every stored disk has notes sources only (A9): the notes list is REPLACED by the measured disks (the
+      replacement is one change, shown in the dry-run) when every notes disk is paired with a measured
+      disk that has a size (R2: a weaker measurement - fewer disks, e.g. one skipped as flagged-disk, or a
+      disk without a size - never replaces notes); else the whole list is ONE conflict (`disks`) and the
+      notes stay, unless prefer. A notes kind that differs from the measured kind of its paired disk is a
+      conflict and the notes kind (with its source) stays, unless prefer;
+    - else the disks are matched by device name: a new device is added, a different value is a conflict
+      unless prefer, a stored disk the survey did not report is kept."""
+    if not measured:
+        return None
+    fresh = [{**d, "sources": dict.fromkeys(d, source)} for d in measured]
+    if not stored:
+        changes.extend((f"disks[{d['name']}]", None, d) for d in measured)
+        return fresh
+    if all(_source_kinds(d) <= {"notes"} for d in stored):
+        pairs = _pair(stored, measured)
+        sized = len(pairs) == len(stored) and all(fresh[i].get("size_bytes") is not None for _old, i in pairs)
+        if not sized and not prefer:
+            kind = "notes" if any(_source_kinds(d) for d in stored) else None
+            conflicts.append(("disks", [_plain(d) for d in stored], kind, [_plain(d) for d in fresh]))
+            return None
+        for old, i in pairs:
+            row, notes_kind = fresh[i], old.get("kind")
+            if notes_kind is None or row.get("kind") in (None, notes_kind):
+                continue
+            path = f"disks[{row['name']}].kind"
+            if prefer:
+                changes.append((path, notes_kind, row["kind"]))
+                continue
+            conflicts.append((path, notes_kind, _kind(old.get("sources"), "kind"), row["kind"]))
+            row["kind"] = notes_kind
+            if (old.get("sources") or {}).get("kind") is not None:
+                row["sources"]["kind"] = old["sources"]["kind"]
+        changes.append(("disks", [_plain(d) for d in stored], [_plain(d) for d in fresh]))
+        return fresh
+    rows = [{k: v for k, v in d.items() if k not in ("ord", "attributes")} for d in stored]
+    changed = False
+    for new in measured:
+        cur = next((r for r in rows if r.get("name") == new["name"]), None)
+        if cur is None:
+            rows.append({**new, "sources": dict.fromkeys(new, source)})
+            changes.append((f"disks[{new['name']}]", None, new))
+            changed = True
+            continue
+        for col, value in new.items():
+            if col == "name":
+                continue
+            path = f"disks[{new['name']}].{col}"
+            if _compare(
+                path, cur.get(col), _kind(cur.get("sources"), col), value, prefer, changes, conflicts
+            ):
+                cur[col] = value
+                cur.setdefault("sources", {})[col] = source
+                changed = True
+    return rows if changed else None

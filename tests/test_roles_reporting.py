@@ -21,6 +21,9 @@ VIEWS = {
     "exceptions",
     "backup_runs",
     "gaps",
+    "hardware",  # 0006 (P2-D8)
+    "disks",
+    "storage",
 }
 ROLES = ("msm_app", "msm_grafana", "msm_backup")
 PLANTED = "mr-omicron" + "-server"  # synthetic, assembled at run time
@@ -311,6 +314,7 @@ UNPLANTABLE = {
     "lock_exception_lane.lane",
     "access_method.credential_ref",
     "access_method.sudo_secret_ref",
+    "disk.kind",  # 0006: a closed enumeration (ssd, hdd, ...)
 }
 FACT_TABLES = set(f.NON_FACT)
 SCANNED_TYPES = ("text", "character varying", "jsonb", "json", "inet", "cidr")
@@ -347,6 +351,7 @@ def _seed_every_table(conn):
     f.hardware(conn, other, cpu="example-cpu-1")
     f.os_info(conn, other, kernel="6.1.0")
     f.storage(conn, other, mount="/srv", purpose="data")
+    f.disk(conn, other, name="sda", model="example-disk", transport="sata")
     f.service(
         conn, "example-api", host_id=other, endpoint_url="http://192.0.2.20:8080/", lb_ip="198.51.100.20"
     )

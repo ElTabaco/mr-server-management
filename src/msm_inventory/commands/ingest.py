@@ -4,20 +4,24 @@
     extract-notes --vault F [--skills DIR] --out proposals.json
     ingest proposals.json [--dry-run] [--select ID ...]
 
-survey-ingest: FILE = msm-survey/2 lines of HOST (survey/host-survey.sh, survey/adb-survey.sh). Facts are
+survey-ingest: FILE = msm-survey/3 lines of HOST (survey/host-survey.sh, survey/adb-survey.sh). Facts are
 compared
 with the stored host (GET /v1/hosts/HOST): absent -> written with the source `survey:<host>@<at>`; equal ->
 nothing; different -> a CONFLICT, printed with the stored value's source kind and never overwritten unless
-`--prefer survey` (then written and re-stamped). hardware / os / storage go to PUT /v1/hosts/HOST/facts,
-interfaces go out in ONE request, PUT /v1/hosts/HOST/facts, which the API applies in one transaction (B16:s1:
-a refusal leaves nothing written). Exit 0, or 1 while a conflict stays open (the gap report lists it too).
+`--prefer survey` (then written and re-stamped). hardware / os / storage / disks go to PUT
+/v1/hosts/HOST/facts, interfaces go out in ONE request, PUT /v1/hosts/HOST/facts, which the API applies in
+one transaction (B16:s1: a refusal leaves nothing written). Exit 0, or 1 while a conflict stays open (the gap
+report lists it too).
 --dry-run prints the plan and writes nothing. The file is parsed strictly first (survey.parse: caps, types,
 line numbers, never a value); host-controlled text is printed JSON-escaped (B16:s2). Identity (P2-D7 B1): the
 stored primary IP must be among the surveyed addresses and a stored device_hostname must equal the surveyed
 one, else exit 2 and nothing is written (survey.identity). Only addresses of non-virtual interfaces count
 (P2-D7 R5); an identity that rests on the primary IP alone is reported as a notice with the surveyed
-device_hostname. A msm-survey/1 file (scripts before 0.1.1) is refused (R1). Skipped lines are listed by line
-number and reason, never by value (R7).
+device_hostname. A msm-survey/1 or msm-survey/2 file (scripts before 0.2.0) is refused (R1, P2-D8 A11).
+Disks (P2-D8): one replace of the disk list; a list that holds notes values only is replaced by the measured
+disks (A9, shown as `set disks = ...` in the plan) when every notes disk gets a measured disk with a size,
+else it is one `conflict disks` (R2); a different kind of a paired disk is a conflict. Skipped
+lines are listed by line number and reason, never by value (R7).
 
 extract-notes: the structured parts of the vault file (and of <skills>/<skill>/references/*.md) ->
 msm-proposals/1 (msm_inventory.ingest.notes), written to --out (0600). Free prose is the agent's part
@@ -55,7 +59,7 @@ INT_FACTS = ("hardware.cpu_cores", "hardware.cpu_threads", "hardware.memory_mb")
 
 
 def register(subparsers) -> None:
-    p = subparsers.add_parser("survey-ingest", help="ingest msm-survey/2 lines of one host (survey: sources)")
+    p = subparsers.add_parser("survey-ingest", help="ingest msm-survey/3 lines of one host (survey: sources)")
     p.add_argument("host")
     p.add_argument("file")
     p.add_argument("--dry-run", action="store_true")

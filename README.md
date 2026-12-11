@@ -23,7 +23,7 @@ Documentation: [data model](docs/data-model.md) · [API](docs/api.md) · [CLI](d
 | API | Deployment `mr-server-management-api` (1 replica, `Recreate`) | FastAPI/uvicorn on port `8080`; initContainer `migrate` runs `python -m msm_api.migrate` |
 | Backup | CronJob `mr-server-management-backup` | `pg_dump -Fc` nightly at `30 3 * * *` UTC, 14 dumps kept on the backup PV |
 | CLI + wrappers | Hermes host | `inventory` (stdlib), `hermes/server-lock` and `hermes/server-registry` wrappers, `hermes/install.py` |
-| Survey | target hosts (read-only) | `survey/host-survey.sh`, `survey/adb-survey.sh` print `msm-survey/2` lines for `inventory survey-ingest` (`msm-survey/1` files of the scripts before 0.1.1 are refused) |
+| Survey | target hosts (read-only) | `survey/host-survey.sh`, `survey/adb-survey.sh` print `msm-survey/3` lines (0.2.0: with disks) for `inventory survey-ingest` (`msm-survey/1` and `msm-survey/2` files of the scripts before 0.2.0 are refused) |
 
 Object names are fixed (`msm.fullname`): Services `mr-server-management-api` (LoadBalancer) and
 `mr-server-management-postgres` (ClusterIP, plus `mr-server-management-postgres-headless`), ConfigMap
@@ -171,7 +171,7 @@ unauthenticated: group names, UNLOCKED count, last backup time), `/docs` and `/o
 | `MSM_DB_HOST`, `MSM_DB_PORT`, `MSM_DB_NAME` | required, `5432`, `msm` | as above |
 | `MSM_DB_ADMIN_USER` | required | owner role (`msm_admin`) |
 | `MSM_DB_ADMIN_PASSWORD` | required | its password (Secret); `PGPASSFILE` works too |
-| `MSM_MIGRATIONS_DIR` | required (image: `/app/migrations`) | versioned SQL migrations `0001`-`0005` (0005: `hardware.cpu_threads` + the survey `cpu_cores` move, CamelCase path words in the secret guard; needs an API image that contains it) |
+| `MSM_MIGRATIONS_DIR` | required (image: `/app/migrations`) | versioned SQL migrations `0001`-`0006` (0006, 0.2.0: table `disk`, required facts `disk>=1` + `storage.size_bytes` for `server`/`nas`, views `reporting.hardware`/`disks`/`storage`; 0005: `hardware.cpu_threads` + the survey `cpu_cores` move, CamelCase path words in the secret guard; needs an API image that contains it) |
 | `MSM_DB_APP_PASSWORD`, `MSM_DB_GRAFANA_PASSWORD`, `MSM_DB_BACKUP_PASSWORD` | unset | set the role passwords of `msm_app`, `msm_grafana`, `msm_backup` |
 | `MSM_MIGRATE_WAIT_SECONDS` | `300` | wait for the database and the advisory lock (finite, >= 0; 5 s backoff) |
 
@@ -305,7 +305,12 @@ global device_name`, as `device_hostname`, and `cpu_threads`; it reads `XDG_DATA
 (default `$HOME/.local/share`) only to detect rootless podman storage, and `MSM_SURVEY_ROOT` (tests only,
 unset on a host) as the prefix of the `/proc`, `/sys` and `/etc` files it reads; both survey scripts change
 nothing on the host. Survey facts (P2-D7): `hardware.cpu_cores` physical cores, `hardware.cpu_threads` logical
-CPUs, `os.os_name` the distro name only, Lenovo `hardware.model` = `<product_version> (<product_name>)`.
+CPUs, `os.os_name` the distro name only, Lenovo `hardware.model` = `<product_version> (<product_name>)`. Disks
+(0.2.0, P2-D8): host-survey.sh runs `lsblk -J -b -d -e 1,7 -o NAME,TYPE,SIZE,ROTA,RM,TRAN,MODEL` (one `lsblk`
+line), else reads `/sys/block` (one `disk` line per device, under `MSM_SURVEY_ROOT` in tests); adb-survey.sh
+runs `df -k /data /system /cache`, `cat /proc/mounts` and reads `/sys/block/mmcblk0/size` and
+`/sys/block/mmcblk0/device/type` (all read-only). RAM / Disk text in `Server-Groups.md` and `inventory list
+hosts`: see [docs/data-model.md](docs/data-model.md#ram-and-disks-0006-p2-d8).
 
 ## Where real values live
 

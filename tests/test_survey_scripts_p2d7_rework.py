@@ -1,6 +1,6 @@
-"""P2-D7 rework: the survey scripts print `msm-survey/2` (R1), host-survey.sh lists every address of an
-interface (R5), adb-survey.sh reports device_hostname and cpu_threads (R6). Fake tools only; every value is
-synthetic (RFC 5737 / RFC 3849 addresses)."""
+"""P2-D7 rework: the survey scripts print the current format (R1; msm-survey/3 since P2-D8), host-survey.sh
+lists every address of an interface (R5), adb-survey.sh reports device_hostname and cpu_threads (R6). Fake
+tools only; every value is synthetic (RFC 5737 / RFC 3849 addresses)."""
 
 import json
 import os
@@ -19,9 +19,9 @@ FAKE_IP = (
 )
 
 
-def test_r1_host_survey_prints_format_version_2(tmp_path):
+def test_r1_host_survey_prints_the_current_format(tmp_path):
     lines, _facts = _survey(tmp_path, ["mr-omega-device"])
-    assert {d["format"] for d in lines} == {"msm-survey/2"} == {survey.FORMAT}
+    assert {d["format"] for d in lines} == {"msm-survey/3"} == {survey.FORMAT}
 
 
 def test_r5_host_survey_lists_every_address_and_keeps_the_first_ipv4_as_ip(tmp_path):
@@ -59,7 +59,7 @@ def _adb(tmp_path, env_extra=None):
 
 def test_r6_adb_survey_reports_net_hostname_as_device_hostname_and_cpu_threads(tmp_path):
     facts, lines, _calls = _adb(tmp_path)
-    assert {d["format"] for d in lines} == {"msm-survey/2"}
+    assert {d["format"] for d in lines} == {survey.FORMAT}
     assert facts["os"]["device_hostname"] == "omega-box"
     assert facts["hardware"]["cpu_threads"] == 4 and "cpu_cores" not in facts["hardware"]
     parsed = survey.parse("".join(json.dumps(d) + "\n" for d in lines), "mr-eta-device")

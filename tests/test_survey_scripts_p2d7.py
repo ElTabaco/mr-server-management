@@ -50,7 +50,21 @@ def _survey(tmp: Path, args=(), files=None, tools=None, hide=()):
     if hide:  # a PATH without the HIDE tools: symlinks of everything else the script needs
         mini = tmp / "minibin"
         mini.mkdir(exist_ok=True)
-        for tool in ("cat", "uname", "date", "sed", "tr", "awk", "grep", "df", "head", "sort", "nproc", "id"):
+        for tool in (
+            "cat",
+            "uname",
+            "date",
+            "sed",
+            "tr",
+            "awk",
+            "grep",
+            "df",
+            "head",
+            "sort",
+            "nproc",
+            "id",
+            "readlink",
+        ):
             found = shutil.which(tool)
             if found and tool not in hide:
                 os.symlink(found, mini / tool)

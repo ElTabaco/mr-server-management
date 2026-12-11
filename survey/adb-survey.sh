@@ -1,14 +1,15 @@
 #!/bin/sh
 # adb-survey.sh SERIAL [HOST] - read-only survey of an ADB-only device (plan 1.9 Survey; A2, s3; T37).
 #
-# Prints msm-survey/2 JSON lines on stdout (kinds os, hardware, interface); HOST defaults to the SERIAL.
+# Prints msm-survey/3 JSON lines on stdout (kinds os, hardware, storage, disk, interface); HOST defaults to the
+# SERIAL. msm-survey/3 (0.2.0, P2-D8): storage of /data, /system, /cache and the eMMC as a disk line.
 # msm-survey/2 (0.1.1, P2-D7 R1): hardware carries cpu_threads (logical CPUs, /proc/cpuinfo processor lines);
 # cpu_cores (physical cores) is not reported - ARM cpuinfo does not tell cores from threads.
 # os.device_hostname (P2-D7 R6, the identity proof of survey-ingest): getprop net.hostname (the DHCP host name
 # the device sends; older Android and many TV builds), else `settings get global device_name` (the device name
 # newer Android sends instead; Android prints `null` for unset); survey-ingest compares it case-insensitively
 # with a stored device_hostname, so store the form this script reports.
-# Uses adb only for `get-state` and `shell getprop|cat|uname|ip|settings get` - nothing is installed, pushed,
+# Uses adb only for `get-state` and `shell getprop|cat|uname|ip|df|settings get` - nothing is installed, pushed,
 # set or rebooted, and no file is written here or on the device. Exit 2: usage / adb missing; 3: device not
 # ready.
 # tests/test_survey_scripts.py enforces the rule statically and runs this script against a fake adb.
@@ -55,7 +56,7 @@ prop() {
 AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 
 emit() {
-    printf '{"format":"msm-survey/2","host":%s,"at":%s,"kind":"%s","facts":{%s}}\n' \
+    printf '{"format":"msm-survey/3","host":%s,"at":%s,"kind":"%s","facts":{%s}}\n' \
         "$(js "$HOST")" "$(js "$AT")" "$1" "$2"
 }
 
@@ -84,6 +85,36 @@ case "$THREADS" in
     '' | 0 | *[!0-9]*) THREADS="" ;;
 esac
 emit hardware "\"model\":$(js "$MODEL"),\"manufacturer\":$(js "$MAKER"),\"abi\":$(js "$ABI"),\"memory_mb\":$(jn "$MEM_MB"),\"cpu_threads\":$(jn "$THREADS")"
+
+# storage (P2-D8): df -k of /data, /system and /cache (KiB; one line per mount point, /system may be the root
+# `/` on system-as-root devices), the filesystem type from /proc/mounts. Sizes stay KiB here: mksh arithmetic is
+# 32-bit, survey-ingest multiplies. A refused df (SELinux) gives no storage line.
+MOUNTS=$(adb -s "$SERIAL" shell cat /proc/mounts 2>/dev/null | tr -d '\r')
+DF=$(adb -s "$SERIAL" shell df -k /data /system /cache 2>/dev/null | tr -d '\r' | awk 'NR != 1 && $2 ~ /^[0-9]+$/ && !seen[$NF]++ { print $2, $NF }')
+if [ -n "$DF" ]; then
+    printf '%s\n' "$DF" | while read -r SIZE_KB MOUNT; do
+        FS=$(printf '%s\n' "$MOUNTS" | awk -v m="$MOUNT" '$2 == m { fs = $3 } END { print fs }')
+        emit storage "\"mount\":$(js "$MOUNT"),\"fs\":$(js "$FS"),\"size_kb\":$(jn "$SIZE_KB")"
+    done
+fi
+
+# the eMMC (P2-D8): /sys/block/mmcblk0 size (512-byte sectors) and device/type (MMC = eMMC, SD = card). Only
+# a positive number of sectors and the type SD or MMC are printed (P2-D8 R1: adbd without the v2 shell protocol,
+# Android 6 and older, prints a refused `cat` on stdout with exit 0); no disk line when neither is valid.
+EMMC_SECTORS=$(adb -s "$SERIAL" shell cat /sys/block/mmcblk0/size 2>/dev/null | tr -d '\r' | head -n 1)
+EMMC_TYPE=$(adb -s "$SERIAL" shell cat /sys/block/mmcblk0/device/type 2>/dev/null | tr -d '\r' | head -n 1)
+case "$EMMC_SECTORS" in
+    '' | *[!0-9]*) EMMC_SECTORS="" ;;
+    *[1-9]*) ;;
+    *) EMMC_SECTORS="" ;; # 0: no size
+esac
+case "$EMMC_TYPE" in
+    SD | MMC) ;;
+    *) EMMC_TYPE="" ;;
+esac
+if [ -n "$EMMC_SECTORS$EMMC_TYPE" ]; then
+    emit disk "\"source\":\"sysfs\",\"name\":\"mmcblk0\",\"size_sectors\":$(jn "$EMMC_SECTORS"),\"rota\":0,\"rm\":0,\"tran\":\"mmc\",\"model\":null,\"mmc_type\":$(js "$EMMC_TYPE")"
+fi
 
 ADDRS=$(adb -s "$SERIAL" shell ip -o -4 addr 2>/dev/null | tr -d '\r' | awk '{ print $2, $4 }')
 if [ -n "$ADDRS" ]; then

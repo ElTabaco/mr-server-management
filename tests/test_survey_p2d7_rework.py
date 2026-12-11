@@ -27,7 +27,7 @@ from msm_inventory.ingest import survey
 AT = "2026-01-08T12:00:00Z"
 
 
-def _l(kind: str, facts, fmt: str = "msm-survey/2", host: str = GAMMA) -> str:
+def _l(kind: str, facts, fmt: str = survey.FORMAT, host: str = GAMMA) -> str:
     return json.dumps({"format": fmt, "host": host, "at": AT, "kind": kind, "facts": facts})
 
 
@@ -47,8 +47,8 @@ def _doc(primary="192.0.2.30", device_hostname=None) -> dict:
 # ---------------------------------------------------------------- R1 format version
 
 
-def test_r1_the_survey_format_is_version_2():
-    assert survey.FORMAT == "msm-survey/2"
+def test_r1_the_survey_format_is_the_current_version():
+    assert survey.FORMAT == "msm-survey/3"  # P2-D8 (0.2.0): disk lines; 0.1.1 printed msm-survey/2
 
 
 def test_r1_a_file_of_the_pre_0_1_1_scripts_is_refused_with_a_re_survey_hint():
@@ -62,7 +62,7 @@ def test_r1_a_file_of_the_pre_0_1_1_scripts_is_refused_with_a_re_survey_hint():
         survey.parse("\n".join(old) + "\n", GAMMA)
 
 
-@pytest.mark.parametrize("fmt", ["msm-survey/1", "msm-survey/3", "msm-survey/"])
+@pytest.mark.parametrize("fmt", ["msm-survey/1", "msm-survey/2", "msm-survey/4", "msm-survey/"])
 def test_r1_a_single_line_of_another_survey_version_refuses_the_file(fmt):
     with pytest.raises(survey.SurveyError, match=r"^line 3: "):
         _parse(_l("hardware", {"cpu": "example-cpu-3"}, fmt=fmt))
@@ -103,9 +103,9 @@ def test_r1_survey_ingest_of_a_pre_0_1_1_file_writes_nothing(api, tmp_path):  # 
     assert _host(url, GAMMA) == before
 
 
-def test_r1_the_fixture_survey_is_version_2():
+def test_r1_the_fixture_survey_is_the_current_version():
     rows = [json.loads(x) for x in (FIX / "survey.jsonl").read_text(encoding="utf-8").splitlines()]
-    assert {r["format"] for r in rows} == {"msm-survey/2"}
+    assert {r["format"] for r in rows} == {survey.FORMAT}
 
 
 # ---------------------------------------------------------------- R5 identity proof

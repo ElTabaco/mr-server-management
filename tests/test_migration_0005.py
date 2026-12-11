@@ -85,7 +85,7 @@ def before_0005(fresh_db, tmp_path):
 def test_0005_is_applied_on_top_of_0004(before_0005):
     conn, _ids, _before, _applied = before_0005
     versions = [r[0] for r in conn.execute("SELECT version FROM schema_migrations ORDER BY version")]
-    assert versions[-1] == "0005" and "0004" in versions
+    assert versions.index("0005") == versions.index("0004") + 1  # later migrations (0006+) may follow
 
 
 def test_survey_sourced_cpu_cores_move_to_cpu_threads_with_their_source(before_0005):
@@ -144,7 +144,8 @@ def test_0005_on_an_empty_0004_database(fresh_db, tmp_path):
     with _migrated_to(fresh_db, tmp_path, "0004") as conn:
         migrate.apply(conn, f.MIGRATIONS)
         assert conn.execute("SELECT count(*) FROM hardware").fetchone()[0] == 0
-        assert conn.execute("SELECT max(version) FROM schema_migrations").fetchone()[0] == "0005"
+        versions = [r[0] for r in conn.execute("SELECT version FROM schema_migrations")]
+        assert "0005" in versions
 
 
 def test_r10_a_second_run_of_0005_by_hand_moves_no_physical_cores(before_0005):

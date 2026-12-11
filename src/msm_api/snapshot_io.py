@@ -2,7 +2,8 @@
 
 Export rules (the inverse of the import, T12):
 - Optional values are omitted where the snapshot form has no slot for them: interface `dhcp`/`reservation`,
-  service `repo_url`, fact columns of hardware/os/storage and LLM columns are emitted only when not NULL;
+  service `repo_url`, fact columns of hardware/os/storage/disks and LLM columns are emitted only when not
+  NULL;
   `attributes` of access rows and LLM records only when not empty.
 - `entity_types` is the catalogue of the database (migration seed + owner additions; T24B-FFIX-1).
 - `lock_audit[].seq` is the 1-based position in the journal (ordered by the DB seq); `lock.lock_seq` is null
@@ -39,6 +40,7 @@ __all__ = ["ImportRefused", "diff", "export", "import_initial"]
 HW_COLS = ("vendor", "model", "cpu", "cpu_cores", "cpu_threads", "memory_mb", "gpu", "arch")
 OS_COLS = ("os_name", "os_version", "kernel", "arch")
 STORAGE_COLS = ("mount", "fs", "size_bytes", "export_rule", "purpose")
+DISK_COLS = ("name", "model", "size_bytes", "kind", "transport", "rotational")  # P2-D8, table disk (0006)
 LLM_COLS = (
     "model",
     "quantization",
@@ -166,6 +168,7 @@ def _hosts(conn, position: dict[int, int], source: dict[int, str]) -> list[dict]
     hardware = {r["host_id"]: r for r in _rows(conn, "SELECT * FROM hardware")}
     os_info = {r["host_id"]: r for r in _rows(conn, "SELECT * FROM os_info")}
     storage = _by_host(_rows(conn, "SELECT * FROM storage_volume ORDER BY host_id, ord, id"))
+    disks = _by_host(_rows(conn, "SELECT * FROM disk ORDER BY host_id, ord, id"))
     llm = {r["host_id"]: r for r in _rows(conn, "SELECT * FROM llm_server")}
     events = _by_host(
         _rows(
@@ -196,6 +199,7 @@ def _hosts(conn, position: dict[int, int], source: dict[int, str]) -> list[dict]
             "hardware": _fact(hardware[hid], HW_COLS) if hid in hardware else None,
             "os": _fact(os_info[hid], OS_COLS) if hid in os_info else None,
             "storage": [{**_fact(s, STORAGE_COLS), "ord": s["ord"]} for s in storage.get(hid, [])],
+            "disks": [{**_fact(d, DISK_COLS), "ord": d["ord"]} for d in disks.get(hid, [])],
             "llm": None,
             "vault_row": vault.get(hid),
             "doc_links": links.get(hid, []),
@@ -329,6 +333,7 @@ INSERT_COLUMNS: dict[str, tuple[str, ...]] = {
     "hardware": ("host_id", *HW_COLS, "attributes", "sources"),
     "os_info": ("host_id", *OS_COLS, "attributes", "sources"),
     "storage_volume": ("host_id", "ord", *STORAGE_COLS, "attributes", "sources"),
+    "disk": ("host_id", "ord", *DISK_COLS, "attributes", "sources"),
     "llm_server": (
         "host_id",
         "record_name",
@@ -439,6 +444,19 @@ def _host_rows(conn, h: dict, hid: int) -> None:
                 **vals,
                 "attributes": vol["attributes"],
                 "sources": vol["sources"],
+            },
+        )
+    for i, disk in enumerate(h["disks"]):
+        vals = {k: disk[k] for k in DISK_COLS if k in disk}
+        _insert(
+            conn,
+            "disk",
+            {
+                "host_id": hid,
+                "ord": disk.get("ord", i),
+                **vals,
+                "attributes": disk["attributes"],
+                "sources": disk["sources"],
             },
         )
     llm = h["llm"]

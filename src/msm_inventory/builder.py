@@ -72,12 +72,14 @@ from msm_inventory.parsers.server_groups import GroupSection, ServerGroups, doc_
 from msm_inventory.parsers.ssh_config import SshConfig, SshHost
 from msm_inventory.parsers.ssh_sudo import SshSudo
 
-__all__ = ["REQUIRED", "BuildError", "Conflict", "Report", "Sources", "build"]
+__all__ = ["REQUIRED", "BuildError", "Conflict", "Report", "Sources", "build", "vault_cells"]
 
 REQUIRED = ("lock_registry", "lock_audit", "ssh_config", "ssh_sudo", "llm_registry", "server_groups")
 DEFAULT_ENTITY_TYPE = "server"
 CONTAINER_HOSTNAME = "host.containers.internal"
-DERIVED_VAULT_COLUMNS = ("Host", "IP", "User")  # values are derived; IP/User keep their note (P2-D5)
+# values are derived, never stored; IP/User keep their note (P2-D5); RAM/Disk come from hardware.memory_mb and
+# the disks (P2-D8, A3)
+DERIVED_VAULT_COLUMNS = ("Host", "IP", "User", "RAM", "Disk")
 ROLE_COLUMNS = ("Role/Status", "Role")
 VAULT_NOTE = "Projects/Server-Groups"
 HARD_PREFIX = "HARD: "
@@ -87,6 +89,17 @@ _ADB_ACCESS = re.compile(r"adb(?:$|[\s,;])", re.IGNORECASE)
 SSH_PORT = 22
 LLM_SERVICE_KIND = "llm-endpoint"
 LLM_SERVICE_SUFFIX = "-llm-endpoint"
+
+
+def vault_cells(row_cells: dict) -> dict:
+    """The cells a vault row stores: every column but the derived ones, plus the verbatim IP/User notes
+    (P2-D5)."""
+    cells = {k: v for k, v in row_cells.items() if k not in DERIVED_VAULT_COLUMNS}
+    for col in vault_notes.NOTE_COLUMNS:  # P2-D5: the verbatim note after the derived value
+        _value, note = vault_notes.split_cell(row_cells.get(col))
+        if note is not None:
+            cells[col] = note
+    return cells
 
 
 class BuildError(ValueError):
@@ -477,11 +490,7 @@ class _Builder:
         if h.row is None:
             return
         _section, row, index = h.row
-        cells = {k: v for k, v in row.cells.items() if k not in DERIVED_VAULT_COLUMNS}
-        for col in vault_notes.NOTE_COLUMNS:  # P2-D5: the verbatim note after the derived value
-            _value, note = vault_notes.split_cell(row.cells.get(col))
-            if note is not None:
-                cells[col] = note
+        cells = vault_cells(row.cells)
         out["vault_row"] = {"cells": cells, "sort_order": (index + 1) * 10}
         role = next((cells[c] for c in ROLE_COLUMNS if c in cells), None)
         if role:

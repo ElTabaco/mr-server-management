@@ -1,7 +1,7 @@
 """T37: read-only survey scripts (plan 1.9 Survey; A2, s3).
 
 survey/host-survey.sh (POSIX sh, run on the host: `ssh HOST sh -s < host-survey.sh`) and survey/adb-survey.sh
-SERIAL (through adb) print msm-survey/2 JSON lines on stdout and change nothing. Checked three ways: a static
+SERIAL (through adb) print msm-survey/3 JSON lines on stdout and change nothing. Checked three ways: a static
 rule over the script text (no write redirection except /dev/null and fd dups, no rm/mv/cp/tee/sed -i/sudo/
 package managers/systemctl state verbs, adb only with read-only shell commands), a real run in this container
 with a `find -newer`-style scan for new files, and the output schema. Every spawn goes through run_tool (the
@@ -21,7 +21,18 @@ from subproc import REPO, run_tool
 HOST_SURVEY = REPO / "survey" / "host-survey.sh"
 ADB_SURVEY = REPO / "survey" / "adb-survey.sh"
 FAKE_ADB = REPO / "tests" / "fixtures" / "stubs" / "fake-adb"
-KINDS = {"os", "hardware", "interface", "storage", "export", "service", "listen", "container"}
+KINDS = {
+    "os",
+    "hardware",
+    "interface",
+    "storage",
+    "export",
+    "disk",
+    "lsblk",
+    "service",
+    "listen",
+    "container",
+}
 TS = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
 
 # ---------------------------------------------------------------- static rule
@@ -138,14 +149,16 @@ def _validate(stdout: str) -> list[dict]:
     assert lines, "no output"
     for doc in lines:
         assert set(doc) == {"format", "host", "at", "kind", "facts"}, doc
-        assert doc["format"] == "msm-survey/2"  # P2-D7 R1: cpu_cores = physical cores
+        assert doc["format"] == "msm-survey/3"  # P2-D7 R1: cpu_cores = physical cores; P2-D8: disks
         assert isinstance(doc["host"], str) and doc["host"]
         assert TS.fullmatch(doc["at"])
         assert doc["kind"] in KINDS
         assert isinstance(doc["facts"], dict) and doc["facts"]
         for key, value in doc["facts"].items():
             assert re.fullmatch(r"[a-z][a-z0-9_]*", key)
-            assert value is None or isinstance(value, str | int | list)
+            assert value is None or isinstance(
+                value, str | int | list | dict if doc["kind"] == "lsblk" else str | int | list
+            )
     assert len({d["host"] for d in lines}) == 1 and len({d["at"] for d in lines}) == 1
     return lines
 
@@ -279,7 +292,7 @@ def test_adb_survey_with_the_fake_adb(tmp_path):
     calls = [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines()]
     assert calls[0] == ["-s", "omega-serial-01", "get-state"]
     assert all(c[:3] in _READ_ONLY_PREFIXES for c in calls), calls
-    assert {c[3] for c in calls[1:]} <= {"getprop", "cat", "uname", "ip", "settings"}
+    assert {c[3] for c in calls[1:]} <= {"getprop", "cat", "uname", "ip", "settings", "df"}
     assert all(c[4] == "get" for c in calls if c[3:4] == ["settings"])
 
 

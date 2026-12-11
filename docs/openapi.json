@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "mr-server-management API",
-    "version": "0.1.1"
+    "version": "0.2.0"
   },
   "paths": {
     "/v1/export": {
@@ -268,7 +268,8 @@
         "tags": [
           "hosts"
         ],
-        "summary": "Merge hardware / os facts and replace storage volumes of a host",
+        "summary": "Merge hardware / os facts and replace storage volumes and disks of a host",
+        "description": "Body: any of `hardware` and `os` (objects, merged), `storage` and `disks` (lists, each replaces the host's list) and `interfaces` (the full list), in one transaction. A disk: `name`, `model`, `size_bytes` (positive integer), `kind` (ssd, hdd, nvme, sd, emmc, usb, unknown), `transport`, `rotational` (boolean), each nullable but at least one set, plus optional `sources` per column; a device name at most once. 422 invalid-facts for anything else; 404 host-not-found.",
         "operationId": "put_facts_v1_hosts__name__facts_put",
         "parameters": [
           {

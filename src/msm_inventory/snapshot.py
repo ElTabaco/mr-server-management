@@ -81,7 +81,7 @@ _HOST = {
     "llm": None,
     "vault_row": None,
 }
-_HOST_LISTS = ("aliases", "interfaces", "access", "ssh_options", "storage", "doc_links", "events")
+_HOST_LISTS = ("aliases", "interfaces", "access", "ssh_options", "storage", "doc_links", "events", "disks")
 _LOCK = {
     "state": "LOCKED",
     "unlocked_for": None,
@@ -98,6 +98,9 @@ _HOST_TEXT = ("device_hostname", "role", "purpose_restriction", "status", "notes
 HW_KEYS = ("vendor", "model", "cpu", "cpu_cores", "cpu_threads", "memory_mb", "gpu", "arch")
 OS_KEYS = ("os_name", "os_version", "kernel", "arch")
 STORAGE_KEYS = ("mount", "fs", "size_bytes", "export_rule", "purpose")
+# P2-D8: physical disks (table disk, migration 0006) - an additive host list of msm-snapshot/2
+DISK_KEYS = ("name", "model", "size_bytes", "kind", "transport", "rotational")
+DISK_KINDS = ("ssd", "hdd", "nvme", "sd", "emmc", "usb", "unknown")
 LLM_KEYS = (
     "model",
     "quantization",
@@ -145,6 +148,7 @@ KEYS = {
     "hardware": (*HW_KEYS, "attributes", "sources"),
     "os": (*OS_KEYS, "attributes", "sources"),
     "storage": (*STORAGE_KEYS, "ord", "attributes", "sources"),
+    "disk": (*DISK_KEYS, "ord", "attributes", "sources"),
     "llm": ("record_name", "sort_order", "revision", *LLM_KEYS, "checklist", "layout", "attributes"),
     "vault_row": ("cells", "sort_order"),
     "doc_link": ("kind", "target", "title"),
@@ -246,7 +250,7 @@ def normalize(doc: dict) -> dict:
         for fact in ("hardware", "os"):
             if isinstance(h[fact], dict):
                 _fill(h[fact], {}, (), ("attributes", "sources"))
-        for s in h["storage"]:
+        for s in h["storage"] + h["disks"]:
             if isinstance(s, dict):
                 _fill(s, {}, (), ("attributes", "sources"))
     for s in out["services"]:
@@ -550,6 +554,14 @@ def _check_host(c: _Checker, path: str, h: dict, groups: set, entity_types: set)
         c.closed(f"{path}.storage[{i}]", vol, "storage")
         c.leaves(f"{path}.storage[{i}]", {k: x for k, x in vol.items() if k != "sources"}, "text")
         c.sources(f"{path}.storage[{i}].sources", vol.get("sources", {}))
+    names: set = set()
+    for i, disk in enumerate(c.items(f"{path}.disks", h.get("disks", []))):
+        _check_disk(c, f"{path}.disks[{i}]", disk)
+        name = disk.get("name") if isinstance(disk, dict) else None
+        if isinstance(name, str):
+            if name in names:  # table disk: a device name is unique per host
+                c.add(f"{path}.disks[{i}].name", "duplicate", "a device name appears twice")
+            names.add(name)
     llm = c.mapping(f"{path}.llm", h.get("llm"), nullable=True)
     if llm is not None:
         c.closed(f"{path}.llm", llm, "llm")
@@ -575,6 +587,25 @@ def _check_host(c: _Checker, path: str, h: dict, groups: set, entity_types: set)
                 c.leaves(f"{path}.{key}[{i}].detail", obj["detail"], "note")
     c.json_values(f"{path}.attributes", h.get("attributes", {}))
     c.sources(f"{path}.sources", h.get("sources", {}))
+
+
+def _check_disk(c: _Checker, path: str, disk: object) -> None:
+    """P2-D8: one physical disk - closed keys, text columns, size_bytes a positive integer, kind one of
+    DISK_KINDS, rotational a boolean (each may be null), ord an integer."""
+    disk = c.mapping(path, disk) or {}
+    c.closed(path, disk, "disk")
+    c.texts(path, disk, ("name", "model", "transport"))
+    size = disk.get("size_bytes")
+    if size is not None and (not isinstance(size, int) or isinstance(size, bool) or size <= 0):
+        c.add(f"{path}.size_bytes", "structure", "must be a positive integer")
+    c.one_of(f"{path}.kind", disk.get("kind"), DISK_KINDS, nullable=True)
+    if disk.get("rotational") is not None and not isinstance(disk["rotational"], bool):
+        c.add(f"{path}.rotational", "structure", "must be a boolean")
+    order = disk.get("ord")
+    if order is not None and (not isinstance(order, int) or isinstance(order, bool)):
+        c.add(f"{path}.ord", "structure", "must be an integer")
+    c.json_values(f"{path}.attributes", disk.get("attributes", {}))
+    c.sources(f"{path}.sources", disk.get("sources", {}))
 
 
 def validate(doc: object) -> list[Issue]:

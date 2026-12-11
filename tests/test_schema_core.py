@@ -86,6 +86,7 @@ def test_host_delete_cascades_to_its_rows(db):
     f.hardware(db, hid, cpu="example-cpu-1")
     f.os_info(db, hid, kernel="6.1.0")
     f.storage(db, hid, mount="/srv", fs="ext4")
+    f.disk(db, hid, name="sda", size_bytes=500_107_862_016, kind="ssd")
     f.access(db, hid, protocol="ssh", sudo_secret_ref="MR_ALPHA_SUDO_PASSWORD")
     f.ssh_option(db, hid, "User", "svcuser")
     f.artifact_entry(db, hid, "ssh_config", names=["mr-alpha-server", "mr-alpha", "192.0.2.10"])
