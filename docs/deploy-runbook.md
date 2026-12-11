@@ -229,8 +229,8 @@ the switch final -> [decommission](decommission.md#pre-switch-copy)).
 
 ## Upgrade a released version
 
-Every release after G02 that changes the API image, and above all one that carries a migration (example: v0.1.1
-with `0005`), goes in this order. Run by the orchestrator and the OWNER, never by the swarm.
+Every release after G02 that changes the API image, and above all one that carries a migration (examples: v0.1.1
+with `0005`, v0.2.0 with `0006`), goes in this order. Run by the orchestrator and the OWNER, never by the swarm.
 
 1. **Merge** the feature PR (merge commit, head sha pinned in the merge call). Argo syncs the chart; the API image
    stays the pinned old one, so no migration runs and the schema is unchanged. Do NOT upgrade the Hermes lib yet:
@@ -267,6 +267,33 @@ with `0005`), goes in this order. Run by the orchestrator and the OWNER, never b
 9. **Survey** (0.1.1): run no `survey-ingest` between step 4 and step 7 (the old lib would write logical CPUs
    into `cpu_cores` again). Afterwards ingest only files of the current scripts (`msm-survey/2`); a
    `msm-survey/1` file is refused - survey the host again.
+
+### Release notes 0.2.0 (`0006`, P2-D8: RAM and disk sizes)
+
+Same steps 1-9; what is specific to this release:
+
+- Step 1: the 0.1.1 API answers 422 to `disks` and to the new required-fact entries - neither the new lib nor
+  the notes fill runs before step 6.
+- Step 4: `0006_disks_sizes.sql` creates the table `disk` (with its touch, provenance and secret-guard
+  triggers), widens the required-facts grammar (`disk>=N`, `storage.<k>`), appends `disk>=1` and
+  `storage.size_bytes` to the `server` and `nas` profiles (owner edits stay), replaces `reporting.gaps` and adds
+  `reporting.hardware`, `reporting.disks`, `reporting.storage` (SELECT for `msm_grafana`). It adds no constraint
+  that existing rows violate. No down migration: once applied, never pin back to 0.1.1.
+- Step 6: `/health` reports `0006`; `GET /v1/export` lists `disks: []` on every host; `inventory gaps` lists
+  `disk>=1` for every `server` / `nas` host until the notes fill and the re-surveys (expected - the Grafana
+  gap panels rise too); a read of `reporting.hardware` as `msm_grafana` returns one row per host.
+- Step 7: right after the lib upgrade `inventory generate all --out-dir DIR` + `cmp` against the live files
+  must still be EQUAL - RAM/Disk columns appear only where a group's vault columns name them.
+- After step 7, one group at a time: `PUT /v1/groups/<g>` with `vault.columns` = the current columns with
+  `RAM`, `Disk` inserted after `User`; the next generation rewrites that group's block only (prose outside the
+  blocks is byte-identical); RAM/Disk values are derived, never stored in `vault_row.cells`.
+- Notes fill (hosts the survey cannot reach): `hardware.memory_mb` through `msm-proposals/1`; `disks` and
+  `storage` through reviewed `PUT /v1/hosts/<h>/facts` bodies with a `notes` source per value citing the vault
+  line ([population](population.md)). A re-survey later replaces a notes-only disk list by the measured disks.
+- Step 9: ingest only `msm-survey/3` files (scripts of 0.2.0); `msm-survey/2` and `/1` files are refused -
+  survey the host again under its own owner unlock.
+- The Grafana Hardware panel (separate dashboard repository) reads `reporting.hardware`: merge it only after
+  `0006` is live, or the panel errors (missing relation).
 
 ## Unswitch
 

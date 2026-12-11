@@ -16,6 +16,7 @@ from msm_inventory.parsers.lock_audit import COLUMN_KEYS
 HW_COLS = ("vendor", "model", "cpu", "cpu_cores", "cpu_threads", "memory_mb", "gpu", "arch")
 OS_COLS = ("os_name", "os_version", "kernel", "arch")
 STORAGE_COLS = ("mount", "fs", "size_bytes", "export_rule", "purpose", "ord")
+DISK_COLS = ("name", "model", "size_bytes", "kind", "transport", "rotational", "ord")  # P2-D8 (0006)
 NIC_COLS = ("ifname", "ip", "mac", "kind", "dhcp", "reservation", "is_primary", "ord")
 LLM_COLS = (
     "model",
@@ -166,6 +167,18 @@ def seed(conn, doc: dict) -> dict[str, int]:
                     **cols,
                     "attributes": vol.get("attributes", {}),
                     "sources": vol.get("sources", {}),
+                },
+            )
+        for i, disk in enumerate(h.get("disks", [])):
+            cols = {"ord": i} | {k: disk[k] for k in DISK_COLS if k in disk}
+            _insert(
+                conn,
+                "disk",
+                {
+                    "host_id": hid,
+                    **cols,
+                    "attributes": disk.get("attributes", {}),
+                    "sources": disk.get("sources", {}),
                 },
             )
         llm = h.get("llm")

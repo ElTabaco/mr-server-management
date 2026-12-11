@@ -300,6 +300,48 @@
     "- **MAC:** 00:00:5e:00:53:10"
    ],
    "storage": [],
+   "disks": [
+    {
+     "name": "nvme0n1",
+     "model": "example-nvme-1",
+     "size_bytes": 512110190592,
+     "kind": "nvme",
+     "transport": "nvme",
+     "rotational": false,
+     "sources": {
+      "name": {
+       "kind": "survey",
+       "ref": "survey:mr-alpha-server@2026-01-08T12:00:00Z",
+       "at": "2026-01-08T12:00:00Z"
+      },
+      "model": {
+       "kind": "survey",
+       "ref": "survey:mr-alpha-server@2026-01-08T12:00:00Z",
+       "at": "2026-01-08T12:00:00Z"
+      },
+      "size_bytes": {
+       "kind": "survey",
+       "ref": "survey:mr-alpha-server@2026-01-08T12:00:00Z",
+       "at": "2026-01-08T12:00:00Z"
+      },
+      "kind": {
+       "kind": "survey",
+       "ref": "survey:mr-alpha-server@2026-01-08T12:00:00Z",
+       "at": "2026-01-08T12:00:00Z"
+      },
+      "transport": {
+       "kind": "survey",
+       "ref": "survey:mr-alpha-server@2026-01-08T12:00:00Z",
+       "at": "2026-01-08T12:00:00Z"
+      },
+      "rotational": {
+       "kind": "survey",
+       "ref": "survey:mr-alpha-server@2026-01-08T12:00:00Z",
+       "at": "2026-01-08T12:00:00Z"
+      }
+     }
+    }
+   ],
    "doc_links": [
     {
      "kind": "vault",
@@ -384,6 +426,74 @@
      "size": "2T",
      "export_rule": "192.0.2.0/24(ro)",
      "purpose": "example media export"
+    }
+   ],
+   "disks": [
+    {
+     "size_bytes": 4000000000000,
+     "kind": "hdd",
+     "rotational": true,
+     "sources": {
+      "size_bytes": {
+       "kind": "notes",
+       "ref": "vault:Projects/Server-Groups.md#mr-gamma-nas:L22",
+       "at": "2026-12-11T00:00:00Z"
+      },
+      "kind": {
+       "kind": "notes",
+       "ref": "vault:Projects/Server-Groups.md#mr-gamma-nas:L22",
+       "at": "2026-12-11T00:00:00Z"
+      },
+      "rotational": {
+       "kind": "notes",
+       "ref": "vault:Projects/Server-Groups.md#mr-gamma-nas:L22",
+       "at": "2026-12-11T00:00:00Z"
+      }
+     }
+    },
+    {
+     "size_bytes": 4000000000000,
+     "kind": "hdd",
+     "rotational": true,
+     "sources": {
+      "size_bytes": {
+       "kind": "notes",
+       "ref": "vault:Projects/Server-Groups.md#mr-gamma-nas:L22",
+       "at": "2026-12-11T00:00:00Z"
+      },
+      "kind": {
+       "kind": "notes",
+       "ref": "vault:Projects/Server-Groups.md#mr-gamma-nas:L22",
+       "at": "2026-12-11T00:00:00Z"
+      },
+      "rotational": {
+       "kind": "notes",
+       "ref": "vault:Projects/Server-Groups.md#mr-gamma-nas:L22",
+       "at": "2026-12-11T00:00:00Z"
+      }
+     }
+    },
+    {
+     "size_bytes": 500000000000,
+     "kind": "ssd",
+     "transport": "usb",
+     "sources": {
+      "size_bytes": {
+       "kind": "notes",
+       "ref": "vault:Projects/Server-Groups.md#mr-gamma-nas:L22",
+       "at": "2026-12-11T00:00:00Z"
+      },
+      "kind": {
+       "kind": "notes",
+       "ref": "vault:Projects/Server-Groups.md#mr-gamma-nas:L22",
+       "at": "2026-12-11T00:00:00Z"
+      },
+      "transport": {
+       "kind": "notes",
+       "ref": "vault:Projects/Server-Groups.md#mr-gamma-nas:L22",
+       "at": "2026-12-11T00:00:00Z"
+      }
+     }
     }
    ],
    "doc_links": [
@@ -478,6 +588,7 @@
     "- **MAC:** 00:00:5e:00:53:20"
    ],
    "storage": [],
+   "disks": [],
    "doc_links": [
     {
      "kind": "vault",
@@ -681,6 +792,7 @@
     "- **MAC:** 00:00:5e:00:53:21"
    ],
    "storage": [],
+   "disks": [],
    "doc_links": [
     {
      "kind": "vault",
@@ -811,6 +923,7 @@
     "- **MAC:** 00:00:5e:00:53:40"
    ],
    "storage": [],
+   "disks": [],
    "doc_links": [
     {
      "kind": "vault",
@@ -874,6 +987,7 @@
     "- **MAC:** 00:00:5e:00:53:41"
    ],
    "storage": [],
+   "disks": [],
    "doc_links": [
     {
      "kind": "vault",
@@ -973,6 +1087,7 @@
     "- **MAC:** 00:00:5e:00:53:50"
    ],
    "storage": [],
+   "disks": [],
    "doc_links": [
     {
      "kind": "vault",
@@ -1180,6 +1295,32 @@
    "cpu_cores": 4,
    "memory_mb": 8192,
    "arch": "x86_64"
-  }
+  },
+  "disks": [
+   {
+    "name": "sda",
+    "model": "EXAMPLE HDD 4T",
+    "size_bytes": 4000787030016,
+    "kind": "hdd",
+    "transport": "sata",
+    "rotational": true
+   },
+   {
+    "name": "sdb",
+    "model": "EXAMPLE HDD 4T",
+    "size_bytes": 4000787030016,
+    "kind": "hdd",
+    "transport": "sata",
+    "rotational": true
+   },
+   {
+    "name": "sdc",
+    "model": "Example USB Bridge",
+    "size_bytes": 500107862016,
+    "kind": "hdd",
+    "transport": "usb",
+    "rotational": true
+   }
+  ]
  }
 }

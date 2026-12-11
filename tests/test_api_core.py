@@ -121,7 +121,7 @@ def test_livez_and_health_while_the_db_is_down_then_up(pg_server):
         with f.migrated(dsn):
             pass
         up = client.get("/health")
-        assert up.status_code == 200 and up.json() == {"db": "ok", "migration": "0005"}
+        assert up.status_code == 200 and up.json() == {"db": "ok", "migration": "0006"}
         assert "msm_db_up 1.0" in client.get("/metrics").text
     finally:
         client.app.state.db.close()

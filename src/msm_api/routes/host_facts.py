@@ -1,19 +1,18 @@
 """PUT /v1/hosts/{name}/facts (T38, plan 1.9 population, c2-e5): the typed fact tables of a host - hardware,
-os_info, storage_volume - which the host routes do not write.
+os_info, storage_volume, disk (P2-D8) - which the host routes do not write.
 
 Body: {"hardware"?: {<column>: value, ..., "sources"?: {<column>: Source}}, "os"?: {...},
-"storage"?: [{mount, fs, size_bytes, export_rule, purpose, sources?}, ...], "interfaces"?: [the host's full
+"storage"?: [{mount, fs, size_bytes, export_rule, purpose, sources?}, ...], "disks"?: [{name, model,
+size_bytes, kind, transport, rotational, sources?}, ...] (P2-D8), "interfaces"?: [the host's full
 interface list, as PATCH /v1/hosts/{name} takes it]} - every part in ONE transaction (B16:s1): any refusal
 (422 of a part, or the host route's answer for `interfaces`) leaves nothing written.
-hardware / os are MERGED onto the
-stored row (a given column replaces the stored value; JSON null clears it and its source); storage, when
-given,
-replaces the host's volumes. A new or changed value takes the client's source, else the api stamp; an
-unchanged
-value keeps its stored source unless the client sends a different one (re-stamp). Columns come from a fixed
-allow-list (never from input keys); text values pass validate.check_text and the secret guard. Answer:
-the host
-as GET /v1/hosts/{name}. Unknown host -> 404 host-not-found; a bad body -> 422 invalid-facts.
+hardware / os are MERGED onto the stored row (a given column replaces the stored value; JSON null clears it
+and its source); storage, when given, replaces the host's volumes, and disks, when given, replaces the host's
+disks (kind one of ssd, hdd, nvme, sd, emmc, usb, unknown; size_bytes a positive integer; rotational a
+boolean; a device name at most once). A new or changed value takes the client's source, else the api stamp;
+an unchanged value keeps its stored source unless the client sends a different one (re-stamp). Columns come
+from a fixed allow-list (never from input keys); text values pass validate.check_text and the secret guard.
+Answer: the host as GET /v1/hosts/{name}. Unknown host -> 404 host-not-found; a bad body -> 422 invalid-facts.
 """
 
 from __future__ import annotations
@@ -26,6 +25,7 @@ from msm_api import mentions, snapshot_io
 from msm_api.models import Source
 from msm_api.routes import hosts
 from msm_api.routes.resources import _db, _issue, _Refused, _run, _secrets, _stamp
+from msm_inventory import snapshot
 from msm_inventory import validate as v
 
 router = APIRouter(tags=["hosts"])
@@ -35,11 +35,17 @@ TABLES = {  # body key -> (table, columns, integer columns); fixed allow-list
     "os": ("os_info", snapshot_io.OS_COLS, ()),
 }
 STORAGE_INTS = ("size_bytes",)
+DISK_INTS = ("size_bytes",)
+DISK_BOOLS = ("rotational",)
 ERROR = "invalid-facts"
 
 
-def _check_value(path: str, col: str, value: object, ints: tuple) -> None:
+def _check_value(path: str, col: str, value: object, ints: tuple, bools: tuple = ()) -> None:
     if value is None:
+        return
+    if col in bools:
+        if not isinstance(value, bool):
+            raise _Refused(422, ERROR, issues=[_issue(path, "structure", "a boolean or null")])
         return
     if col in ints:
         if not (isinstance(value, int) and not isinstance(value, bool) and value > 0):
@@ -72,7 +78,7 @@ def _sources(path: str, given: object, cols: tuple) -> dict:
     return out
 
 
-def _part(path: str, part: object, cols: tuple, ints: tuple) -> tuple[dict, dict]:
+def _part(path: str, part: object, cols: tuple, ints: tuple, bools: tuple = ()) -> tuple[dict, dict]:
     if not isinstance(part, dict):
         raise _Refused(422, ERROR, issues=[_issue(path, "structure", "an object")])
     values = {k: val for k, val in part.items() if k != "sources"}
@@ -80,7 +86,7 @@ def _part(path: str, part: object, cols: tuple, ints: tuple) -> tuple[dict, dict
     if unknown:
         raise _Refused(422, ERROR, issues=[_issue(path, "structure", "unknown column")])
     for col, value in values.items():
-        _check_value(f"{path}.{col}", col, value, ints)
+        _check_value(f"{path}.{col}", col, value, ints, bools)
     srcs = _sources(path, part.get("sources"), cols)
     for col in srcs:
         if values.get(col) is None:
@@ -125,14 +131,26 @@ def _host(conn, name: str) -> dict | None:
     return next((h for h in snapshot_io.export(conn)["hosts"] if h["name"] == name), None)
 
 
-@router.put("/hosts/{name}/facts", summary="Merge hardware / os facts and replace storage volumes of a host")
+@router.put(
+    "/hosts/{name}/facts",
+    summary="Merge hardware / os facts and replace storage volumes and disks of a host",
+    description=(
+        "Body: any of `hardware` and `os` (objects, merged), `storage` and `disks` (lists, each replaces the"
+        " host's list) and `interfaces` (the full list), in one transaction. A disk: `name`, `model`,"
+        " `size_bytes` (positive integer), `kind` (ssd, hdd, nvme, sd, emmc, usb, unknown), `transport`,"
+        " `rotational` (boolean), each nullable, plus optional `sources` per column; a device name at most"
+        " once. 422 invalid-facts for anything else; 404 host-not-found."
+    ),
+)
 def put_facts(request: Request, name: str, body: dict = Body(...)):  # noqa: B008
     stamp = _stamp(request)
 
     def write():
-        if not isinstance(body, dict) or not body or set(body) - {*TABLES, "storage", "interfaces"}:
+        if not isinstance(body, dict) or not body or set(body) - {*TABLES, "storage", "disks", "interfaces"}:
             raise _Refused(
-                422, ERROR, issues=[_issue("$", "structure", "hardware, os, storage and/or interfaces")]
+                422,
+                ERROR,
+                issues=[_issue("$", "structure", "hardware, os, storage, disks and/or interfaces")],
             )
         with _db(request) as conn:
             found = mentions.resolve(conn, name)
@@ -148,6 +166,8 @@ def put_facts(request: Request, name: str, body: dict = Body(...)):  # noqa: B00
                     _write_row(conn, table, cols, hid, row, sources)
             if "storage" in body:
                 _storage(conn, hid, body["storage"], stamp)
+            if "disks" in body:
+                _disks(conn, hid, body["disks"], stamp)
             if "interfaces" in body:  # B16:s1: the host's interface list, same transaction (PATCH rules)
                 try:
                     return hosts.update_in(conn, current, {"interfaces": body["interfaces"]}, True, stamp)
@@ -174,4 +194,33 @@ def _storage(conn, hid: int, volumes: object, stamp: dict) -> None:
             "INSERT INTO storage_volume (host_id, ord, mount, fs, size_bytes, export_rule, purpose, sources)"
             " VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
             (hid, i, *(row[c] for c in snapshot_io.STORAGE_COLS), Jsonb(sources)),
+        )
+
+
+def _disks(conn, hid: int, disks: object, stamp: dict) -> None:
+    """P2-D8: the host's physical disks, a full-list replace (like storage). kind one of DISK_KINDS,
+    size_bytes a positive integer, rotational a boolean (each may be null); a device name at most once."""
+    if not isinstance(disks, list):
+        raise _Refused(422, ERROR, issues=[_issue("$.disks", "structure", "a list")])
+    rows, names = [], set()
+    for i, disk in enumerate(disks):
+        path = f"$.disks[{i}]"
+        values, client = _part(path, disk, snapshot_io.DISK_COLS, DISK_INTS, DISK_BOOLS)
+        kind = values.get("kind")
+        if kind is not None and kind not in snapshot.DISK_KINDS:
+            raise _Refused(
+                422, ERROR, issues=[_issue(f"{path}.kind", "enum", ", ".join(snapshot.DISK_KINDS))]
+            )
+        name = values.get("name")
+        if name is not None:
+            if name in names:
+                raise _Refused(422, ERROR, issues=[_issue(f"{path}.name", "structure", "a device name once")])
+            names.add(name)
+        rows.append(_merge(None, values, client, stamp, snapshot_io.DISK_COLS))
+    conn.execute("DELETE FROM disk WHERE host_id = %s", (hid,))
+    for i, (row, sources) in enumerate(rows):
+        conn.execute(
+            "INSERT INTO disk (host_id, ord, name, model, size_bytes, kind, transport, rotational, sources)"
+            " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            (hid, i, *(row[c] for c in snapshot_io.DISK_COLS), Jsonb(sources)),
         )

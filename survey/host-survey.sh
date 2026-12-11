@@ -4,10 +4,11 @@
 # Run ON the host: `ssh HOST sh -s -- NAME < host-survey.sh`. NAME (optional $1, like adb-survey.sh's HOST) is
 # the inventory name every line is labelled with; without it the label is `uname -n`. `uname -n` is always
 # reported as os.device_hostname: survey-ingest proves the identity from it and the surveyed addresses
-# (P2-D7 B1). Prints msm-survey/2 JSON lines on stdout:
-#   {"format":"msm-survey/2","host":H,"at":UTC,"kind":K,"facts":{...}}
-# msm-survey/2 (0.1.1, P2-D7 R1): hardware cpu_cores = physical cores, cpu_threads = logical CPUs. survey-ingest
-# refuses msm-survey/1 files (scripts before 0.1.1: cpu_cores counted logical CPUs).
+# (P2-D7 B1). Prints msm-survey/3 JSON lines on stdout:
+#   {"format":"msm-survey/3","host":H,"at":UTC,"kind":K,"facts":{...}}
+# msm-survey/3 (0.2.0, P2-D8): adds the disks (an `lsblk` line, else `disk` lines). msm-survey/2 (0.1.1, P2-D7
+# R1): hardware cpu_cores = physical cores, cpu_threads = logical CPUs. survey-ingest refuses msm-survey/1 and
+# msm-survey/2 files (no disks; /1: cpu_cores counted logical CPUs).
 # interface lines (R5): ip = the first IPv4 address/prefix, addrs = EVERY address/prefix of the interface
 # (IPv4 and IPv6, from `ip -o addr show dev IF`), used by survey-ingest as identity proof only.
 # P2-D7: os_name is the distro NAME only (version in os_version); hardware cpu_cores = PHYSICAL cores (lscpu
@@ -17,7 +18,8 @@
 # device-tree model (ARM boards). Storage: one entry per source device, its shortest mount path (bind mounts of
 # one filesystem are no separate volumes).
 # MSM_SURVEY_ROOT (tests only, unset on a host): prefix of the /proc, /sys and /etc files read.
-# kinds: os, hardware, interface (one per interface), storage (one per mounted filesystem), export (one per
+# kinds: os, hardware, interface (one per interface), storage (one per mounted filesystem), lsblk or disk (see
+# disks below), export (one per
 # /etc/exports line, when readable), service (running systemd services), listen (TCP listeners, no process
 # names), container (names, when podman/docker answer without privileges; podman only where the caller's
 # container storage exists already - B15:s1. Accepted (B17:n3): where it exists, `podman ps` may still
@@ -76,7 +78,7 @@ HOST=${1:-$DEVICE_HOSTNAME}
 AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 
 emit() {
-    printf '{"format":"msm-survey/2","host":%s,"at":%s,"kind":"%s","facts":{%s}}\n' \
+    printf '{"format":"msm-survey/3","host":%s,"at":%s,"kind":"%s","facts":{%s}}\n' \
         "$(js "$HOST")" "$(js "$AT")" "$1" "$2"
 }
 
@@ -215,6 +217,56 @@ if [ -n "$FSLIST" ]; then
 else
     emit storage '"mount":null,"fs":null,"size_mb":null'
 fi
+
+# ---------------------------------------------------------------- disks (P2-D8)
+# Physical disks. lsblk -J -b -d (no RAM disks / loop devices: -e 1,7) is printed as ONE `lsblk` line: its JSON
+# document with the newlines and indentation removed (the layout differs between util-linux versions, values
+# stay as lsblk printed them) plus mmc_types (device/type SD or MMC of every mmcblk device). Without lsblk (or
+# when it fails) one `disk` line per /sys/block device: size in 512-byte sectors, rotational, removable,
+# device/model, the transport from the device path (usb, nvme, sata, mmc). survey-ingest multiplies the sizes
+# (never shell arithmetic) and drops what is no physical disk (virtual, RAID, optical, network, flash, eMMC
+# boot/RPMB areas, synoboot, removable without a size); the sysfs loop skips those names already.
+SYSBLOCK="$ROOT/sys/block"
+MMC_TYPES=""
+for dev in "$SYSBLOCK"/mmcblk*; do
+    [ -e "$dev/device/type" ] || continue
+    NAME=${dev##*/}
+    case "$NAME" in
+        *boot* | *rpmb) continue ;;
+    esac
+    MMC_TYPES="$MMC_TYPES${MMC_TYPES:+,}$(js "$NAME"):$(js "$(readfile "$dev/device/type")")"
+done
+LSBLK=""
+if has lsblk; then
+    LSBLK=$(lsblk -J -b -d -e 1,7 -o NAME,TYPE,SIZE,ROTA,RM,TRAN,MODEL 2>/dev/null | sed -e 's/^[[:space:]]*//' | tr -d '\n\r')
+fi
+case "$LSBLK" in
+    '{"blockdevices":'*'}')
+        printf '{"format":"msm-survey/3","host":%s,"at":%s,"kind":"lsblk","facts":%s,"mmc_types":{%s}}}\n' \
+            "$(js "$HOST")" "$(js "$AT")" "${LSBLK%\}}" "$MMC_TYPES"
+        ;;
+    *)
+        for dev in "$SYSBLOCK"/*; do
+            [ -e "$dev" ] || continue
+            NAME=${dev##*/}
+            case "$NAME" in
+                loop* | ram* | zram* | dm-* | md* | sr* | nbd* | mtdblock* | mmcblk*boot* | mmcblk*rpmb | synoboot*) continue ;;
+            esac
+            TRAN=""
+            case "$(readlink -f "$dev" 2>/dev/null)" in
+                */usb[0-9]*/*) TRAN=usb ;;
+                */nvme/*) TRAN=nvme ;;
+                */mmc_host/*) TRAN=mmc ;;
+                */ata[0-9]*/*) TRAN=sata ;;
+            esac
+            MMC_TYPE=""
+            case "$NAME" in
+                mmcblk*) MMC_TYPE=$(readfile "$dev/device/type") ;;
+            esac
+            emit disk "\"source\":\"sysfs\",\"name\":$(js "$NAME"),\"size_sectors\":$(jn "$(readfile "$dev/size")"),\"rota\":$(jn "$(readfile "$dev/queue/rotational")"),\"rm\":$(jn "$(readfile "$dev/removable")"),\"tran\":$(js "$TRAN"),\"model\":$(js "$(readfile "$dev/device/model")"),\"mmc_type\":$(js "$MMC_TYPE")"
+        done
+        ;;
+esac
 
 # ---------------------------------------------------------------- exports
 if [ -r /etc/exports ]; then

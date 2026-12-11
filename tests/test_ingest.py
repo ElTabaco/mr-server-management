@@ -74,7 +74,9 @@ def test_survey_lines_become_facts_and_other_lines_are_counted():
         "interface-without-address": 1,
         "service": 1,
         "listen": 1,
+        "excluded-disk": 1,  # P2-D8: the RAID device md2 of the lsblk line
     }
+    assert [d["name"] for d in parsed.facts["disks"]] == ["sda", "sdb", "sdc"]
     assert parsed.ref == f"survey:{GAMMA}@2026-01-08T12:00:00Z"
     vols = {v["mount"]: v for v in parsed.facts["storage"]}
     assert set(vols) == {"/", "/srv/export/example"}

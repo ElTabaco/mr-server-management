@@ -223,5 +223,6 @@ def test_p2d7_r12_runbook_has_the_release_upgrade_order_and_data_model_names_000
         "by hand",
     ):
         assert word in section, word
-    assert "`0006_<name>.sql`" in _text("data-model.md")
-    assert "`0005_<name>.sql`" not in _text("data-model.md")
+    # P2-D8: 0006 exists now, so the recipe names the next free number
+    assert "`0007_<name>.sql`" in _text("data-model.md")
+    assert "`0006_<name>.sql`" not in _text("data-model.md")

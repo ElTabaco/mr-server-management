@@ -278,7 +278,7 @@ def test_every_import_fact_of_the_dataset_is_carried_by_a_source_file():
 
 def test_survey_jsonl():
     rows = [json.loads(r) for r in text("survey.jsonl").splitlines()]
-    assert rows and all(r["format"] == "msm-survey/2" and r["host"] == "mr-gamma-nas" for r in rows)
+    assert rows and all(r["format"] == "msm-survey/3" and r["host"] == "mr-gamma-nas" for r in rows)
     # B16:s1: the shape of a real survey/host-survey.sh run (script order, its keys, ip as ADDRESS/PREFIX,
     # loopback and virtual interfaces included, storage = mount/fs/size_mb, exports as separate lines)
     kinds = [r["kind"] for r in rows]
@@ -288,6 +288,7 @@ def test_survey_jsonl():
         *["interface"] * 6,
         "storage",
         "storage",
+        "lsblk",  # P2-D8: the lsblk -J -b -d document, one line
         "export",
         "service",
         "listen",
@@ -303,7 +304,22 @@ def test_survey_jsonl():
     assert all(set(r["facts"]) == {"mount", "fs", "size_mb"} for r in rows[8:10])
     gamma = HOSTS["mr-gamma-nas"]["storage"][0]
     assert rows[9]["facts"]["mount"] == gamma["mount"]
-    assert rows[10]["facts"] == {"path": gamma["mount"], "rule": gamma["export_rule"]}
+    assert rows[11]["facts"] == {"path": gamma["mount"], "rule": gamma["export_rule"]}
+    assert set(rows[10]["facts"]) == {"blockdevices", "mmc_types"}
+    from msm_inventory.ingest import survey
+
+    assert survey.parse(text("survey.jsonl"), "mr-gamma-nas").facts["disks"] == DATASET["survey"]["disks"]
+
+
+def test_dataset_hosts_carry_disks():
+    """P2-D8: population data - every host has a disk list; gamma's comes from notes (nominal sizes, no device
+    names), alpha's from a survey; the dataset survey section holds the disks of survey.jsonl."""
+    assert all(isinstance(h["disks"], list) for h in DATASET["hosts"])
+    gamma = HOSTS["mr-gamma-nas"]["disks"]
+    assert [d.get("size_bytes") for d in gamma] == [4 * 10**12, 4 * 10**12, 500 * 10**9]
+    assert all("name" not in d and {s["kind"] for s in d["sources"].values()} == {"notes"} for d in gamma)
+    assert [d["kind"] for d in HOSTS["mr-alpha-server"]["disks"]] == ["nvme"]
+    assert len(DATASET["survey"]["disks"]) == 3
 
 
 def test_no_secret_shaped_values_in_any_fixture():

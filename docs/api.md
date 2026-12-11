@@ -39,7 +39,7 @@ database is touched; values are never echoed); 404 `{"error": "host-not-found"}`
 | `GET /v1/hosts[?group=&entity_type=]`, `GET /v1/hosts/{name}` | ro | hosts (by name or alias) |
 | `POST /v1/hosts` | rw | create: LOCKED + an `add` audit row; artifact entries `lock_registry` + `server_groups` always, `ssh_config` with an SSH access, `ssh_sudo` with a `sudo_secret_ref`; sort_order = group max + 10 |
 | `PUT` / `PATCH /v1/hosts/{name}` | rw | change fields; any `lock` key -> 422; an alias change -> 422 `use-rename`; a group change renumbers sort_order; access changes add/remove artifact entries (B7-D1) |
-| `PUT /v1/hosts/{name}/facts` | rw | hardware / os / storage / interfaces in ONE transaction (survey ingest) |
+| `PUT /v1/hosts/{name}/facts` | rw | hardware / os (merged), storage / disks (each a full-list replace; 0.2.0: `disks` = `[{name, model, size_bytes > 0, kind: ssd\|hdd\|nvme\|sd\|emmc\|usb\|unknown, transport, rotational: bool, sources?}]`, a device name at most once) / interfaces in ONE transaction (survey ingest, notes fill); anything else 422 `invalid-facts` |
 | `POST /v1/hosts/{name}/rename` | rw | rename (below) |
 | `DELETE /v1/hosts/{name}[?force=true]` | rw | delete (below) |
 | `GET /v1/mentions?term=` | rw | every record naming a term: `[{table, row, field, kind: structured / free_text / history}]` |

@@ -59,6 +59,7 @@ and only when the file's tables list that host; other `###` headings are not hos
 | Fact (A2) | Path |
 |-----------|------|
 | Storage volumes and exports | the survey (`storage` / `export` lines); a value the survey cannot see is an owner gap (section 5) |
+| Physical disks, filesystem sizes from notes (0.2.0) | the survey (`lsblk` / `disk` lines); for a host the survey cannot reach, a reviewed `PUT /v1/hosts/HOST/facts` body with `disks` / `storage` and a `notes` source per value citing the line (`vault:<file>#<host>:L<n>`), e.g. `{"disks": [{"size_bytes": 4000000000000, "kind": "hdd", "rotational": true, "sources": {...}}]}` - a nominal size, no device name. A notes size like `/data 8.1 G` (df) is a FILESYSTEM (`storage`), a label like `476.9 GB NVMe` (lsblk) a DISK |
 | IP / ifname of a non-primary interface | the survey; or `inventory set HOST --file nics.json --source vault:...#<host>:L<n>` with the full `interfaces` list |
 | Services, MetalLB endpoints | `inventory service add NAME host=HOST kind=k8s-app ... lb_ip=<address> --source vault:...#<host>:L<n>` after the owner's review (one command per service, citing the line) |
 
@@ -77,9 +78,10 @@ Only for what section 1-3 left open, one host at a time:
 1. The owner unlocks the host for the survey task (G16); the survey runs read-only (`ssh HOST sh -s -- NAME <
    survey/host-survey.sh > FILE`, NAME = the inventory name every line is labelled with; stdout only, no sudo,
    nothing changed on the host); the host is relocked right after, before anything is ingested.
-   ADB devices: `survey/adb-survey.sh SERIAL NAME > FILE`. Only files of the current scripts (`msm-survey/2`,
-   0.1.1+) are ingested: a `msm-survey/1` file (older scripts: `cpu_cores` counted logical CPUs) is refused with
-   `survey the host again` - re-survey, never edit the format line.
+   ADB devices: `survey/adb-survey.sh SERIAL NAME > FILE`. Only files of the current scripts (`msm-survey/3`,
+   0.2.0+) are ingested: a `msm-survey/2` file (0.1.1 scripts: no disks) or `msm-survey/1` file (older scripts:
+   `cpu_cores` counted logical CPUs) is refused with `survey the host again` - re-survey, never edit the format
+   line.
 2. `inventory survey-ingest HOST FILE --dry-run` - the file is checked strictly first (size, line length, types,
    `line N: <rule>`, never a value), then the identity (P2-D7 B1, R5): the label is only the caller's word, so
    the stored primary IP must be among the addresses of the surveyed NON-virtual interfaces (each interface
@@ -115,6 +117,21 @@ Only for what section 1-3 left open, one host at a time:
   line(s): L<n> (<reason>)` - the line number, never the value; look the line up in the file and remove the
   secret there. A flagged hardware or os value still refuses the file. A broadcast link address
   (`ff:ff:ff:ff:ff:ff`) is no MAC.
+- Disks (P2-D8, 0.2.0): host-survey.sh prints ONE `lsblk` line - the `lsblk -J -b -d -e 1,7` document (ram and
+  loop devices left out) plus the SD/MMC type of every mmcblk device - or, without lsblk, one `disk` line per
+  `/sys/block` device (size in 512-byte sectors, rotational, removable, model, the transport from the device
+  path). adb-survey.sh prints the eMMC (`/sys/block/mmcblk0` size and `device/type`) and `storage` lines of
+  `/data`, `/system` and `/cache` (`df -k`, KiB; the filesystem type from `/proc/mounts`; `/system` may show as `/`
+  on system-as-root devices). A device that is no physical disk (loop, ram, zram, dm-, md RAID, sr, nbd,
+  mtdblock, mmcblk boot/RPMB, `synoboot`, a removable device without a size) is counted as `excluded-disk`;
+  a disk entry with a secret-shaped value is skipped (`flagged-disk`). kind: `nvme`, `sd` / `emmc` (mmcblk by
+  its type), `usb` (removable on USB), else `hdd` / `ssd` by rotational, `unknown`. The disk list is written as
+  ONE replace: a first survey sets every disk; a stored list whose values are ALL notes-sourced is replaced by
+  the measured disks (`set disks = [...] (was [...])` in the dry-run, A9) - when a measured kind differs from
+  the kind of the paired notes disk (same transport, nearest size; a USB bridge reports an SSD as rotational)
+  that is a conflict and the notes kind stays unless `--prefer survey`; otherwise disks are matched by device
+  name (a new device is added, a different value is a conflict, a disk the survey did not see stays). A
+  survey without any disk line changes no disk (SELinux may hide them on Android).
 - Hardware conventions (P2-D7): `hardware.cpu_cores` = PHYSICAL cores (lscpu sockets x cores per socket, or
   per cluster on ARM), `hardware.cpu_threads` = LOGICAL CPUs (processor lines, `nproc`); `hardware.cpu` = lscpu
   `Model name` (ARM: `Cortex-A72`, ...), else `/proc/cpuinfo` `model name`; `hardware.model` = DMI product_name,

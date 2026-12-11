@@ -1,7 +1,7 @@
 # Data model (plan 1.2-1.5; D6, D7, A1, A2, s5)
 
 PostgreSQL 18, database `msm`. Tables live in `public`, the read-only Grafana views in `reporting`. Versioned
-SQL migrations `migrations/0001_core.sql` ... `0004_roles_reporting.sql` (applied by `python -m msm_api.migrate`,
+SQL migrations `migrations/0001_core.sql` ... `0006_disks_sizes.sql` (applied by `python -m msm_api.migrate`,
 advisory lock, one transaction per file, checksum per file in `schema_migrations`). Migrations are frozen from
 the first deployment on: every later change is a new numbered file ([decisions](decisions.md#b17-follow-ups-t52-carries-these-into-the-runbook)).
 
@@ -32,7 +32,8 @@ are stored as `*_text` next to the parsed value.
 | `doc_link` | host_id or group_id, kind, target, title |
 | `hardware` | host_id PK, vendor, model, cpu, cpu_cores (PHYSICAL cores), cpu_threads (LOGICAL CPUs, 0005), memory_mb, gpu, arch, attributes, sources |
 | `os_info` | host_id PK, os_name (the distro NAME only, e.g. `Ubuntu`), os_version (e.g. `24.04`), kernel, arch, attributes, sources |
-| `storage_volume` | host_id, mount, fs, size, export_rule, purpose, sources |
+| `storage_volume` | host_id, mount, fs, size_bytes, export_rule, purpose, sources - a MOUNTED filesystem (df size) |
+| `disk` | host_id, ord, name (kernel device name, null for a notes value), model, size_bytes (> 0 or null), kind (`ssd`, `hdd`, `nvme`, `sd`, `emmc`, `usb`, `unknown`), transport, rotational, attributes, sources - a PHYSICAL disk (0006, P2-D8) |
 | `service` | name UQ, kind FK entity_type, host_id NULL, namespace, argo_app, endpoint_url, lb_ip, port, protocol, repo_url, status, sources |
 | `event` | host_id NULL, at_text, at, kind, action, detail, task, source, ord |
 | `llm_server` | host_id PK, record_name UQ (the servers.yaml key), typed fields (model, quantization, backend, context, endpoint, objective, state, llm_active, workload_lock, authorized_workload, lock_owner, lock_reason, ...), checklist jsonb, layout jsonb, revision, sort_order |
@@ -56,7 +57,11 @@ exception belongs to H). `msm_inventory/lanes.py` is the single implementation.
 
 Seeded by 0001: hosts `server`, `nas`, `device`, `adb-device`; services `k8s-app`, `http-endpoint`,
 `llm-endpoint`. `required_facts` drives the gap report (`hardware.cpu`, `hardware.memory_mb`, `os.os_name`,
-`os.kernel`, `os.os_version`, `interface.mac`, `storage>=1`). The initial import sets `entity_type = server` for
+`os.kernel`, `os.os_version`, `interface.mac`, `storage>=1`; since 0006 also `disk>=1` and `storage.size_bytes`
+for `server` and `nas`). Entries: `hardware.<k>` / `os.<k>` (the column or attribute k is set), `interface.<k>`
+(ANY interface has k), `storage.<k>` (EVERY volume has k; a host without volumes is reported by `storage>=N`),
+`storage>=N`, `disk>=N` (at least N rows), `service.<k>` (never missing). SQL `reporting.gaps` and Python
+`msm_inventory/gaps.py` implement the same rules (parity test). The initial import sets `entity_type = server` for
 every host because no source format carries a type (T23-FFIX-1); population sets the real type and `inventory
 gaps` lists the missing facts until then. An import snapshot carries `entity_types: []`: the catalogue is the
 migration seed, maintained by the owner, and `--replace` never deletes seeded types (T24B-FFIX-1).
@@ -65,7 +70,7 @@ Recipe for a new kind of record or field:
 
 1. A new fact of an existing table: put it under `attributes.<key>` (with a source) - no migration needed.
 2. A new entity kind: `POST /v1/entity-types {name, applies_to, description, required_facts}`.
-3. A new typed column or table: a NEW numbered migration (`0006_<name>.sql`; the last one is 0005) that creates the column/table with
+3. A new typed column or table: a NEW numbered migration (`0007_<name>.sql`; the last one is 0006) that creates the column/table with
    its constraints in the same file, adds it to the `msm_reject_secrets` trigger list and the provenance trigger
    when it holds facts, extends `reporting.*` when Grafana should see it; then `snapshot.py`, the API models and
    `docs/data-model.md`. Existing tests must stay green (migration rule c2-a5).
@@ -114,7 +119,7 @@ blank or ends in whitespace (reachable only through an API import body) refuses 
 
 ## Provenance (A2)
 
-Fact tables (`hardware`, `os_info`, `network_interface`, `storage_volume`, `service`) carry
+Fact tables (`hardware`, `os_info`, `network_interface`, `storage_volume`, `disk`, `service`) carry
 `sources jsonb` = `{<column or attribute key>: {kind, ref, at}}`, kind in `import`, `notes`, `survey`, `owner`,
 `api`, `derived`. Trigger `msm_require_sources` (0001): on INSERT every non-null fact and every attribute key
 needs a source; on UPDATE every changed value needs a source entry distinct from the old one (a re-stamped `at`
@@ -130,9 +135,35 @@ send its own entry of any kind for a new or changed value (c2-e5, B7-N4). Refs: 
 is `survey` to `cpu_threads` with its source entry unchanged (`cpu_cores` becomes null for those rows). Values
 from notes, owner, import, api or derived sources were written as physical cores and stay (a row whose
 `cpu_threads` is already set is never moved: a second run by hand changes nothing). The survey now reports both,
-in the `msm-survey/2` format; `survey-ingest` refuses `msm-survey/1` files, whose `cpu_cores` were logical CPUs
-and would undo the move. Apply 0005 only through the `migrate` initContainer, after a fresh backup; there is no
+(`msm-survey/2` in 0.1.1, `msm-survey/3` since 0.2.0); `survey-ingest` refuses `msm-survey/1` files, whose
+`cpu_cores` were logical CPUs and would undo the move. Apply 0005 only through the `migrate` initContainer, after a fresh backup; there is no
 down migration ([deploy runbook](deploy-runbook.md#upgrade-a-released-version)). `hardware.model` on Lenovo machines is `<product_version> (<product_name>)` (owner form).
+
+## RAM and disks (0006, P2-D8)
+
+`hardware.memory_mb` is the measured usable RAM (MemTotal), not the nominal size: a 2 GB board reports about
+1.8 GiB. `storage_volume` stays the mounted-filesystem record (df sizes; a notes value like `/data 8.1 G` is a
+filesystem size). The new table `disk` holds PHYSICAL disks: from the survey (`lsblk -J -b -d`, else
+`/sys/block`; the adb survey reads the eMMC) or from notes/owner values (nominal size, no device name). Not a
+disk: loop, ram, zram, dm-, md (RAID), sr, nbd, mtdblock, the eMMC boot/RPMB areas, the Synology `synoboot`
+flash and removable devices without a size. No serial numbers are stored. Triggers: `msm_touch`,
+`msm_require_sources('id', 'host_id', 'ord')`, `msm_reject_secrets` (0006 creates them; 0003's loop covered only
+the tables that existed then). A device name is unique per host. The snapshot stays `msm-snapshot/2` with the
+additive host list `disks` (an older lib never validates an export). Survey re-runs: a disk list whose sources
+are all `notes` is replaced by the measured disks (A9); a measured kind that differs from the notes kind of the
+paired disk is a conflict and the notes kind stays unless `--prefer survey` (USB bridges report SSDs as
+rotational).
+
+Cell text (`msm_inventory/sizes.py`, shared by `Server-Groups.md`, `inventory list hosts` and - as a
+parity-tested SQL copy - `reporting.hardware`): RAM below 1024 MiB as `457 MiB`, else GiB with one decimal
+(`14.4 GiB`); Disk = the disks grouped by their size text, largest first, decimal units (`2x 4 TB + 500 GB`):
+whole GB below 1000 GB, TB with at most one decimal above, whole MB below 1 GB; a disk without a size is `?`;
+`-` (null) without a value. Rounding is half up on the exact integer.
+
+`Server-Groups.md`: `RAM` and `Disk` are reserved DERIVED vault columns (like Host / IP / User): never stored in
+`vault_row.cells` (the builder drops them), rendered only for a group whose vault columns name them - the owner
+adds them after `User` with `PUT /v1/groups/<g>` once the 0.2.0 lib is installed, so the lib upgrade itself
+renders byte-identical files.
 
 ## Secret guard (0003, D7)
 
@@ -172,7 +203,11 @@ consumer's parser before the atomic write.
 
 Views: `reporting.hosts`, `reporting.groups`, `reporting.lock_state`, `reporting.lock_audit_recent`,
 `reporting.services`, `reporting.events_recent`, `reporting.llm_servers`, `reporting.exceptions`,
-`reporting.backup_runs`, `reporting.gaps`. Passwords are set as SCRAM-SHA-256 verifiers computed by the migrate
+`reporting.backup_runs`, `reporting.gaps`, and since 0006 `reporting.hardware` (one row per host: cpu, memory_mb,
+`ram` text, `ram_source`, `disk_count`, `disk_bytes`, `disks` text, `disk_source`, `storage_count`,
+`storage_bytes`, `storage_source`; source columns = the source kinds, e.g. `notes, survey`), `reporting.disks`
+(one row per disk, with its `size` text and `source`) and `reporting.storage` (one row per volume, `source` =
+the kind of the size's source, else of the row's other values); SELECT for `msm_grafana`. Passwords are set as SCRAM-SHA-256 verifiers computed by the migrate
 runner (never sent in clear).
 `msm_app` and `msm_grafana` log in with `jit=off`, and `msm_find_mentions` / `msm_force_delete_host` pin
 `SET jit = off`: the per-column mention queries plan above `jit_above_cost` on these small tables, and the
@@ -182,6 +217,6 @@ image's LLVM JIT then spends seconds compiling (seen in CI: the CLI's 5 s reques
 
 The contract between import builder, API, export and generators (`GET /v1/export`): `{format, settings,
 artifact_texts[], entity_types[], groups[], hosts[{..., aliases[], interfaces[], access[], ssh_options[],
-artifacts{}, lock{}, hardware, os, storage[], llm, vault_row, doc_links[], events[], sources{}}], services[],
+artifacts{}, lock{}, hardware, os, storage[], disks[] (0.2.0), llm, vault_row, doc_links[], events[], sources{}}], services[],
 lock_exceptions[{id, fields{}, field_order[], lanes[], sort_order}], lock_audit[]}`. LLM leaves that YAML would
 load as non-JSON types are tagged (`{"$yaml": "date" | "timestamp" | "float", "v": ...}`).

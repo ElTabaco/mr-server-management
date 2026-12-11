@@ -293,7 +293,8 @@
      "ref": "import:server_groups",
      "at": "2026-01-01T00:00:00Z"
     }
-   }
+   },
+   "disks": []
   },
   {
    "name": "mr-beta-server",
@@ -882,7 +883,8 @@
      "ref": "import:server_groups",
      "at": "2026-01-01T00:00:00Z"
     }
-   }
+   },
+   "disks": []
   },
   {
    "name": "mr-delta-server",
@@ -1138,7 +1140,8 @@
      "ref": "import:server_groups",
      "at": "2026-01-01T00:00:00Z"
     }
-   }
+   },
+   "disks": []
   },
   {
    "name": "mr-epsilon-device",
@@ -1259,7 +1262,8 @@
      "ref": "import:server_groups",
      "at": "2026-01-01T00:00:00Z"
     }
-   }
+   },
+   "disks": []
   },
   {
    "name": "mr-eta-device",
@@ -1390,7 +1394,8 @@
      "ref": "import:ssh_config",
      "at": "2026-01-01T00:00:00Z"
     }
-   }
+   },
+   "disks": []
   },
   {
    "name": "mr-gamma-nas",
@@ -1494,7 +1499,8 @@
      "ref": "import:server_groups",
      "at": "2026-01-01T00:00:00Z"
     }
-   }
+   },
+   "disks": []
   },
   {
    "name": "mr-zeta-device",
@@ -1584,7 +1590,8 @@
      "ref": "import:server_groups",
      "at": "2026-01-01T00:00:00Z"
     }
-   }
+   },
+   "disks": []
   }
  ],
  "services": [

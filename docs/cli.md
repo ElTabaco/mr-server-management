@@ -30,7 +30,7 @@ refused (locked, mentions, 403/409), `4` offline (API unreachable; writes refuse
 
 | Command | What |
 |---|---|
-| `inventory list hosts\|groups\|services\|exceptions [--group G] [--json]` | tables or JSON |
+| `inventory list hosts\|groups\|services\|exceptions [--group G] [--json]` | tables or JSON; hosts: `NAME GROUP STATE IP ENTITY_TYPE RAM DISK` (0.2.0; RAM / DISK as in `Server-Groups.md`, e.g. `14.4 GiB`, `2x 4 TB + 500 GB`; `-` unknown, `null` in `--json`) |
 | `inventory get HOST` | one host (name or alias) as JSON |
 | `inventory export [--out FILE] [--allow-stale]` | the whole inventory (`msm-snapshot/2`); offline, `--out` writes the cache only with `--allow-stale` (STALE) |
 | `inventory mentions TERM` | every record naming TERM (rw token) |
@@ -66,7 +66,7 @@ live artifact (all equal = the files are exactly what the database renders).
 |---|---|
 | `inventory extract-notes --vault FILE [--skills DIR] --out proposals.json` | structured notes -> `msm-proposals/1`; secret-looking lines are skipped (line numbers printed) |
 | `inventory ingest proposals.json [--dry-run] [--select ID...]` | write reviewed proposals with their sources; always dry-run first |
-| `inventory survey-ingest HOST FILE [--dry-run] [--prefer survey]` | `msm-survey/2` lines of one host -> one `PUT /v1/hosts/HOST/facts`; refused (exit 2, nothing written) for a `msm-survey/1` file (scripts before 0.1.1) and unless the stored primary IP is among the addresses of the surveyed non-virtual interfaces and a stored `device_hostname` equals the surveyed one (P2-D7 B1, R5; an identity resting on the IP alone prints a `notice:`); skipped lines are listed as `L<n> (<reason>)`, never by value; conflicts reported, overwritten only with `--prefer survey` (every conflict of the file); per-field choices: `ingest proposals.json --select` ([population](population.md) section 4) |
+| `inventory survey-ingest HOST FILE [--dry-run] [--prefer survey]` | `msm-survey/3` lines of one host -> one `PUT /v1/hosts/HOST/facts` (hardware, os, storage, disks as one list replace, interfaces); refused (exit 2, nothing written) for a `msm-survey/1` or `msm-survey/2` file (scripts before 0.2.0) and unless the stored primary IP is among the addresses of the surveyed non-virtual interfaces and a stored `device_hostname` equals the surveyed one (P2-D7 B1, R5; an identity resting on the IP alone prints a `notice:`); skipped lines are listed as `L<n> (<reason>)`, never by value; conflicts reported, overwritten only with `--prefer survey` (every conflict of the file); per-field choices: `ingest proposals.json --select` ([population](population.md) section 4); a disk list of notes values only is replaced by the measured disks (`set disks = ...`) |
 
 Procedure: [population](population.md).
 
@@ -106,6 +106,12 @@ blank or ends in whitespace cannot survive the markdown cell and refuses the ren
 `--overwrite-hand-edits`). Known limit: `--overwrite-hand-edits`
 cannot repair a block whose body is no longer a table - fix such a block by hand (restore the marker lines and a
 table body, or delete the block and its markers so the group's section gets a fresh block), then regenerate.
+RAM and Disk columns (0.2.0, P2-D8): `RAM` and `Disk` are derived like Host / IP / User (from `hardware.memory_mb`
+and the host's disks, e.g. `9.6 GiB` and `2x 4 TB + 500 GB`, `-` unknown; never read from the stored cells) and
+appear only in a group whose vault columns name them. Enable them per group AFTER the 0.2.0 lib upgrade (so the
+upgrade's `generate all --out-dir` + `cmp` check stays equal): `PUT /v1/groups/<g>` with `vault.columns` =
+`["Host", "IP", "User", "RAM", "Disk", ...the group's other columns]`; the next generation (or `msm-lock-sync`)
+rewrites only that group's block.
 
 Every write is atomic (`msm_inventory/atomic.py`): symlinks and non-regular targets refused, tmp file in the same
 directory, fsync, mode/owner kept, backup to `state_dir/backups/<artifact>/` (`backups/` and every

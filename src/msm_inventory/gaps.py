@@ -3,20 +3,23 @@
 compute(doc, host=None) -> [{host, entity_type, gap, fact}] sorted by host, gap, fact, for an msm-snapshot/2
 document whose `entity_types` carry the catalogue (the database export does):
 - gap "missing": a required_facts entry of the host's entity type that the host lacks - the reporting.gaps
-  rule (0004): hardware.<k> / os.<k> = the column is null and attributes has no key k; interface.<k> = no
-  interface with column k set or attribute k; storage>=N = fewer than N volumes; anything else (service.<k>)
-  is never missing.
+  rule (0004, 0006): hardware.<k> / os.<k> = the column is null and attributes has no key k; interface.<k> =
+  no interface with column k set or attribute k; storage>=N = fewer than N volumes; storage.<k> (P2-D8) = a
+  volume without column k or attribute k (a host without volumes: storage>=N reports it); disk>=N (P2-D8) =
+  fewer than N disks; anything else (service.<k>) is never missing. tests/test_gaps_parity.py keeps both
+  equal.
 - gap "unsourced": a set value without a provenance entry (sources.fact_keys): host facts and attributes as
   `<key>`, hardware/os as `hardware.<key>` / `os.<key>`, interfaces as `interface[<ifname|ip|#n>].<key>`,
-  storage volumes as `storage[<#n>].<key>`. The database refuses these in the fact tables
-  (msm_require_sources) but not in host; an imported or hand-made document may have them anywhere.
+  storage volumes as `storage[<#n>].<key>`, disks as `disk[<name|#n>].<key>`. The database refuses these in
+  the fact tables (msm_require_sources) but not in host; an imported or hand-made document may have them
+  anywhere.
 Open conflicts (plan 1.9) have no stored form yet: survey-ingest reports them when it runs.
 """
 
 from __future__ import annotations
 
 from msm_inventory import sources
-from msm_inventory.snapshot import HW_KEYS, OS_KEYS, STORAGE_KEYS
+from msm_inventory.snapshot import DISK_KEYS, HW_KEYS, OS_KEYS, STORAGE_KEYS
 
 __all__ = ["compute"]
 
@@ -37,6 +40,10 @@ def _missing(host: dict, fact: str) -> bool:
         return not any(_present(n, key) for n in host.get("interfaces") or [])
     if fact.startswith("storage>="):
         return len(host.get("storage") or []) < int(fact[len("storage>=") :])
+    if kind == "storage":  # P2-D8: EVERY volume has it (no volume: storage>=N answers)
+        return not all(_present(v, key) for v in host.get("storage") or [])
+    if fact.startswith("disk>="):
+        return len(host.get("disks") or []) < int(fact[len("disk>=") :])
     return False
 
 
@@ -56,6 +63,8 @@ def _host_unsourced(host: dict) -> list[str]:
         out += _unsourced(f"interface[{label}].", nic, sources.NIC_FACTS)
     for i, vol in enumerate(host.get("storage") or []):
         out += _unsourced(f"storage[#{i}].", vol, STORAGE_KEYS)
+    for i, disk in enumerate(host.get("disks") or []):
+        out += _unsourced(f"disk[{disk.get('name') or f'#{i}'}].", disk, DISK_KEYS)
     return out
 
 

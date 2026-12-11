@@ -10,8 +10,10 @@ Each group's table is ONE generated block, in the marker form of the T58B fixtur
     | <host> | <ip> | <user> | ... |    hosts with an artifacts.server_groups entry, by (sort_order, name)
     <!-- msm:end group=<g> -->
 
-Cells: Host = host name, IP = primary interface IP, User = the ssh option User, other columns =
-vault_row.cells; a missing value renders as "-". IP and User carry their vault note (P2-D5, msm_inventory.
+Cells: Host = host name, IP = primary interface IP, User = the ssh option User, RAM = hardware.memory_mb and
+Disk = the host's disks (P2-D8, msm_inventory.sizes: '14.4 GiB', '2x 4 TB + 500 GB'; derived, never from the
+stored cells; shown only where the group's vault columns name them), other columns = vault_row.cells; a
+missing value renders as "-". IP and User carry their vault note (P2-D5, msm_inventory.
 vault_notes): vault_row.cells['IP' / 'User'] holds the verbatim text after the value, rendered as
 '<value> <note>' ('- <note>' without a value). Every cell is check_markdown_cell'ed (single line, no
 `<!--` / `-->`) and escaped (backslash doubled, `|` -> `\\|`).
@@ -42,7 +44,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 
-from msm_inventory import atomic, vault_notes
+from msm_inventory import atomic, sizes, vault_notes
 from msm_inventory import validate as v
 from msm_inventory.generators import RenderError
 from msm_inventory.parsers import server_groups as parser
@@ -52,6 +54,10 @@ __all__ = ["DEFAULT_COLUMNS", "HandEditError", "LegacyTableDiffers", "Rendered",
 __all__ += ["render_server_groups", "write_server_groups"]
 
 DEFAULT_COLUMNS = ["Host", "IP", "User", "Access", "Role/Status"]
+# P2-D8 (A3): reserved derived columns - rendered from the database only when a group's vault columns name
+# them (owner: after `User`), never read from vault_row.cells; not in DEFAULT_COLUMNS, so the 0.1.x output
+# stays unchanged.
+SIZE_COLUMNS = ("RAM", "Disk")
 MISSING = "-"
 _BAD_INTRO_START = ("|", "#", " ", "\t")
 
@@ -138,6 +144,8 @@ def _rows(snapshot: dict, name: str, columns: list[str]) -> list[dict]:
                 raise RenderError(f"group {name}: a vault {col} note must not be blank or end in whitespace")
         cells |= {col: vault_notes.join_cell(values[col], cells.get(col)) for col in vault_notes.NOTE_COLUMNS}
         cells["Host"] = h["name"]
+        cells["RAM"] = sizes.format_ram((h.get("hardware") or {}).get("memory_mb"))
+        cells["Disk"] = sizes.format_disks(h.get("disks"))
         rows.append({c: MISSING if cells.get(c) in (None, "") else cells[c] for c in columns})
     return rows
 

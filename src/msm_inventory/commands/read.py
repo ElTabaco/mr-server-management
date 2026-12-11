@@ -1,6 +1,9 @@
 """Read commands (plan 1.8): list hosts|groups|services|exceptions [--group G] [--json], get HOST,
 export [--out FILE], mentions TERM.
 
+list hosts: NAME GROUP STATE IP ENTITY_TYPE RAM DISK (P2-D8; RAM / DISK as in Server-Groups.md, msm_inventory.
+sizes; '-' = unknown in the table, null in --json).
+
 list / get / export read the snapshot (GET /v1/export) - offline they use the cache with a STALE notice
 (exit 0); export --out refuses a STALE snapshot (exit 4) unless --allow-stale (B11:c2).
 get takes a name or an alias; unknown -> exit 1. export --out writes atomically (never a live path).
@@ -11,7 +14,7 @@ from __future__ import annotations
 
 import json
 
-from msm_inventory import atomic
+from msm_inventory import atomic, sizes
 
 __all__ = ["register"]
 
@@ -52,6 +55,8 @@ def _rows(doc: dict, what: str, group: str | None) -> list[dict]:
                 "state": (h.get("lock") or {}).get("state") or "LOCKED",
                 "ip": _ip(h),
                 "entity_type": h.get("entity_type"),
+                "ram": sizes.format_ram((h.get("hardware") or {}).get("memory_mb")),  # P2-D8
+                "disk": sizes.format_disks(h.get("disks")),
             }
             for h in hosts.values()
             if group is None or h.get("group") == group
