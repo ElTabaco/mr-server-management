@@ -4,8 +4,12 @@
 # Run ON the host: `ssh HOST sh -s -- NAME < host-survey.sh`. NAME (optional $1, like adb-survey.sh's HOST) is
 # the inventory name every line is labelled with; without it the label is `uname -n`. `uname -n` is always
 # reported as os.device_hostname: survey-ingest proves the identity from it and the surveyed addresses
-# (P2-D7 B1). Prints msm-survey/1 JSON lines on stdout:
-#   {"format":"msm-survey/1","host":H,"at":UTC,"kind":K,"facts":{...}}
+# (P2-D7 B1). Prints msm-survey/2 JSON lines on stdout:
+#   {"format":"msm-survey/2","host":H,"at":UTC,"kind":K,"facts":{...}}
+# msm-survey/2 (0.1.1, P2-D7 R1): hardware cpu_cores = physical cores, cpu_threads = logical CPUs. survey-ingest
+# refuses msm-survey/1 files (scripts before 0.1.1: cpu_cores counted logical CPUs).
+# interface lines (R5): ip = the first IPv4 address/prefix, addrs = EVERY address/prefix of the interface
+# (IPv4 and IPv6, from `ip -o addr show dev IF`), used by survey-ingest as identity proof only.
 # P2-D7: os_name is the distro NAME only (version in os_version); hardware cpu_cores = PHYSICAL cores (lscpu
 # sockets x cores per socket/cluster, else cpuinfo physical ids x cpu cores), cpu_threads = logical CPUs
 # (cpuinfo processor lines, else nproc); cpu = lscpu 'Model name', else cpuinfo 'model name'; product = DMI
@@ -40,6 +44,18 @@ js() {
     printf '"%s"' "$(printf '%s' "$1" | tr -d '\000-\037' | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')"
 }
 
+# JSON array of strings from the lines of $1 ([] for none); each element as js
+jl() {
+    printf '['
+    SEP=""
+    printf '%s\n' "$1" | while IFS= read -r ITEM; do
+        [ -n "$ITEM" ] || continue
+        printf '%s%s' "$SEP" "$(js "$ITEM")"
+        SEP=","
+    done
+    printf ']'
+}
+
 # JSON integer or null
 jn() {
     case "$1" in
@@ -60,7 +76,7 @@ HOST=${1:-$DEVICE_HOSTNAME}
 AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 
 emit() {
-    printf '{"format":"msm-survey/1","host":%s,"at":%s,"kind":"%s","facts":{%s}}\n' \
+    printf '{"format":"msm-survey/2","host":%s,"at":%s,"kind":"%s","facts":{%s}}\n' \
         "$(js "$HOST")" "$(js "$AT")" "$1" "$2"
 }
 
@@ -162,10 +178,12 @@ if [ -d /sys/class/net ]; then
         IFNAME=${dev##*/}
         MAC=$(readfile "$dev/address")
         IP=""
+        ADDRS=""
         if has ip; then
-            IP=$(ip -o -4 addr show dev "$IFNAME" 2>/dev/null | awk '{ print $4 }' | head -n 1)
+            ADDRS=$(ip -o addr show dev "$IFNAME" 2>/dev/null | awk '$3 == "inet" || $3 == "inet6" { print $4 }')
+            IP=$(ip -o addr show dev "$IFNAME" 2>/dev/null | awk '$3 == "inet" { print $4 }' | head -n 1)
         fi
-        emit interface "\"ifname\":$(js "$IFNAME"),\"ip\":$(js "$IP"),\"mac\":$(js "$MAC")"
+        emit interface "\"ifname\":$(js "$IFNAME"),\"ip\":$(js "$IP"),\"mac\":$(js "$MAC"),\"addrs\":$(jl "$ADDRS")"
     done
 else
     emit interface '"ifname":null,"ip":null,"mac":null'

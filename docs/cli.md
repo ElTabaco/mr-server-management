@@ -66,7 +66,7 @@ live artifact (all equal = the files are exactly what the database renders).
 |---|---|
 | `inventory extract-notes --vault FILE [--skills DIR] --out proposals.json` | structured notes -> `msm-proposals/1`; secret-looking lines are skipped (line numbers printed) |
 | `inventory ingest proposals.json [--dry-run] [--select ID...]` | write reviewed proposals with their sources; always dry-run first |
-| `inventory survey-ingest HOST FILE [--dry-run] [--prefer survey]` | `msm-survey/1` lines of one host -> one `PUT /v1/hosts/HOST/facts`; refused (exit 2, nothing written) unless the stored primary IP is among the surveyed addresses and a stored `device_hostname` equals the surveyed one (P2-D7 B1); conflicts reported, overwritten only with `--prefer survey` (every conflict of the file); per-field choices: `ingest proposals.json --select` ([population](population.md) section 4) |
+| `inventory survey-ingest HOST FILE [--dry-run] [--prefer survey]` | `msm-survey/2` lines of one host -> one `PUT /v1/hosts/HOST/facts`; refused (exit 2, nothing written) for a `msm-survey/1` file (scripts before 0.1.1) and unless the stored primary IP is among the addresses of the surveyed non-virtual interfaces and a stored `device_hostname` equals the surveyed one (P2-D7 B1, R5; an identity resting on the IP alone prints a `notice:`); skipped lines are listed as `L<n> (<reason>)`, never by value; conflicts reported, overwritten only with `--prefer survey` (every conflict of the file); per-field choices: `ingest proposals.json --select` ([population](population.md) section 4) |
 
 Procedure: [population](population.md).
 

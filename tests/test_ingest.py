@@ -275,13 +275,15 @@ def test_b12_f1_service_set_port_null_drops_the_source_of_the_cleared_key(api, t
 
 
 def _fake_ip(tmp: Path, ifname: str) -> Path:
-    """An `ip` that answers `ip -o -4 addr show dev IF` like iproute2: ADDRESS/PREFIX in field 4."""
+    """An `ip` that answers `ip -o [-4] addr show dev IF` like iproute2: ADDRESS/PREFIX in field 4 (the device
+    is the last argument; P2-D7 R5: host-survey.sh reads every address family)."""
     bin_dir = tmp / "ipbin"
     bin_dir.mkdir()
     script = bin_dir / "ip"
     script.write_text(
         "#!/bin/sh\n"
-        'case "$6" in\n'
+        'for a in "$@"; do dev=$a; done\n'
+        'case "$dev" in\n'
         "  lo) echo '1: lo    inet 127.0.0.1/8 scope host lo\\       valid_lft forever' ;;\n"
         f"  {ifname}) echo '2: {ifname}    inet 192.0.2.30/24 brd 192.0.2.255 scope global {ifname}' ;;\n"
         "esac\n",
@@ -398,7 +400,7 @@ def test_survey_ingest_sends_one_write(api, tmp_path, monkeypatch):
 
 
 def _line(kind, facts, at="2026-01-08T12:00:00Z", host=GAMMA) -> str:
-    return json.dumps({"format": "msm-survey/1", "host": host, "at": at, "kind": kind, "facts": facts})
+    return json.dumps({"format": survey.FORMAT, "host": host, "at": at, "kind": kind, "facts": facts})
 
 
 OS_LINE = _line("os", {"os_name": "Debian"})

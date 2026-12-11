@@ -278,7 +278,7 @@ def test_every_import_fact_of_the_dataset_is_carried_by_a_source_file():
 
 def test_survey_jsonl():
     rows = [json.loads(r) for r in text("survey.jsonl").splitlines()]
-    assert rows and all(r["format"] == "msm-survey/1" and r["host"] == "mr-gamma-nas" for r in rows)
+    assert rows and all(r["format"] == "msm-survey/2" and r["host"] == "mr-gamma-nas" for r in rows)
     # B16:s1: the shape of a real survey/host-survey.sh run (script order, its keys, ip as ADDRESS/PREFIX,
     # loopback and virtual interfaces included, storage = mount/fs/size_mb, exports as separate lines)
     kinds = [r["kind"] for r in rows]
@@ -298,7 +298,7 @@ def test_survey_jsonl():
     hw = rows[1]["facts"]
     assert set(hw) == {"cpu", "cpu_cores", "cpu_threads", "memory_mb", "arch", "vendor", "product"}
     assert {k: hw[k] for k in DATASET["survey"]["hardware"]} == DATASET["survey"]["hardware"]
-    assert all(set(r["facts"]) == {"ifname", "ip", "mac"} for r in rows[2:8])
+    assert all(set(r["facts"]) == {"ifname", "ip", "mac", "addrs"} for r in rows[2:8])  # P2-D7 R5
     assert any(r["facts"]["ifname"] == "lo" for r in rows[2:8])
     assert all(set(r["facts"]) == {"mount", "fs", "size_mb"} for r in rows[8:10])
     gamma = HOSTS["mr-gamma-nas"]["storage"][0]

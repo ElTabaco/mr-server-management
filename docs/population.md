@@ -77,20 +77,28 @@ Only for what section 1-3 left open, one host at a time:
 1. The owner unlocks the host for the survey task (G16); the survey runs read-only (`ssh HOST sh -s -- NAME <
    survey/host-survey.sh > FILE`, NAME = the inventory name every line is labelled with; stdout only, no sudo,
    nothing changed on the host); the host is relocked right after, before anything is ingested.
-   ADB devices: `survey/adb-survey.sh SERIAL NAME > FILE`.
+   ADB devices: `survey/adb-survey.sh SERIAL NAME > FILE`. Only files of the current scripts (`msm-survey/2`,
+   0.1.1+) are ingested: a `msm-survey/1` file (older scripts: `cpu_cores` counted logical CPUs) is refused with
+   `survey the host again` - re-survey, never edit the format line.
 2. `inventory survey-ingest HOST FILE --dry-run` - the file is checked strictly first (size, line length, types,
-   `line N: <rule>`, never a value), then the identity (P2-D7 B1): the label is only the caller's word, so the
-   stored primary IP must be among the surveyed addresses and, when the host has a stored `device_hostname`,
-   the survey's `device_hostname` (`uname -n` on the host) must equal it (case-insensitive) - else `survey
-   refused: identity not proven: <reason>`, exit 2, nothing written. The plan and the conflicts are printed;
-   nothing is written.
+   `line N: <rule>`, never a value), then the identity (P2-D7 B1, R5): the label is only the caller's word, so
+   the stored primary IP must be among the addresses of the surveyed NON-virtual interfaces (each interface
+   line carries all its addresses in `addrs`, IPv6 included; docker0, cni0, tailscale0 and the other virtual
+   interfaces below prove nothing) and, when the host has a stored `device_hostname`, the survey's
+   `device_hostname` must equal it (case-insensitive) - else `survey refused: identity not proven: <reason>`,
+   exit 2, nothing written. `device_hostname` is `uname -n` on a host; on an ADB device it is `getprop
+   net.hostname`, else `settings get global device_name` - store the form the script reports. Without a stored
+   `device_hostname` the identity rests on the primary IP alone: `notice: identity rests on the primary IP
+   only ...` names the surveyed value; store it (`device_hostname` proposal, `--source owner:<date>`) to make
+   it a second proof. The plan and the conflicts are printed; nothing is written.
 3. `inventory survey-ingest HOST FILE` - writes in ONE request (one API transaction: a refusal leaves nothing
    written).
 
 - Each survey fact is compared with the stored value: absent -> written with the survey source; equal ->
   nothing; different -> `conflict <path>: stored <value> (<source kind>), survey <value>` and the stored value
   stays. Exit 1 while a conflict is open.
-- Interfaces: `ip -o -4 addr` prints ADDRESS/PREFIX - the prefix is dropped. Loopback (`lo`, 127.0.0.0/8),
+- Interfaces: `ip -o addr` prints ADDRESS/PREFIX - the prefix is dropped; `ip` is the first IPv4 address,
+  `addrs` every address (identity proof only, never stored). Loopback (`lo`, 127.0.0.0/8),
   virtual interfaces (veth, docker, br-, virbr, cni, flannel, cali, vxlan, tunl, kube-, lxc, podman, dummy,
   tun, tap, wg, tailscale, zt, cilium, nodelocaldns, and the tunnels sit, ip6tnl, gre) and interfaces without an
   address are not ingested; they are counted in `not ingested`. A surveyed address that is the stored primary
@@ -102,9 +110,11 @@ Only for what section 1-3 left open, one host at a time:
   directories as extra `df` lines of the same device) collapse to the device's shortest mount path (P2-D7 B3);
   pseudo filesystems such as proc, sysfs, tmpfs are skipped. `size_mb` is a positive integer or null - the
   ingest refuses 0: the script rounds the `df` KiB up to whole MiB (a filesystem below 1 MiB is 1 MiB), and a
-  filesystem that reports size 0 is listed without a size (null). A storage line with a secret-shaped value
-  is skipped and counted (`flagged-storage`), never printed; a flagged hardware or os value still refuses the
-  file.
+  filesystem that reports size 0 is listed without a size (null). A storage or export line with a
+  secret-shaped value is skipped and counted (`flagged-storage` / `flagged-export`) and listed as `skipped N
+  line(s): L<n> (<reason>)` - the line number, never the value; look the line up in the file and remove the
+  secret there. A flagged hardware or os value still refuses the file. A broadcast link address
+  (`ff:ff:ff:ff:ff:ff`) is no MAC.
 - Hardware conventions (P2-D7): `hardware.cpu_cores` = PHYSICAL cores (lscpu sockets x cores per socket, or
   per cluster on ARM), `hardware.cpu_threads` = LOGICAL CPUs (processor lines, `nproc`); `hardware.cpu` = lscpu
   `Model name` (ARM: `Cortex-A72`, ...), else `/proc/cpuinfo` `model name`; `hardware.model` = DMI product_name,

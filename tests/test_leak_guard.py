@@ -409,6 +409,7 @@ def test_check_no_real_values_allows_synthetic_and_placeholders(tmp_path):
         "doc 192.0.2.10 198.51.100.10 203.0.113.5 172.32.0.1 192.168.x.x <node-a-ip>\n"
         "mac 00:00:5e:00:53:01\n"
         "lo mac 00:00:00:00:00:00 (B16:s1: the loopback MAC of a real survey)\n"
+        "broadcast ff:ff:ff:ff:ff:ff (P2-D7 R13: no device's address)\n"
         "nas nasName.local and threading.local()\n"
         "MR_ALPHA_SUDO_PASSWORD MR_DELTA_SSH_PASSWORD EXAMPLE_SUDO_PASSWORD\n"
         "mr-alpha-server mr-gamma-nas mr-epsilon-device mr-omega-device mr-server-management node-a node-b\n"

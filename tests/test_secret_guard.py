@@ -268,3 +268,46 @@ def test_p2d7_random_tokens_are_still_refused():
         if not secret_guard.is_secret_value(token):
             exempt.append(token)
     assert exempt == []
+
+
+# ---------------------------------------------------------------- P2-D7 rework R8 / R9 (review of PR #7)
+
+# R8: a CamelCase hump carries at most 4 trailing digits; R9: a word of TOKEN_WORD_MIN+ chars with a digit is
+# a token, never a word (paths and identifiers alike; it closes the pre-existing 32-hex-in-path exemption of
+# 0003).
+R8_R9_REFUSED = [
+    "/a/Abc1234567890123Def4567890123456/b-c-d-e-f-g",  # the reviewer's example (unbounded digit tail)
+    "/volume9/appdata/PhotoStation12345/all_shares/omega-box",  # 5 digits after a hump
+    "/api/keys/0123456789abcdef0123456789abcdef/item",  # 32 hex in a path (pre-existing exemption)
+    "/api/keys/0123456789abcdef01234567/item-omega",  # 24 hex
+    "/srv/k3j4h5g6f7d8s9a0q1w2e3r4t5y6/omega-box",  # 30-char base36 mix in a path
+    "svc-0123456789abcdef0123456789abcdef-key-omega",  # 32 hex inside an identifier
+    "/srv/omega/123456789012345678901234/epsilon-box",  # 24 digits
+    "/srv/OmegaStation6ContainerManager/all_shares/x",  # a 32-char CamelCase word with a digit
+]
+R8_R9_EXEMPT = [
+    "/volume9/appdata/PhotoStation1234/all_shares/omega-box",  # 4 digits after a hump
+    "/srv/PhotoStation6/EtaArchive/zeta-share/theta",
+    "/var/lib/kubelet/pods/0f8e2c1a-1b2c-4d5e-8f90-a1b2c3d4e5f6/volumes",  # UUID words stay words
+    "/srv/abc123def456ghi789jkl01/omega-box-share",  # a 23-char mixed word (below TOKEN_WORD_MIN)
+    "/srv/averyveryverylongdirectoryname/omega-box",  # letters only, 30 chars
+    "llm-gpu-server-example-review-lane-alpha-beta",
+    "/volume9/appdata/ContainerManager/all_shares/omega-box",
+]
+
+
+@pytest.mark.parametrize("value", R8_R9_REFUSED)
+def test_p2d7_r8_r9_token_shaped_words_are_refused(value):
+    assert len(value) >= 40  # a shorter run is never checked at all
+    assert secret_guard.is_secret_value(value), value
+
+
+@pytest.mark.parametrize("value", R8_R9_EXEMPT)
+def test_p2d7_r8_r9_real_path_and_identifier_words_stay_exempt(value):
+    assert len(value) >= 40
+    assert not secret_guard.is_secret_value(value), value
+
+
+def test_p2d7_r8_r9_bounds_are_named_constants():
+    assert secret_guard.CAMEL_HUMP_RE == r"[A-Z][a-z]{2,}[0-9]{0,4}"
+    assert secret_guard.TOKEN_WORD_MIN == 24

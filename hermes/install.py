@@ -37,12 +37,21 @@ failed (nothing changed), 4 API offline during --rollback (switched not reset).
     already gone is then accepted (only the stale config value is cleared); a C naming another copy stays.
 --upgrade-lib --prefix P --config C --lib L --server-lock T --server-registry R [--dry-run]
     Post-switch library upgrade (P2-D7 B5; no --pre-switch: the copy is dropped after the final switch).
-    Refused (3, nothing changed) unless T and R are byte-identical to this checkout's wrappers and each has
-    its core next to it. When L/msm_inventory already equals this checkout's package: no-op. Else: the
-    `server-lock check` codes of every registry host are taken, the old L/msm_inventory is copied to
-    L-backup-<UTC>/ (0700), the package is swapped atomically, venv, launcher and sibling configs are
-    (re)written like install; when the wrapper's check codes then differ, the old package is put back from
-    the backup (exit 3).
+    Refused (3, nothing changed; --dry-run too) unless T and R are byte-identical to this checkout's wrappers
+    and each has its core next to it, BOTH installed sibling configs name exactly C (msm_config) and L
+    (lib_dir) and their venv python lies under P (review R2: P, C, L must be the installed values), and
+    L/msm_inventory exists. When L/msm_inventory already equals this checkout's package: no-op. Else, in
+    order: venv, launcher and sibling configs are (re)written like install (a venv / PyYAML failure stops
+    here, nothing swapped); the `server-lock check` codes of every registry host are taken; the old
+    L/msm_inventory is copied to L-backup-<UTC>/ (0700; never pruned - remove old backups by hand once the
+    new lib is verified); the new package is staged next to it and swapped in under the lock-dir flock by
+    ONE atomic exchange of the two directories (renameat2 RENAME_EXCHANGE; on a filesystem without it, two
+    renames with a gap of microseconds, still under the flock) (R4); then the installed
+    `P/bin/inventory --help` must succeed (it imports the new lib; PYTHONPATH is not passed) and the
+    wrapper's check codes must be unchanged (R3). Any failure after the swap - including an exception -
+    swaps the old package back from the backup
+    (exit 3, or 1 for an OS error). A concurrent owner unlock between the two checks gives a spurious, safe
+    rollback: run the upgrade again.
 --dry-run belongs to install and --upgrade-lib only; with --pre-switch-copy, --drop-pre-switch or --rollback
 it is exit 2 before anything happens (B15:i1). --pre-switch-copy reads every source once under the lock flock
 and checks the bytes it copies (B15:i2). --rollback step (1) also refuses (3) a copy whose registry holds an
@@ -54,8 +63,10 @@ archives of earlier rollbacks.
 """
 
 import argparse
+import ctypes
 import datetime as dt
 import difflib
+import errno
 import fcntl
 import hashlib
 import importlib.util
@@ -369,16 +380,49 @@ def _identical_tree(a, b):
     return os.path.isdir(a) and _same_tree(a, b) and _same_tree(b, a)
 
 
-def swap_lib(lib, src):
-    """L/msm_inventory := a copy of SRC, swapped in by rename (no moment without a package)."""
-    dst = os.path.join(lib, "msm_inventory")
-    new, old = os.path.join(lib, ".msm_inventory.new"), os.path.join(lib, ".msm_inventory.old")
+AT_FDCWD, RENAME_EXCHANGE = -100, 2
+NO_EXCHANGE = (errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP)
+
+
+def exchange(a, b):
+    """Swap the directory entries A and B in one step (Linux renameat2 RENAME_EXCHANGE); OSError when the
+    kernel, libc or filesystem cannot (errno in NO_EXCHANGE)."""
+    fn = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
+    if fn is None:
+        raise OSError(errno.ENOSYS, "renameat2 is not available", a)
+    fn.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    fn.restype = ctypes.c_int
+    if fn(AT_FDCWD, os.fsencode(a), AT_FDCWD, os.fsencode(b), RENAME_EXCHANGE) != 0:
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code), a)
+
+
+def stage_lib(lib, src):
+    """A copy of SRC (no __pycache__) at L/.msm_inventory.new, ready to be swapped in."""
+    new = os.path.join(lib, ".msm_inventory.new")
     shutil.rmtree(new, ignore_errors=True)
-    shutil.rmtree(old, ignore_errors=True)
     shutil.copytree(src, new, ignore=shutil.ignore_patterns("__pycache__"))
+    return new
+
+
+def swap_in(lib, new):
+    """L/msm_inventory := the staged NEW. With an existing package: one atomic exchange (R4), else - only on
+    a filesystem without RENAME_EXCHANGE - two renames with a gap. The previous package is removed afterwards.
+    """
+    dst = os.path.join(lib, "msm_inventory")
+    old = new
     if os.path.isdir(dst):
-        os.replace(dst, old)
-    os.replace(new, dst)
+        try:
+            exchange(new, dst)
+        except OSError as exc:
+            if exc.errno not in NO_EXCHANGE:
+                raise
+            old = os.path.join(lib, ".msm_inventory.old")
+            shutil.rmtree(old, ignore_errors=True)
+            os.replace(dst, old)
+            os.replace(new, dst)
+    else:
+        os.replace(new, dst)
     shutil.rmtree(old, ignore_errors=True)
 
 
@@ -387,13 +431,7 @@ def install_lib(lib):
     if _same_tree(src, dst):
         return False
     os.makedirs(lib, exist_ok=True)
-    new, old = os.path.join(lib, ".msm_inventory.new"), os.path.join(lib, ".msm_inventory.old")
-    shutil.rmtree(new, ignore_errors=True)
-    shutil.copytree(src, new, ignore=shutil.ignore_patterns("__pycache__"))
-    if os.path.isdir(dst):
-        os.replace(dst, old)
-    os.replace(new, dst)
-    shutil.rmtree(old, ignore_errors=True)
+    swap_in(lib, stage_lib(lib, src))
     return True
 
 
@@ -493,7 +531,59 @@ def write_runtime(prefix, config, lib, tool_paths):
     return python
 
 
-def upgrade_lib(args):
+def check_installed(tools, prefix, config, lib):
+    """R2: --prefix / --config / --lib must be the values of the installed sibling configs (both), else
+    Stop(3) before anything is written."""
+    for role, tool in tools.items():
+        name = SIBLING[role]
+        try:
+            with open(os.path.join(os.path.dirname(tool), name), encoding="utf-8") as fh:
+                doc = json.load(fh)
+        except (OSError, ValueError) as exc:
+            raise Stop(
+                EXIT_REFUSED, f"the installed {name} cannot be read ({type(exc).__name__}); nothing changed"
+            ) from None
+        if not isinstance(doc, dict):
+            raise Stop(EXIT_REFUSED, f"the installed {name} is not a JSON object; nothing changed")
+        python = doc.get("python")
+        launcher = os.path.join(prefix, "bin", "inventory")
+        mismatch = [
+            opt
+            for opt, ok in (
+                ("config", doc.get("msm_config") == config),
+                ("lib", doc.get("lib_dir") == lib),
+                (
+                    "prefix",
+                    os.path.abspath(python).startswith(prefix + os.sep)
+                    if isinstance(python, str)
+                    else python is None and os.path.isfile(launcher),
+                ),
+            )
+            if not ok
+        ]
+        if mismatch:
+            raise Stop(
+                EXIT_REFUSED,
+                f"--{', --'.join(mismatch)} differ(s) from the installed {name}: pass the installed values "
+                "(nothing changed)",
+            )
+
+
+def smoke_test(prefix):
+    """R3: the installed launcher imports the lib; PYTHONPATH & co. are dropped so nothing masks it."""
+    launcher = os.path.join(prefix, "bin", "inventory")
+    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP")}
+    try:
+        res = subprocess.run(  # noqa: S603 - the launcher install.py wrote
+            [launcher, "--help"], capture_output=True, env=env, cwd=prefix, timeout=120, check=False
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise Stop(EXIT_REFUSED, f"`inventory --help` cannot be run ({type(exc).__name__})") from None
+    if res.returncode != 0:
+        raise Stop(EXIT_REFUSED, f"`inventory --help` fails with the new lib (exit {res.returncode})")
+
+
+def upgrade_lib(args):  # noqa: C901, PLR0912 - one step per line of the module doc
     """P2-D7 B5: the post-switch library upgrade (see the module doc)."""
     names = ("prefix", "config", "lib", "server_lock", "server_registry")
     missing = [n for n in names if not getattr(args, n)]
@@ -515,37 +605,45 @@ def upgrade_lib(args):
                 EXIT_REFUSED,
                 f"{role} is not the installed wrapper with its core next to it (nothing changed)",
             )
+    check_installed(tools, prefix, config, lib)
     src, dst = os.path.join(SRC, "msm_inventory"), os.path.join(lib, "msm_inventory")
+    if not os.path.isfile(os.path.join(dst, "__init__.py")):
+        raise Stop(EXIT_REFUSED, f"the installed lib {dst} is missing: nothing to upgrade (nothing changed)")
     current = _identical_tree(src, dst)
     if args.dry_run:
         todo = "already current" if current else f"backup to {lib}-backup-<UTC>/, then swap"
         print(f"dry-run: lib {dst}: {todo}; venv + launcher -> {prefix}")
         return EXIT_OK
+    write_runtime(prefix, config, lib, tools)  # R3: venv / PyYAML before anything is swapped
     if current:
-        write_runtime(prefix, config, lib, tools)
         print("lib: already current (nothing to upgrade)")
         return EXIT_OK
+    lock_dir = cfg["paths"]["lock_dir"]
     hosts = [n for n, _s in registry_hosts(artifact_paths(cfg)["lock_registry"])]
     before = check_codes(tools["server_lock"], hosts)
     stamp = dt.datetime.now(dt.UTC).strftime("%Y%m%dT%H%M%S.%fZ")
     backup = f"{lib}-backup-{stamp}"
     os.mkdir(backup, 0o700)
     os.chmod(backup, 0o700)
-    if os.path.isdir(dst):
-        shutil.copytree(
-            dst, os.path.join(backup, "msm_inventory"), ignore=shutil.ignore_patterns("__pycache__")
-        )
-    swap_lib(lib, src)
-    write_runtime(prefix, config, lib, tools)
-    if check_codes(tools["server_lock"], hosts) != before:
-        old = os.path.join(backup, "msm_inventory")
-        if os.path.isdir(old):
-            swap_lib(lib, old)
-        raise Stop(
-            EXIT_REFUSED,
-            f"the wrapper answers differently after the upgrade: the old lib is restored from {backup}",
-        )
-    print(f"lib upgraded: {dst} (old lib kept in {backup})")
+    old = os.path.join(backup, "msm_inventory")
+    shutil.copytree(dst, old, ignore=shutil.ignore_patterns("__pycache__"))
+    new = stage_lib(lib, src)
+    with flock(lock_dir):  # R4: no lockops / lock sync caller is inside its critical section during the swap
+        swap_in(lib, new)
+    try:
+        smoke_test(prefix)
+        if check_codes(tools["server_lock"], hosts) != before:
+            raise Stop(EXIT_REFUSED, "the wrapper answers differently after the upgrade")
+    except BaseException as exc:
+        staged = stage_lib(lib, old)
+        with flock(lock_dir):
+            swap_in(lib, staged)
+        restored = f"the old lib is restored from {backup}"
+        if isinstance(exc, Stop):
+            raise Stop(EXIT_REFUSED, f"{exc}: {restored}") from None
+        say(f"the upgrade failed after the swap ({type(exc).__name__}): {restored}")
+        raise
+    print(f"lib upgraded: {dst} (old lib kept in {backup}; backups are never pruned)")
     return EXIT_OK
 
 

@@ -257,3 +257,86 @@ def test_db_guard_is_linear_on_10k_worst_case_inputs(db, name):
     assert elapsed < 0.1 or elapsed < 20 * baseline, (
         f"{name}: {elapsed * 1000:.1f} ms vs {baseline * 1000:.1f}"
     )
+
+
+# ---------------------------------------------------------------- P2-D7 rework R8 / R9: parity
+
+
+def test_p2d7_r8_r9_the_token_word_rule_is_copied_verbatim_into_0005():
+    text = (Path(__file__).resolve().parent.parent / "migrations" / "0005_survey_cpu_guard.sql").read_text(
+        encoding="utf-8"
+    )
+    for const in ("CAMEL_HUMP_RE", "DIGIT_RE"):
+        assert f"'{getattr(secret_guard, const)}'" in text, const
+    assert f"length(w.x) >= {secret_guard.TOKEN_WORD_MIN}" in text
+    assert "CREATE OR REPLACE FUNCTION msm_secret_segment_ok(s text)" in text
+
+
+def test_p2d7_r8_r9_python_db_parity_on_the_review_values(db):
+    from test_secret_guard import R8_R9_EXEMPT, R8_R9_REFUSED
+
+    for value in R8_R9_REFUSED + R8_R9_EXEMPT:
+        py = secret_guard.is_secret_value(value)
+        assert db.execute("SELECT msm_is_secret_value(%s)", (value,)).fetchone()[0] is py, value
+    assert all(secret_guard.is_secret_value(v) for v in R8_R9_REFUSED)
+
+
+def _fuzz_values(seed: int, n: int) -> list[str]:
+    """Seeded near-miss values: random tokens, '/'-paths and '-'-identifiers built from words, CamelCase humps
+    with 0-6 trailing digits, hex / digit / base36 words of 16-32 chars."""
+    import random
+    import string
+
+    rnd = random.Random(seed)  # noqa: S311 - test data, not a secret
+
+    def word() -> str:
+        kind = rnd.randrange(7)
+        if kind == 0:
+            return "".join(rnd.choice(string.ascii_lowercase) for _ in range(rnd.randint(2, 12)))
+        if kind == 1:
+            return "".join(rnd.choice("0123456789abcdef") for _ in range(rnd.randint(16, 32)))
+        if kind == 2:
+            return "".join(
+                rnd.choice(string.ascii_lowercase + string.digits) for _ in range(rnd.randint(16, 32))
+            )
+        if kind == 3:
+            humps = rnd.randint(1, 4)
+            return "".join(
+                rnd.choice(string.ascii_uppercase)
+                + "".join(rnd.choice(string.ascii_lowercase) for _ in range(rnd.randint(1, 6)))
+                + "".join(rnd.choice(string.digits) for _ in range(rnd.randint(0, 6)))
+                for _ in range(humps)
+            )
+        if kind == 4:
+            return "".join(rnd.choice(string.digits) for _ in range(rnd.randint(4, 30)))
+        if kind == 5:
+            return "".join(
+                rnd.choice(string.ascii_uppercase + string.digits) for _ in range(rnd.randint(2, 10))
+            )
+        return "".join(rnd.choice(string.ascii_letters + string.digits) for _ in range(rnd.randint(3, 20)))
+
+    out = []
+    for i in range(n):
+        shape = i % 4
+        if shape == 0:
+            out.append("/" + "/".join(word() for _ in range(rnd.randint(2, 6))))
+        elif shape == 1:
+            out.append(rnd.choice("-_").join(word() for _ in range(rnd.randint(3, 6))))
+        elif shape == 2:
+            out.append("/" + "/".join(rnd.choice("-_").join(word() for _ in range(2)) for _ in range(3)))
+        else:
+            alphabet = string.ascii_letters + string.digits + "+/_-"
+            out.append("".join(rnd.choice(alphabet) for _ in range(rnd.randint(40, 70))))
+    return out
+
+
+def test_p2d7_r8_seeded_python_db_parity_fuzz(db):
+    """The reviewer's R8 fix: a seeded fuzz of the run exemption, Python against the DB function."""
+    values = _fuzz_values(20261211, 3000)
+    rows = db.execute(
+        "SELECT v, msm_is_secret_value(v) FROM unnest(%s::text[]) WITH ORDINALITY AS t(v, i) ORDER BY i",
+        (values,),
+    ).fetchall()
+    mismatches = [v for v, dbv in rows if dbv is not secret_guard.is_secret_value(v)]
+    assert mismatches == []
+    assert {secret_guard.is_secret_value(v) for v in values} == {True, False}  # both outcomes are exercised

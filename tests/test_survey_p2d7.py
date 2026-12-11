@@ -42,7 +42,7 @@ def test_b1_the_device_hostname_and_all_addresses_are_read_from_the_survey():
         _line("interface", {"ifname": "lo", "ip": "127.0.0.1/8", "mac": "00:00:00:00:00:00"}),
     )
     assert parsed.device_hostname == "gamma-box"
-    assert parsed.addresses == {"192.0.2.30", "198.51.100.1"}  # loopback never proves anything
+    assert parsed.addresses == {"192.0.2.30"}  # loopback and (P2-D7 R5) virtual interfaces prove nothing
     assert "device_hostname" not in parsed.facts["os"]
 
 

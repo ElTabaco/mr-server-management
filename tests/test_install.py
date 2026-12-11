@@ -660,3 +660,179 @@ def test_p2d7_b5_upgrade_restores_the_backup_when_the_wrapper_answers_differentl
     assert code == 3
     assert (lay.lib / "msm_inventory" / "survey_old_marker.py").read_bytes() == old  # the old lib is back
     assert "restored" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------- P2-D7 rework R2 / R3 / R4 (review of PR #7)
+
+
+def _lib_state(lay) -> dict:
+    return {
+        str(p): p.read_bytes() for p in lay.lib.rglob("*") if p.is_file() and "__pycache__" not in p.parts
+    }
+
+
+def _sibling_state(lay) -> dict:
+    return {
+        n: (d / n).read_bytes()
+        for d, n in ((lay.bin, "server-lock.msm.json"), (lay.skill, "server-registry.msm.json"))
+    }
+
+
+@pytest.mark.parametrize("wrong", ["config", "lib", "prefix"])
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_r2_upgrade_refuses_paths_that_differ_from_the_installed_siblings(lay, wrong, dry_run):
+    """--config, --lib and --prefix must be the installed ones (read from both sibling configs); a mismatch is
+    exit 3 before anything is written - no second lib, no re-pointed sibling, no backup, no launcher."""
+    _post_switch(lay)
+    _age_the_lib(lay)
+    other_config = lay.tmp / "other-config.json"
+    other_config.write_bytes(lay.config.read_bytes())
+    other = {"config": str(other_config), "lib": str(lay.tmp / "lib2"), "prefix": str(lay.tmp / "prefix2")}
+    args = _upgrade_args(lay)
+    args[args.index(f"--{wrong}") + 1] = other[wrong]
+    before = (_lib_state(lay), _sibling_state(lay), (lay.prefix / "bin" / "inventory").read_bytes())
+    res = lay.installer([*args, *(["--dry-run"] if dry_run else [])])
+    assert res.returncode == 3, res.stdout + res.stderr
+    assert "installed" in res.stderr and wrong in res.stderr
+    assert (_lib_state(lay), _sibling_state(lay), (lay.prefix / "bin" / "inventory").read_bytes()) == before
+    assert _backups(lay) == [] and not (lay.tmp / "lib2").exists() and not (lay.tmp / "prefix2").exists()
+
+
+@pytest.mark.parametrize("sibling", ["server-lock.msm.json", "server-registry.msm.json"])
+def test_r2_upgrade_refuses_without_a_readable_sibling_config(lay, sibling):
+    _post_switch(lay)
+    _age_the_lib(lay)
+    path = (lay.bin if sibling.startswith("server-lock") else lay.skill) / sibling
+    path.write_text("{not json", encoding="utf-8")
+    before = _lib_state(lay)
+    res = lay.installer(_upgrade_args(lay))
+    assert res.returncode == 3, res.stderr
+    assert _lib_state(lay) == before and _backups(lay) == []
+
+
+def test_r2_upgrade_refuses_when_the_installed_lib_is_missing(lay):
+    import shutil
+
+    _post_switch(lay)
+    shutil.rmtree(lay.lib / "msm_inventory")
+    res = lay.installer(_upgrade_args(lay))
+    assert res.returncode == 3, res.stderr
+    assert not (lay.lib / "msm_inventory").exists() and _backups(lay) == []
+
+
+def _broken_src(lay) -> Path:
+    """A copy of this checkout's src whose msm_inventory does not import (cli.py raises)."""
+    import shutil
+
+    src = lay.tmp / "broken-src"
+    shutil.copytree(REPO / "src", src, ignore=shutil.ignore_patterns("__pycache__"))
+    cli = src / "msm_inventory" / "cli.py"
+    cli.write_text(
+        "raise ImportError('broken release')\n" + cli.read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    return src
+
+
+def test_r3_a_new_lib_that_does_not_import_is_rolled_back(lay, monkeypatch, capsys):
+    """The post-swap check runs the installed `inventory --help` (it imports the new lib); a failure puts the
+    old lib back from the backup and is exit 3."""
+    _post_switch(lay)
+    old = _age_the_lib(lay)
+    before = _lib_state(lay)
+    inst = _load_installer()
+    monkeypatch.setattr(inst, "SRC", str(_broken_src(lay)))
+    monkeypatch.setenv("PYTHONPATH", str(REPO / "src"))  # must not mask the installed lib in the smoke test
+    code = inst.main(_upgrade_args(lay))
+    err = capsys.readouterr().err
+    assert code == 3, err
+    assert "inventory --help" in err and "restored" in err
+    assert (lay.lib / "msm_inventory" / "survey_old_marker.py").read_bytes() == old
+    assert _lib_state(lay) == before
+
+
+def test_r3_an_exception_after_the_swap_restores_the_old_lib(lay, monkeypatch, capsys):
+    _post_switch(lay)
+    _age_the_lib(lay)
+    before = _lib_state(lay)
+    inst = _load_installer()
+    calls = []
+    real = inst.check_codes
+
+    def check_codes(tool, hosts):
+        calls.append(tool)
+        if len(calls) == 2:
+            raise OSError(5, "Input/output error", tool)
+        return real(tool, hosts)
+
+    monkeypatch.setattr(inst, "check_codes", check_codes)
+    code = inst.main(_upgrade_args(lay))
+    assert code != 0 and len(calls) == 2
+    assert _lib_state(lay) == before
+    assert "restored" in capsys.readouterr().err
+
+
+def test_r3_the_venv_is_prepared_before_the_swap(lay, monkeypatch):
+    """A venv / PyYAML failure stops the upgrade before the lib is touched (no backup, no swap)."""
+    _post_switch(lay)
+    _age_the_lib(lay)
+    before = _lib_state(lay)
+    inst = _load_installer()
+
+    def install_venv(prefix, lib):
+        raise inst.Stop(inst.EXIT_ERROR, "PyYAML is missing in the venv")
+
+    monkeypatch.setattr(inst, "install_venv", install_venv)
+    assert inst.main(_upgrade_args(lay)) == 1
+    assert _lib_state(lay) == before and _backups(lay) == []
+
+
+def test_r4_the_package_exists_at_every_rename_and_the_lock_is_held(lay, monkeypatch):
+    """The swap is one atomic exchange of the package directories, under the lock-dir flock: no rename may
+    leave L/msm_inventory without its __init__.py, and a concurrent lockops caller cannot take the flock."""
+    import fcntl
+
+    _post_switch(lay)
+    _age_the_lib(lay)
+    inst = _load_installer()
+    init = lay.lib / "msm_inventory" / "__init__.py"
+    seen = []
+
+    def probe():
+        fd = os.open(lay.lock / ".lock", os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            held = False
+        except BlockingIOError:
+            held = True
+        finally:
+            os.close(fd)
+        seen.append((init.is_file(), held))
+
+    real_replace, real_exchange = inst.os.replace, inst.exchange
+
+    def replace(a, b, *rest, **kw):
+        real_replace(a, b, *rest, **kw)
+        if "msm_inventory" in os.path.basename(str(a)) + os.path.basename(str(b)):
+            probe()
+
+    def exchange(a, b):
+        real_exchange(a, b)
+        probe()
+
+    monkeypatch.setattr(inst.os, "replace", replace)
+    monkeypatch.setattr(inst, "exchange", exchange)
+    assert inst.main(_upgrade_args(lay)) == 0
+    assert seen and all(ok for ok, _held in seen), seen
+    assert all(held for _ok, held in seen), seen
+    assert not (lay.lib / "msm_inventory" / "survey_old_marker.py").exists()
+
+
+def test_r4_exchange_swaps_two_directories_atomically(tmp_path):
+    inst = _load_installer()
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.mkdir()
+    b.mkdir()
+    (a / "A").write_text("a", encoding="utf-8")
+    (b / "B").write_text("b", encoding="utf-8")
+    inst.exchange(str(a), str(b))
+    assert [p.name for p in a.iterdir()] == ["B"] and [p.name for p in b.iterdir()] == ["A"]

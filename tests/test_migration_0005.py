@@ -145,3 +145,18 @@ def test_0005_on_an_empty_0004_database(fresh_db, tmp_path):
         migrate.apply(conn, f.MIGRATIONS)
         assert conn.execute("SELECT count(*) FROM hardware").fetchone()[0] == 0
         assert conn.execute("SELECT max(version) FROM schema_migrations").fetchone()[0] == "0005"
+
+
+def test_r10_a_second_run_of_0005_by_hand_moves_no_physical_cores(before_0005):
+    """P2-D7 R10: 0005 is applied once by msm_api.migrate; run again by hand (psql, no ON_ERROR_STOP) after a
+    new survey wrote PHYSICAL cores, the file must neither fail half-way nor move them into cpu_threads."""
+    conn, ids, _before, _applied = before_0005
+    conn.execute(
+        "UPDATE hardware SET cpu_cores = 8, sources = sources || jsonb_build_object('cpu_cores', %s::jsonb)"
+        " WHERE host_id = %s",
+        (psycopg.types.json.Jsonb(SURVEY), ids["survey"]),
+    )
+    sql = (f.MIGRATIONS / "0005_survey_cpu_guard.sql").read_text(encoding="utf-8")
+    conn.execute(sql)  # the whole file again, as psql would send it
+    cores, threads, _cpu, sources = _row(conn, ids["survey"])
+    assert (cores, threads) == (8, 16) and sources["cpu_cores"] == SURVEY

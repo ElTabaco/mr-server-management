@@ -227,6 +227,47 @@ vault note on top of `Projects/Server-Groups.md` (generated per-group blocks), m
 queue empty; audit cursor at EOF; no leftovers; the pre-switch copy path reported (kept until the owner declares
 the switch final -> [decommission](decommission.md#pre-switch-copy)).
 
+## Upgrade a released version
+
+Every release after G02 that changes the API image, and above all one that carries a migration (example: v0.1.1
+with `0005`), goes in this order. Run by the orchestrator and the OWNER, never by the swarm.
+
+1. **Merge** the feature PR (merge commit, head sha pinned in the merge call). Argo syncs the chart; the API image
+   stays the pinned old one, so no migration runs and the schema is unchanged. Do NOT upgrade the Hermes lib yet:
+   the old API refuses fields the new lib sends (0.1.0 answers 422 to `cpu_threads`).
+2. **Tag** `vX.Y.Z` on that merge commit and push the tag; `image.yml` publishes the image. Read the index digest
+   and cross-check it anonymously (G02). A failed release never reuses a tag.
+3. **Pin PR**: `api.image.tag` + `api.image.digest`, Chart `appVersion`, and the chart `version` bumped ONCE here
+   (the feature PR leaves it alone when it changes no template or default: a label change alone recreates the
+   API pod). CI green, leak scan.
+4. **Backup first, then merge the pin PR inside the owner's unlock window**: the OWNER unlocks the cluster host for
+   the release task with the verbatim text; confirm a fresh successful backup ([backup and
+   restore](backup-restore.md)) - a migration has NO down migration. Argo recreates the API pod (strategy
+   Recreate: a short outage, `server-lock unlock` answers offline / exit 4 meanwhile) and the `migrate`
+   initContainer applies the pending files, each in one transaction, checksum-verified, under an advisory lock.
+   Never apply a migration file by hand (psql).
+5. **Failure / rollback**: a failing migration is rolled back completely and the API stays down; revert the pin PR
+   and the old image runs again on the unchanged schema. Once a migration is applied, NEVER pin back to an older
+   image (its `migrate` refuses `applied migration NNNN is missing on disk`): roll forward with a fixed release,
+   or restore the backup taken in step 4.
+6. **Verify in the same window, then relock** (`server-lock check` = 3): `/health` reports the new migration; for
+   0005: a surveyed host has `cpu_threads` set, `cpu_cores` null and `sources.cpu_threads.kind = survey`; a
+   notes/owner-sourced `cpu_cores` is unchanged.
+7. **Hermes lib** (only after step 6), from a checkout at the tag: `hermes/install.py --upgrade-lib --prefix P
+   --config C --lib L --server-lock T --server-registry R --dry-run`, then the same without `--dry-run`. P, C and L
+   are the INSTALLED values: `msm_config` and `lib_dir` of the sibling `server-lock.msm.json` /
+   `server-registry.msm.json`, and the prefix their `python` lies under - the installer refuses anything else
+   (exit 3, nothing changed). Avoid the minute of the `msm-lock-sync` cron run. The installer rewrites venv,
+   launcher and sibling configs, backs the old lib up to `L-backup-<UTC>/`, swaps the new one in atomically under
+   the lock flock, runs the installed `inventory --help` and compares `server-lock check` for every host; any
+   failure puts the old lib back (exit 3). Afterwards `server-lock check` = 3 for every host. Lib backups are
+   never pruned: remove old `L-backup-*` directories by hand once the new lib is verified.
+8. **Stale pre-switch value**: when the config still names a pre-switch copy that no longer exists,
+   `hermes/install.py --drop-pre-switch <that dir> --config C` clears `pre_switch_dir` (nothing else changes).
+9. **Survey** (0.1.1): run no `survey-ingest` between step 4 and step 7 (the old lib would write logical CPUs
+   into `cpu_cores` again). Afterwards ingest only files of the current scripts (`msm-survey/2`); a
+   `msm-survey/1` file is refused - survey the host again.
+
 ## Unswitch
 
 On a G14 failure, or later on an owner go: `hermes/install.py --rollback --pre-switch DIR --config C --prefix P

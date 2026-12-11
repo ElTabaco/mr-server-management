@@ -31,7 +31,10 @@ Values (str; bytes are decoded as latin-1 first) - rejected when longer than MAX
   '/'-segments made of such words. A word is [A-Z0-9]+ or [A-Z]?[a-z0-9]+ with a lower-case letter; words
   are separated by [_-]+. P2-D7 (B3): in a PATH segment a word may also be CamelCase - at least
   MIN_CAMEL_HUMPS humps of CAMEL_HUMP_RE and nothing else ('ContainerManager', 'PhotoStation6'); identifiers
-  keep the plain word rule. The DB copy of this rule is migrations/0005_survey_cpu_guard.sql.
+  keep the plain word rule. A hump carries at most 4 trailing digits (P2-D7 R8). P2-D7 R9: a word (plain or
+  CamelCase, in a path or an identifier) of TOKEN_WORD_MIN+ characters with a digit (hex, base36, a long
+  number) is a TOKEN, never a word ('/api/keys/<32 hex>/item' is refused; a long all-letter word stays a
+  word). The DB copy of these rules is migrations/0005_survey_cpu_guard.sql.
 Messages carry the JSON path only, never the value.
 """
 
@@ -118,8 +121,10 @@ WORD_LOWER_RE = r"^[A-Z]?[a-z0-9]+$"
 HAS_LOWER_RE = r"[a-z]"
 SEP_RE = r"[_-]+"
 SLASH_RE = r"/+"
-CAMEL_HUMP_RE = r"[A-Z][a-z]{2,}[0-9]*"
+CAMEL_HUMP_RE = r"[A-Z][a-z]{2,}[0-9]{0,4}"
 MIN_CAMEL_HUMPS = 2
+TOKEN_WORD_MIN = 24
+DIGIT_RE = r"[0-9]"
 
 _non_alnum = re.compile(NON_ALNUM_RE)
 _camel1 = re.compile(CAMEL1_RE)
@@ -142,6 +147,7 @@ _has_lower = re.compile(HAS_LOWER_RE)
 _sep = re.compile(SEP_RE)
 _slash = re.compile(SLASH_RE)
 _camel_hump = re.compile(CAMEL_HUMP_RE)
+_digit = re.compile(DIGIT_RE)
 REDACTED_KEY = "<secret-shaped key>"
 
 
@@ -174,10 +180,15 @@ def _is_word(word: str) -> bool:
     return bool(_word_upper.match(word) or (_word_lower.match(word) and _has_lower.search(word)))
 
 
+def _is_token(word: str) -> bool:
+    """P2-D7 R9: TOKEN_WORD_MIN+ chars with a digit (hex, base36, a long number)."""
+    return len(word) >= TOKEN_WORD_MIN and bool(_digit.search(word))
+
+
 def _segment_ok(segment: str) -> tuple[bool, int]:
     """(every '[_-]+'-separated word is a word, number of words); '' parts (edge separators) fail."""
     words = _sep.split(segment)
-    return all(_is_word(w) for w in words), len(words)
+    return all(_is_word(w) and not _is_token(w) for w in words), len(words)
 
 
 def _is_camel_word(word: str) -> bool:
@@ -186,7 +197,7 @@ def _is_camel_word(word: str) -> bool:
 
 
 def _path_segment_ok(segment: str) -> bool:
-    return all(_is_word(w) or _is_camel_word(w) for w in _sep.split(segment))
+    return all((_is_word(w) or _is_camel_word(w)) and not _is_token(w) for w in _sep.split(segment))
 
 
 def _is_ident(run: str) -> bool:

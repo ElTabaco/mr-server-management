@@ -23,7 +23,7 @@ Documentation: [data model](docs/data-model.md) · [API](docs/api.md) · [CLI](d
 | API | Deployment `mr-server-management-api` (1 replica, `Recreate`) | FastAPI/uvicorn on port `8080`; initContainer `migrate` runs `python -m msm_api.migrate` |
 | Backup | CronJob `mr-server-management-backup` | `pg_dump -Fc` nightly at `30 3 * * *` UTC, 14 dumps kept on the backup PV |
 | CLI + wrappers | Hermes host | `inventory` (stdlib), `hermes/server-lock` and `hermes/server-registry` wrappers, `hermes/install.py` |
-| Survey | target hosts (read-only) | `survey/host-survey.sh`, `survey/adb-survey.sh` print `msm-survey/1` lines for `inventory survey-ingest` |
+| Survey | target hosts (read-only) | `survey/host-survey.sh`, `survey/adb-survey.sh` print `msm-survey/2` lines for `inventory survey-ingest` (`msm-survey/1` files of the scripts before 0.1.1 are refused) |
 
 Object names are fixed (`msm.fullname`): Services `mr-server-management-api` (LoadBalancer) and
 `mr-server-management-postgres` (ClusterIP, plus `mr-server-management-postgres-headless`), ConfigMap
@@ -227,9 +227,11 @@ Installer: `hermes/install.py --prefix P --config C --lib L --pre-switch DIR [--
 `pre_switch_dir` is set to `null`; an already removed DIR then only clears the stale value), and after the final
 switch `--upgrade-lib --prefix P --config C --lib L --server-lock T --server-registry R [--dry-run]`: the
 post-switch library upgrade without `--pre-switch` - refused (exit 3) unless T and R are the installed wrappers
-with their cores next to them; keeps the old library in `L-backup-<UTC>/` (0700), swaps it, rewrites venv,
-launcher and sibling configs, and puts the old library back (exit 3) when `server-lock check` then answers
-differently. The lock-sync cron
+with their cores next to them; P, C and L must be the INSTALLED values (both sibling `*.msm.json` name C and L,
+their venv python lies under P - else exit 3, nothing changed); rewrites venv, launcher and sibling configs
+first, keeps the old library in `L-backup-<UTC>/` (0700; backups are never pruned - remove old ones by hand),
+swaps it in by one atomic directory exchange under the lock-dir flock, and puts the old library back (exit 3)
+when the installed `inventory --help` fails or `server-lock check` then answers differently. The lock-sync cron
 job (G14 step 6, every 15 min, no agent) has the fixed name `msm-lock-sync`. Pre-switch copy:
 `/opt/data/server-management/pre-switch/<UTC>/` (0700, files 0600, `manifest.json`).
 
@@ -297,7 +299,9 @@ a released version is never overwritten), untagged `main` -> `main-<sha12>` + `s
 
 `VALUES_FILE` (REQUIRED, no default): the deploy-time values file. `survey/host-survey.sh [NAME]` (run as
 `ssh HOST sh -s -- NAME < survey/host-survey.sh`) labels every line with the inventory NAME (default `uname -n`)
-and reports `uname -n` as `device_hostname` for the identity check of `survey-ingest`; it reads `XDG_DATA_HOME`
+and reports `uname -n` as `device_hostname` for the identity check of `survey-ingest` (every address of an
+interface in `addrs`); `survey/adb-survey.sh SERIAL [NAME]` reports `getprop net.hostname`, else `settings get
+global device_name`, as `device_hostname`, and `cpu_threads`; it reads `XDG_DATA_HOME`
 (default `$HOME/.local/share`) only to detect rootless podman storage, and `MSM_SURVEY_ROOT` (tests only,
 unset on a host) as the prefix of the `/proc`, `/sys` and `/etc` files it reads; both survey scripts change
 nothing on the host. Survey facts (P2-D7): `hardware.cpu_cores` physical cores, `hardware.cpu_threads` logical

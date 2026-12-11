@@ -1,30 +1,39 @@
-"""msm-survey/1 lines -> typed facts of one host (plan 1.9, T37 format; T38; B16:s1/s2). Stdlib only.
+"""msm-survey/2 lines -> typed facts of one host (plan 1.9, T37 format; T38; B16:s1/s2). Stdlib only.
 
 parse(text, host) -> Survey(facts, ref, at, ignored, other) - STRICT (B16:s2), the output of a surveyed host
 is untrusted:
 - the file is at most MAX_BYTES, a line at most MAX_LINE characters, at most MAX_ITEMS interface / storage /
   export lines each; a line that is no JSON (or nested too deep) refuses the file;
-- a line without the msm-survey/1 format is counted in `ignored`; a line of another host refuses the file;
+- format version (P2-D7 R1): both survey scripts print FORMAT (`msm-survey/2`: hardware cpu_cores = PHYSICAL
+  cores, cpu_threads = logical CPUs). A `msm-survey/1` line (the scripts before 0.1.1, whose cpu_cores counted
+  logical CPUs) or any other `msm-survey/` version refuses the file with a re-survey hint, and so does a
+  hardware line with a cpu_cores value but no cpu_threads key (the old meaning under the new label) - after
+  migration 0005 such a file would write logical CPUs into cpu_cores again. A line without any msm-survey
+  format is counted in `ignored`; a line of another host refuses the file;
   `at` must be a real UTC second (YYYY-MM-DDTHH:MM:SSZ) not later than now + AT_SKEW;
 - `kind` is one of KINDS; any other kind (or a non-text kind) is counted as `unknown` and never printed;
   `facts` must be an object;
 - every kept fact has the column's type: text passes validate.check_text (single line, no control character)
   and has no secret shape; integers are positive; ip is ADDRESS[/PREFIX] that ipaddress reads (the prefix of
   `ip -o -4 addr` is dropped); mac is a link address of 1-20 hex pairs joined by colons (P2-D7 B2). A broken
-  rule refuses the file: `line N: <rule>`, never the value. Two exceptions skip and count instead (P2-D7 B3):
-  a storage line with a secret-shaped value (`flagged-storage`) and a link address that is not 6 bytes (the
-  interface is kept without mac, `non-ethernet-mac`); a flagged hardware / os value still refuses the file.
+  rule refuses the file: `line N: <rule>`, never the value. Exceptions skip and count instead (P2-D7 B3, R7):
+  a storage or export line with a secret-shaped value (`flagged-storage` / `flagged-export`; the line number
+  and reason are kept in Survey.skipped) and a link address that is not 6 bytes (the interface is kept
+  without mac, `non-ethernet-mac`); a flagged hardware / os value still refuses the file.
 - facts = {"hardware": {col: v}, "os": {col: v}, "interfaces": [{ifname, ip, mac}], "storage": [{mount, fs,
   size_bytes, export_rule}]} - null values dropped; hardware `product` -> `model`; storage `size_mb` ->
   size_bytes; an `export` line sets export_rule of the volume whose mount is its path.
 - interfaces (B16:s1): loopback (ifname lo, 127.0.0.0/8, ::1), virtual interfaces (VIRTUAL_PREFIXES:
   container bridges, veth, CNI, flannel, tunnels sit/ip6tnl/gre, ...) and interfaces without an address are
   NOT facts; they are counted in `other` as loopback / virtual-interface / interface-without-address. An
-  all-zero link address of any length is no address (mac dropped).
-- identity (P2-D7 B1): the os line's `device_hostname` (host-survey.sh: `uname -n`) and every non-loopback
-  surveyed address are kept in Survey.device_hostname / Survey.addresses (never facts). identity(host_doc,
-  survey) is None when the stored primary IP is among the surveyed addresses and, when the host has a
-  stored device_hostname, the surveyed one equals it (case-insensitive); else the reason (no value).
+  all-zero link address of any length and the broadcast address are no address (mac dropped, R13).
+- identity (P2-D7 B1, R5): the os line's `device_hostname` (host-survey.sh: `uname -n`; adb-survey.sh:
+  net.hostname, else the device_name setting) and the addresses of the NON-virtual, non-loopback interfaces
+  (`ip` and every entry of `addrs`, the interface's full address list, IPv6 included; at most MAX_ADDRS) are
+  kept in Survey.device_hostname / Survey.addresses (never facts). identity(host_doc, survey) is None when the
+  stored primary IP is among those addresses and, when the host has a stored device_hostname, the surveyed
+  one equals it (case-insensitive); else the reason (no value). identity_notice() reports an identity that
+  rests on the primary IP alone (no stored device_hostname) together with the surveyed device_hostname.
 - kinds that are not facts of these tables (service, listen, container) are counted in `other`.
 - ref = `survey:<host>@<at>` (the source of every fact).
 
@@ -47,7 +56,9 @@ from dataclasses import dataclass, field
 
 from msm_inventory import secret_guard, validate
 
-FORMAT = "msm-survey/1"
+FORMAT = "msm-survey/2"
+FORMAT_FAMILY = "msm-survey/"
+LEGACY_FORMAT = "msm-survey/1"
 HW_KEYS = ("vendor", "model", "cpu", "cpu_cores", "cpu_threads", "memory_mb", "arch")
 OS_KEYS = ("os_name", "os_version", "kernel", "arch")
 NIC_KEYS = ("ifname", "ip", "mac")
@@ -55,6 +66,8 @@ INT_KEYS = ("cpu_cores", "cpu_threads", "memory_mb", "size_mb")
 UTC_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 LINK_ADDR_RE = re.compile(r"[0-9a-f]{2}(?::[0-9a-f]{2}){0,19}")  # P2-D7 B2: 1-20 bytes (IPoIB: 20)
 MAC_BYTES = 6
+BROADCAST_MAC = "ff:ff:ff:ff:ff:ff"
+MAX_ADDRS = 64
 OTHER_KINDS = ("service", "listen", "container")
 KINDS = ("os", "hardware", "interface", "storage", "export", *OTHER_KINDS)
 VIRTUAL_PREFIXES = (
@@ -103,6 +116,7 @@ class Survey:
     other: dict = field(default_factory=dict)
     device_hostname: str | None = None
     addresses: set = field(default_factory=set)
+    skipped: list = field(default_factory=list)  # (line number, reason) - never a value
 
 
 @dataclass
@@ -159,6 +173,19 @@ def _count_other(other: dict, reason: str) -> None:
     other[reason] = other.get(reason, 0) + 1
 
 
+def _addrs(n: int, value: object) -> list:
+    """P2-D7 R5: every address of the interface (identity proof only, never a fact)."""
+    if value is None:
+        return []
+    bad = SurveyError(f"line {n}: addrs must be a list of at most {MAX_ADDRS} addresses")
+    if not isinstance(value, list) or len(value) > MAX_ADDRS:
+        raise bad
+    out = [address(a) for a in value]
+    if any(a is None for a in out):
+        raise bad
+    return out
+
+
 def _nic(n: int, data: dict, other: dict, addresses: set | None = None) -> dict | None:
     nic = _clean(n, data, NIC_KEYS)
     if "ip" in nic:
@@ -166,19 +193,22 @@ def _nic(n: int, data: dict, other: dict, addresses: set | None = None) -> dict 
         if ip is None:
             raise SurveyError(f"line {n}: ip is not an address")
         nic["ip"] = str(ip)
+    extra = _addrs(n, data.get("addrs"))
     dropped_mac = False
     if "mac" in nic:
         mac = nic.pop("mac").lower()
         if not LINK_ADDR_RE.fullmatch(mac):
             raise SurveyError(f"line {n}: mac is not 1-20 hex pairs joined by colons")
-        if mac.count(":") + 1 == MAC_BYTES and not set(mac) <= {"0", ":"}:
+        zero = set(mac) <= {"0", ":"}
+        if mac.count(":") + 1 == MAC_BYTES and not zero and mac != BROADCAST_MAC:
             nic["mac"] = mac
         else:  # P2-D7 B2: all zero = no link address (loopback, tunnels); not 6 bytes = no MAC (IPoIB, ...)
-            dropped_mac = not set(mac) <= {"0", ":"}
+            dropped_mac = not zero and mac.count(":") + 1 != MAC_BYTES  # R13: broadcast = no address
     ifname = nic.get("ifname") or ""
     ip = address(nic.get("ip"))
-    if ip is not None and not ip.is_loopback and addresses is not None:
-        addresses.add(str(ip))
+    virtual = ifname == "lo" or ifname.startswith(VIRTUAL_PREFIXES)
+    if addresses is not None and not virtual:  # R5: only a real NIC's addresses prove the identity
+        addresses.update(str(a) for a in [ip, *extra] if a is not None and not a.is_loopback)
     if ifname == "lo" or (ip is not None and ip.is_loopback):
         reason = "loopback"
     elif ifname.startswith(VIRTUAL_PREFIXES):
@@ -214,6 +244,25 @@ def _load(n: int, raw: str) -> object:
         raise SurveyError(f"line {n}: not JSON") from None
 
 
+RESURVEY = "survey the host again with the current survey/ scripts"
+
+
+def _version(n: int, fmt: str) -> None:
+    """P2-D7 R1: only FORMAT is read; the value itself is host-controlled and never printed."""
+    if fmt == LEGACY_FORMAT:
+        raise SurveyError(
+            f"line {n}: {LEGACY_FORMAT} is the format of the survey scripts before 0.1.1 (cpu_cores counted "
+            f"logical CPUs); {RESURVEY}"
+        )
+    if fmt != FORMAT:
+        raise SurveyError(f"line {n}: unsupported survey format version (this inventory reads {FORMAT})")
+
+
+def _skip(n: int, reason: str, other: dict, skipped: list) -> None:
+    _count_other(other, reason)
+    skipped.append((n, reason))
+
+
 def _count(n: int, counts: dict, kind: str) -> None:
     counts[kind] = counts.get(kind, 0) + 1
     if counts[kind] > MAX_ITEMS:
@@ -225,14 +274,16 @@ def parse(text: str, host: str) -> Survey:  # noqa: C901, PLR0912 - one branch p
         raise SurveyError(f"the survey file is larger than {MAX_BYTES} bytes")
     facts: dict = {"hardware": {}, "os": {}, "interfaces": [], "storage": []}
     at, ignored, other, exports, counts = None, 0, {}, {}, {}
-    device_hostname, addresses = None, set()
+    device_hostname, addresses, skipped = None, set(), []
     for n, raw in enumerate(text.splitlines(), 1):
         if not raw.strip():
             continue
         line = _load(n, raw)
-        if not isinstance(line, dict) or line.get("format") != FORMAT:
+        fmt = line.get("format") if isinstance(line, dict) else None
+        if not (isinstance(fmt, str) and fmt.startswith(FORMAT_FAMILY)):
             ignored += 1
             continue
+        _version(n, fmt)
         if line.get("host") != host:
             raise SurveyError(f"line {n}: the survey is of another host")
         at = at or _at(n, line.get("at"))
@@ -245,6 +296,10 @@ def parse(text: str, host: str) -> Survey:  # noqa: C901, PLR0912 - one branch p
         if not isinstance(data, dict):
             raise SurveyError(f"line {n}: facts must be an object")
         if kind == "hardware":
+            if data.get("cpu_cores") is not None and "cpu_threads" not in data:
+                raise SurveyError(
+                    f"line {n}: cpu_cores without cpu_threads (the pre-0.1.1 meaning); {RESURVEY}"
+                )
             facts["hardware"].update(_clean(n, data, HW_KEYS, {"product": "model"}))
         elif kind == "os":
             facts["os"].update(_clean(n, data, OS_KEYS))
@@ -258,7 +313,7 @@ def parse(text: str, host: str) -> Survey:  # noqa: C901, PLR0912 - one branch p
         elif kind == "storage":
             _count(n, counts, kind)
             if _flagged(data):
-                _count_other(other, "flagged-storage")  # P2-D7 B3: skipped and counted, never printed
+                _skip(n, "flagged-storage", other, skipped)  # P2-D7 B3: skipped and counted, never printed
                 continue
             vol = _clean(n, data, ("mount", "fs", "size_mb"))
             if "size_mb" in vol:
@@ -267,13 +322,16 @@ def parse(text: str, host: str) -> Survey:  # noqa: C901, PLR0912 - one branch p
                 facts["storage"].append(vol)
         elif kind == "export":
             _count(n, counts, kind)
+            if _flagged(data):
+                _skip(n, "flagged-export", other, skipped)  # R7: like a flagged storage line
+                continue
             exp = _clean(n, data, ("path", "rule"))
             if "path" in exp and "rule" in exp:
                 exports[exp["path"]] = exp["rule"]
         else:
             other[kind] = other.get(kind, 0) + 1
     if at is None:
-        raise SurveyError("no msm-survey/1 line")
+        raise SurveyError(f"no {FORMAT} line")
     for vol in facts["storage"]:
         if vol["mount"] in exports:
             vol["export_rule"] = exports[vol["mount"]]
@@ -285,6 +343,7 @@ def parse(text: str, host: str) -> Survey:  # noqa: C901, PLR0912 - one branch p
         other=other,
         device_hostname=device_hostname,
         addresses=addresses,
+        skipped=skipped,
     )
 
 
@@ -303,6 +362,20 @@ def identity(host: dict, parsed: Survey) -> str | None:
     if stored and (parsed.device_hostname or "").lower() != stored.lower():
         return "the surveyed device_hostname differs from the stored one"
     return None
+
+
+def identity_notice(host: dict, parsed: Survey) -> str | None:
+    """P2-D7 R5: the identity rests on the primary IP alone when the host has no stored device_hostname; the
+    surveyed one (validated single-line text, JSON-quoted) is offered to store as the second proof."""
+    if host.get("device_hostname"):
+        return None
+    seen = json.dumps(parsed.device_hostname, ensure_ascii=True) if parsed.device_hostname else None
+    offer = (
+        f"surveyed device_hostname {seen}: store it on the host to make it a second proof"
+        if seen
+        else "the survey reports no device_hostname"
+    )
+    return f"identity rests on the primary IP only (the host has no stored device_hostname); {offer}"
 
 
 def _kind(sources: dict | None, key: str) -> str | None:
