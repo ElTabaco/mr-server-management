@@ -27,7 +27,9 @@ is untrusted:
   `export` line sets export_rule of the volume whose mount is its path.
 - disks (P2-D8): an `lsblk` line (host-survey.sh: the `lsblk -J -b -d` document + mmc_types) or `disk` lines
   (sysfs: host-survey.sh without lsblk, adb-survey.sh's eMMC) -> _disk(); what is no physical disk is counted
-  as `excluded-disk` (A5), a disk entry with a secret-shaped value is skipped as `flagged-disk`.
+  as `excluded-disk` (A5, R8), a disk entry with a secret-shaped value is skipped as `flagged-disk`, one with
+  neither a size nor a kind as `unreadable-disk` (R1); an mmc type other than SD / MMC is dropped and
+  counted as `invalid-mmc-type`.
 - interfaces (B16:s1): loopback (ifname lo, 127.0.0.0/8, ::1), virtual interfaces (VIRTUAL_PREFIXES:
   container bridges, veth, CNI, flannel, tunnels sit/ip6tnl/gre, ...) and interfaces without an address are
   NOT facts; they are counted in `other` as loopback / virtual-interface / interface-without-address. An
@@ -46,7 +48,8 @@ plan(host_doc, facts, source, prefer_survey) -> Plan(changes, conflicts, body): 
 absent -> set; equal -> nothing; different -> a conflict (stored value and its source kind kept) unless
 prefer_survey, then set and re-stamped. Interfaces are matched by address (ipaddress objects), then by
 ifname: a surveyed address that is the stored primary address sets ifname / mac on that interface.
-Disks: _plan_disks (one replace; A9: a notes-only list is replaced by the measured disks). body = ONE write
+Disks: _plan_disks (one replace; A9: a notes-only list is replaced by the measured disks when each notes disk
+gets a measured size, else one `disks` conflict - R2). body = ONE write
 (B16:s1): PUT /v1/hosts/{name}/facts with hardware / os / storage / disks and, when changed, the full
 `interfaces` list - the
 API applies it in one transaction, so a refusal leaves nothing written.
@@ -80,9 +83,14 @@ KINDS = ("os", "hardware", "interface", "storage", "export", "disk", "lsblk", *O
 # P2-D8 (A5): block devices that are no physical disk - virtual, RAID, optical, network, flash partitions,
 # eMMC boot/RPMB areas, the Synology boot flash. Also excluded: lsblk TYPE other than disk, removable without
 # a size.
+# P2-D8 R8: also ZFS volumes (zd), Ceph RBD, DRBD, persistent memory (pmem, its namespaces), null_blk and - by
+# transport - iSCSI LUNs (EXCLUDED_TRANSPORTS).
 EXCLUDED_DISK_RE = re.compile(
-    r"(?:loop|ram|zram|dm-|md|sr|nbd|mtdblock)[0-9]+|mmcblk[0-9]+(?:boot[0-9]+|rpmb)|synoboot[0-9]*"
+    r"(?:loop|ram|zram|dm-|md|sr|nbd|mtdblock|zd|rbd|drbd|nullb)[0-9]+|pmem[0-9]+(?:\.[0-9]+)?s?"
+    r"|mmcblk[0-9]+(?:boot[0-9]+|rpmb)|synoboot[0-9]*"
 )
+EXCLUDED_TRANSPORTS = ("iscsi",)
+MMC_KINDS = {"SD": "sd", "MMC": "emmc"}  # device/type of an mmcblk device; any other text is no type (R1)
 SECTOR_BYTES = 512
 DISK_KEYS = ("name", "model", "size_bytes", "kind", "transport", "rotational")
 VIRTUAL_PREFIXES = (
@@ -315,12 +323,14 @@ def _opt_text(n: int, key: str, value: object) -> str | None:
     return text or None
 
 
-def _disk(n: int, data: dict) -> dict | None:
+def _disk(n: int, data: dict, other: dict) -> dict | None:
     """P2-D8: one block device -> {name, model, size_bytes, kind, transport, rotational} (null values
-    dropped), or None when it is no physical disk (EXCLUDED_DISK_RE, an lsblk TYPE other than disk, removable
-    without a size). size: lsblk `size` in bytes, sysfs `size_sectors` in 512-byte sectors (multiplied here,
-    never in the shell). kind: nvme (name/transport), sd / emmc (mmcblk by device/type SD / MMC, else
-    unknown), usb (removable on the usb transport), else hdd / ssd by rotational, unknown without it."""
+    dropped), or None when it is no physical disk (EXCLUDED_DISK_RE, EXCLUDED_TRANSPORTS, an lsblk TYPE
+    other than disk, removable without a size). size: lsblk `size` in bytes, sysfs `size_sectors` in 512-byte
+    sectors (multiplied here, never in the shell). kind: nvme (name/transport), sd / emmc (mmcblk by
+    device/type SD / MMC, else unknown), usb (removable on the usb transport), else hdd / ssd by rotational,
+    unknown without it. R1: an mmc_type other than SD / MMC (e.g. the error text an old adbd printed on
+    stdout) is no type, counted in OTHER as `invalid-mmc-type`; never printed."""
     name = _opt_text(n, "name", data.get("name"))
     if name is None:
         raise SurveyError(f"line {n}: a disk line needs the device name")
@@ -333,13 +343,16 @@ def _disk(n: int, data: dict) -> dict | None:
     dev_type = _opt_text(n, "type", data.get("type"))
     transport = (_opt_text(n, "tran", data.get("tran")) or "").lower() or None
     model = _opt_text(n, "model", data.get("model"))
-    mmc_type = (_opt_text(n, "mmc_type", data.get("mmc_type")) or "").upper()
+    mmc_type = _opt_text(n, "mmc_type", data.get("mmc_type"))
     if (
         EXCLUDED_DISK_RE.fullmatch(name)
+        or transport in EXCLUDED_TRANSPORTS
         or (dev_type is not None and dev_type != "disk")
         or (removable and size is None)
     ):
         return None
+    if mmc_type is not None and mmc_type.upper() not in MMC_KINDS:
+        _count_other(other, "invalid-mmc-type")
     if name.startswith("nvme") and transport is None:
         transport = "nvme"
     if name.startswith("mmcblk") and transport is None:
@@ -347,7 +360,7 @@ def _disk(n: int, data: dict) -> dict | None:
     if transport == "nvme":
         kind = "nvme"
     elif transport == "mmc":
-        kind = {"SD": "sd", "MMC": "emmc"}.get(mmc_type, "unknown")
+        kind = MMC_KINDS.get((mmc_type or "").upper(), "unknown")
     elif transport == "usb" and removable:
         kind = "usb"
     elif rotational is None:
@@ -363,6 +376,18 @@ def _disk(n: int, data: dict) -> dict | None:
         "rotational": rotational,
     }
     return {k: v for k, v in disk.items() if v is not None}
+
+
+def _add_disk(n: int, disk: dict | None, disks: list, other: dict, skipped: list) -> None:
+    """None = no physical disk (`excluded-disk`). R1: a disk with neither a size nor a kind tells nothing but
+    a device name (a block device whose files could not be read) - skipped as `unreadable-disk`, so it cannot
+    close the disk>=1 gap or replace a notes disk."""
+    if disk is None:
+        _count_other(other, "excluded-disk")
+    elif disk.get("size_bytes") is None and disk["kind"] == "unknown":
+        _skip(n, "unreadable-disk", other, skipped)
+    else:
+        disks.append(disk)
 
 
 def parse(text: str, host: str) -> Survey:  # noqa: C901, PLR0912 - one branch per survey kind
@@ -423,11 +448,7 @@ def parse(text: str, host: str) -> Survey:  # noqa: C901, PLR0912 - one branch p
             if _flagged(data):
                 _skip(n, "flagged-disk", other, skipped)  # like a flagged storage line: never printed
                 continue
-            disk = _disk(n, data)
-            if disk is None:
-                _count_other(other, "excluded-disk")
-            else:
-                facts["disks"].append(disk)
+            _add_disk(n, _disk(n, data, other), facts["disks"], other, skipped)
         elif kind == "lsblk":  # P2-D8: the `lsblk -J -b -d` document of host-survey.sh, one line
             devices, mmc_types = data.get("blockdevices"), data.get("mmc_types") or {}
             if not isinstance(devices, list) or not isinstance(mmc_types, dict):
@@ -440,11 +461,7 @@ def parse(text: str, host: str) -> Survey:  # noqa: C901, PLR0912 - one branch p
                     _skip(n, "flagged-disk", other, skipped)
                     continue
                 mmc_type = mmc_types.get(dev["name"]) if isinstance(dev.get("name"), str) else None
-                disk = _disk(n, {**dev, "mmc_type": mmc_type})
-                if disk is None:
-                    _count_other(other, "excluded-disk")
-                else:
-                    facts["disks"].append(disk)
+                _add_disk(n, _disk(n, {**dev, "mmc_type": mmc_type}, other), facts["disks"], other, skipped)
         elif kind == "export":
             _count(n, counts, kind)
             if _flagged(data):
@@ -634,8 +651,11 @@ def _plan_disks(stored, measured, source, prefer, changes, conflicts) -> list | 
     - no surveyed disk: nothing (a survey that could not read the block devices removes nothing);
     - no stored disk: every surveyed disk is set;
     - every stored disk has notes sources only (A9): the notes list is REPLACED by the measured disks (the
-      replacement is one change, shown in the dry-run); a notes kind that differs from the measured kind of
-      its paired disk is a conflict and the notes kind (with its source) stays, unless prefer;
+      replacement is one change, shown in the dry-run) when every notes disk is paired with a measured
+      disk that has a size (R2: a weaker measurement - fewer disks, e.g. one skipped as flagged-disk, or a
+      disk without a size - never replaces notes); else the whole list is ONE conflict (`disks`) and the
+      notes stay, unless prefer. A notes kind that differs from the measured kind of its paired disk is a
+      conflict and the notes kind (with its source) stays, unless prefer;
     - else the disks are matched by device name: a new device is added, a different value is a conflict
       unless prefer, a stored disk the survey did not report is kept."""
     if not measured:
@@ -645,7 +665,13 @@ def _plan_disks(stored, measured, source, prefer, changes, conflicts) -> list | 
         changes.extend((f"disks[{d['name']}]", None, d) for d in measured)
         return fresh
     if all(_source_kinds(d) <= {"notes"} for d in stored):
-        for old, i in _pair(stored, measured):
+        pairs = _pair(stored, measured)
+        sized = len(pairs) == len(stored) and all(fresh[i].get("size_bytes") is not None for _old, i in pairs)
+        if not sized and not prefer:
+            kind = "notes" if any(_source_kinds(d) for d in stored) else None
+            conflicts.append(("disks", [_plain(d) for d in stored], kind, [_plain(d) for d in fresh]))
+            return None
+        for old, i in pairs:
             row, notes_kind = fresh[i], old.get("kind")
             if notes_kind is None or row.get("kind") in (None, notes_kind):
                 continue

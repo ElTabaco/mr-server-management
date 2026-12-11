@@ -223,9 +223,10 @@ fi
 # document with the newlines and indentation removed (the layout differs between util-linux versions, values
 # stay as lsblk printed them) plus mmc_types (device/type SD or MMC of every mmcblk device). Without lsblk (or
 # when it fails) one `disk` line per /sys/block device: size in 512-byte sectors, rotational, removable,
-# device/model, the transport from the device path (usb, nvme, sata, mmc). survey-ingest multiplies the sizes
+# device/model, the transport from the device path (iscsi, usb, nvme, sata, mmc). survey-ingest multiplies the sizes
 # (never shell arithmetic) and drops what is no physical disk (virtual, RAID, optical, network, flash, eMMC
-# boot/RPMB areas, synoboot, removable without a size); the sysfs loop skips those names already.
+# boot/RPMB areas, synoboot, ZFS volumes, Ceph/DRBD, pmem, null_blk, iSCSI LUNs, removable without a size); the
+# sysfs loop skips those names already.
 SYSBLOCK="$ROOT/sys/block"
 MMC_TYPES=""
 for dev in "$SYSBLOCK"/mmcblk*; do
@@ -240,10 +241,21 @@ LSBLK=""
 if has lsblk; then
     LSBLK=$(lsblk -J -b -d -e 1,7 -o NAME,TYPE,SIZE,ROTA,RM,TRAN,MODEL 2>/dev/null | sed -e 's/^[[:space:]]*//' | tr -d '\n\r')
 fi
+# P2-D8 R7: a line survey-ingest cannot read takes the sysfs path instead - longer than its MAX_LINE (16384
+# characters; ${#} counts bytes here, LC_ALL=C, never fewer than characters) or with the \xNN escapes of an old
+# util-linux (no JSON escape).
+LSBLK_LINE=""
 case "$LSBLK" in
+    *'\x'*) ;;
     '{"blockdevices":'*'}')
-        printf '{"format":"msm-survey/3","host":%s,"at":%s,"kind":"lsblk","facts":%s,"mmc_types":{%s}}}\n' \
-            "$(js "$HOST")" "$(js "$AT")" "${LSBLK%\}}" "$MMC_TYPES"
+        LSBLK_LINE=$(printf '{"format":"msm-survey/3","host":%s,"at":%s,"kind":"lsblk","facts":%s,"mmc_types":{%s}}}' \
+            "$(js "$HOST")" "$(js "$AT")" "${LSBLK%\}}" "$MMC_TYPES")
+        [ "${#LSBLK_LINE}" -le 16384 ] || LSBLK_LINE=""
+        ;;
+esac
+case "$LSBLK_LINE" in
+    ?*)
+        printf '%s\n' "$LSBLK_LINE"
         ;;
     *)
         for dev in "$SYSBLOCK"/*; do
@@ -251,9 +263,11 @@ case "$LSBLK" in
             NAME=${dev##*/}
             case "$NAME" in
                 loop* | ram* | zram* | dm-* | md* | sr* | nbd* | mtdblock* | mmcblk*boot* | mmcblk*rpmb | synoboot*) continue ;;
+                zd[0-9]* | rbd[0-9]* | drbd[0-9]* | pmem[0-9]* | nullb[0-9]*) continue ;; # R8: ZFS, Ceph, DRBD, pmem, null_blk
             esac
             TRAN=""
             case "$(readlink -f "$dev" 2>/dev/null)" in
+                */session[0-9]*/*) TRAN=iscsi ;; # R8: an iSCSI LUN (survey-ingest drops it)
                 */usb[0-9]*/*) TRAN=usb ;;
                 */nvme/*) TRAN=nvme ;;
                 */mmc_host/*) TRAN=mmc ;;

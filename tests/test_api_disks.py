@@ -121,6 +121,9 @@ def test_disks_and_storage_go_in_one_transaction(env):
         [{"transport": 5}],
         [{"model": "a\nb"}],
         [{"name": "sda"}, {"name": "sda"}],  # one device name twice
+        [{}],  # P2-D8 rework R6: a disk row without any value
+        [{"name": None, "size_bytes": None}],
+        [{"sources": {}}],
         [{"model": "x", "sources": {"name": NOTES}}],  # a source without a value
         ["sda"],
     ],

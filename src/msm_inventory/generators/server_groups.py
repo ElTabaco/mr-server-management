@@ -123,6 +123,23 @@ def _ip(host: dict) -> str | None:
     return (primary or with_ip)[0]["ip"] if with_ip else None
 
 
+def _sizes(name: str, host: dict, columns: list[str]) -> dict:
+    """The SIZE_COLUMNS this group's columns name (R4: formatted only then, so a value the DB CHECKs would
+    refuse - from a cache or a hand-made document - stops only a group that shows it, as a RenderError naming
+    the group and the column, never the value)."""
+    values = {"RAM": (sizes.format_ram, (host.get("hardware") or {}).get("memory_mb"))}
+    values["Disk"] = (sizes.format_disks, host.get("disks"))
+    out = {}
+    for col in SIZE_COLUMNS:
+        if col in columns:
+            fmt, value = values[col]
+            try:
+                out[col] = fmt(value)
+            except ValueError:
+                raise RenderError(f"group {name}: {col} needs positive integer sizes") from None
+    return out
+
+
 def _rows(snapshot: dict, name: str, columns: list[str]) -> list[dict]:
     members = [
         h
@@ -144,8 +161,7 @@ def _rows(snapshot: dict, name: str, columns: list[str]) -> list[dict]:
                 raise RenderError(f"group {name}: a vault {col} note must not be blank or end in whitespace")
         cells |= {col: vault_notes.join_cell(values[col], cells.get(col)) for col in vault_notes.NOTE_COLUMNS}
         cells["Host"] = h["name"]
-        cells["RAM"] = sizes.format_ram((h.get("hardware") or {}).get("memory_mb"))
-        cells["Disk"] = sizes.format_disks(h.get("disks"))
+        cells |= _sizes(name, h, columns)
         rows.append({c: MISSING if cells.get(c) in (None, "") else cells[c] for c in columns})
     return rows
 

@@ -19,7 +19,8 @@ one, else exit 2 and nothing is written (survey.identity). Only addresses of non
 (P2-D7 R5); an identity that rests on the primary IP alone is reported as a notice with the surveyed
 device_hostname. A msm-survey/1 or msm-survey/2 file (scripts before 0.2.0) is refused (R1, P2-D8 A11).
 Disks (P2-D8): one replace of the disk list; a list that holds notes values only is replaced by the measured
-disks (A9, shown as `set disks = ...` in the plan), a different kind of a paired disk is a conflict. Skipped
+disks (A9, shown as `set disks = ...` in the plan) when every notes disk gets a measured disk with a size,
+else it is one `conflict disks` (R2); a different kind of a paired disk is a conflict. Skipped
 lines are listed by line number and reason, never by value (R7).
 
 extract-notes: the structured parts of the vault file (and of <skills>/<skill>/references/*.md) ->

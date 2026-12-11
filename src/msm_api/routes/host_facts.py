@@ -138,8 +138,8 @@ def _host(conn, name: str) -> dict | None:
         "Body: any of `hardware` and `os` (objects, merged), `storage` and `disks` (lists, each replaces the"
         " host's list) and `interfaces` (the full list), in one transaction. A disk: `name`, `model`,"
         " `size_bytes` (positive integer), `kind` (ssd, hdd, nvme, sd, emmc, usb, unknown), `transport`,"
-        " `rotational` (boolean), each nullable, plus optional `sources` per column; a device name at most"
-        " once. 422 invalid-facts for anything else; 404 host-not-found."
+        " `rotational` (boolean), each nullable but at least one set, plus optional `sources` per column; a"
+        " device name at most once. 422 invalid-facts for anything else; 404 host-not-found."
     ),
 )
 def put_facts(request: Request, name: str, body: dict = Body(...)):  # noqa: B008
@@ -199,13 +199,16 @@ def _storage(conn, hid: int, volumes: object, stamp: dict) -> None:
 
 def _disks(conn, hid: int, disks: object, stamp: dict) -> None:
     """P2-D8: the host's physical disks, a full-list replace (like storage). kind one of DISK_KINDS,
-    size_bytes a positive integer, rotational a boolean (each may be null); a device name at most once."""
+    size_bytes a positive integer, rotational a boolean (each may be null, but not all of them: R6); a device
+    name at most once."""
     if not isinstance(disks, list):
         raise _Refused(422, ERROR, issues=[_issue("$.disks", "structure", "a list")])
     rows, names = [], set()
     for i, disk in enumerate(disks):
         path = f"$.disks[{i}]"
         values, client = _part(path, disk, snapshot_io.DISK_COLS, DISK_INTS, DISK_BOOLS)
+        if all(value is None for value in values.values()):  # R6: a row without any fact closes no gap
+            raise _Refused(422, ERROR, issues=[_issue(path, "structure", "a disk with at least one value")])
         kind = values.get("kind")
         if kind is not None and kind not in snapshot.DISK_KINDS:
             raise _Refused(

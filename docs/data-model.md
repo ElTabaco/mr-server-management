@@ -59,7 +59,9 @@ Seeded by 0001: hosts `server`, `nas`, `device`, `adb-device`; services `k8s-app
 `llm-endpoint`. `required_facts` drives the gap report (`hardware.cpu`, `hardware.memory_mb`, `os.os_name`,
 `os.kernel`, `os.os_version`, `interface.mac`, `storage>=1`; since 0006 also `disk>=1` and `storage.size_bytes`
 for `server` and `nas`). Entries: `hardware.<k>` / `os.<k>` (the column or attribute k is set), `interface.<k>`
-(ANY interface has k), `storage.<k>` (EVERY volume has k; a host without volumes is reported by `storage>=N`),
+(ANY interface has k), `storage.<k>` (EVERY volume has k; a host without volumes is reported by `storage>=N`;
+name a fact column or attribute - for a row key like `id` / `host_id` the SQL side always finds it and the
+export has none, so the two sides differ),
 `storage>=N`, `disk>=N` (at least N rows), `service.<k>` (never missing). SQL `reporting.gaps` and Python
 `msm_inventory/gaps.py` implement the same rules (parity test). The initial import sets `entity_type = server` for
 every host because no source format carries a type (T23-FFIX-1); population sets the real type and `inventory
@@ -145,12 +147,15 @@ down migration ([deploy runbook](deploy-runbook.md#upgrade-a-released-version)).
 1.8 GiB. `storage_volume` stays the mounted-filesystem record (df sizes; a notes value like `/data 8.1 G` is a
 filesystem size). The new table `disk` holds PHYSICAL disks: from the survey (`lsblk -J -b -d`, else
 `/sys/block`; the adb survey reads the eMMC) or from notes/owner values (nominal size, no device name). Not a
-disk: loop, ram, zram, dm-, md (RAID), sr, nbd, mtdblock, the eMMC boot/RPMB areas, the Synology `synoboot`
-flash and removable devices without a size. No serial numbers are stored. Triggers: `msm_touch`,
+disk: loop, ram, zram, dm-, md (RAID), sr, nbd, mtdblock, ZFS volumes (zd), Ceph RBD, DRBD, pmem, null_blk,
+iSCSI LUNs (transport iscsi), the eMMC boot/RPMB areas, the Synology `synoboot` flash and removable devices
+without a size. No serial numbers are stored. Triggers: `msm_touch`,
 `msm_require_sources('id', 'host_id', 'ord')`, `msm_reject_secrets` (0006 creates them; 0003's loop covered only
 the tables that existed then). A device name is unique per host. The snapshot stays `msm-snapshot/2` with the
 additive host list `disks` (an older lib never validates an export). Survey re-runs: a disk list whose sources
-are all `notes` is replaced by the measured disks (A9); a measured kind that differs from the notes kind of the
+are all `notes` is replaced by the measured disks (A9) only when every notes disk gets a measured disk WITH a
+size - fewer measured disks or one without a size is one `disks` conflict and the notes stay unless
+`--prefer survey` (R2: a weaker measurement never replaces notes); a measured kind that differs from the notes kind of the
 paired disk is a conflict and the notes kind stays unless `--prefer survey` (USB bridges report SSDs as
 rotational).
 
@@ -160,8 +165,9 @@ parity-tested SQL copy - `reporting.hardware`): RAM below 1024 MiB as `457 MiB`,
 whole GB below 1000 GB, TB with at most one decimal above, whole MB below 1 GB; a disk without a size is `?`;
 `-` (null) without a value. Rounding is half up on the exact integer.
 
-`Server-Groups.md`: `RAM` and `Disk` are reserved DERIVED vault columns (like Host / IP / User): never stored in
-`vault_row.cells` (the builder drops them), rendered only for a group whose vault columns name them - the owner
+`Server-Groups.md`: `RAM` and `Disk` are reserved DERIVED vault columns (like Host / IP / User): never read
+from `vault_row.cells` (the builder drops them; a cell of that name written through the API or an import is
+stored but never rendered - the generator overwrites it), formatted and rendered only for a group whose vault columns name them - the owner
 adds them after `User` with `PUT /v1/groups/<g>` once the 0.2.0 lib is installed, so the lib upgrade itself
 renders byte-identical files.
 

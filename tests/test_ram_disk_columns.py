@@ -11,7 +11,9 @@ import pytest
 
 from msm_inventory import builder
 from msm_inventory.commands import read
+from msm_inventory.generators import RenderError
 from msm_inventory.generators.server_groups import (
+    SIZE_COLUMNS,
     LegacyTableDiffers,
     convert_legacy,
     render_server_groups,
@@ -122,3 +124,33 @@ def test_list_hosts_table_shows_ram_and_disk_columns():
     assert gamma.endswith("9.6 GiB  2x 4 TB + 500 GB")
     beta = next(line for line in lines if line.startswith("mr-beta-server"))
     assert beta.split()[-2:] == ["-", "-"]
+
+
+# ---------------------------------------------------------------- P2-D8 rework R4
+
+
+def _bad_memory(snap: dict) -> dict:
+    """A cache or hand-made document may carry a value the DB CHECKs (memory_mb > 0) would refuse."""
+    next(h for h in snap["hosts"] if h["name"] == "mr-gamma-nas")["hardware"]["memory_mb"] = 0
+    return snap
+
+
+def test_r4_sizes_are_formatted_only_for_a_group_that_names_the_column():
+    assert render_server_groups(_bad_memory(_with_sizes()), GENERATED).text == GENERATED
+
+
+def test_r4_a_bad_size_value_is_a_render_error_naming_the_group():
+    with pytest.raises(RenderError, match="group cluster: RAM") as exc:
+        render_server_groups(_bad_memory(_enable(_with_sizes())), GENERATED)
+    assert type(exc.value) is RenderError and "mr-gamma-nas" not in str(exc.value)
+
+
+def test_r4_a_bad_disk_size_is_a_render_error_too():
+    snap = _enable(_with_sizes())
+    next(h for h in snap["hosts"] if h["name"] == "mr-gamma-nas")["disks"][0]["size_bytes"] = "4 TB"
+    with pytest.raises(RenderError, match="group cluster: Disk"):
+        render_server_groups(snap, GENERATED)
+
+
+def test_r4_size_columns_is_the_reserved_set():
+    assert set(SIZE_COLUMNS) == {"RAM", "Disk"} <= set(builder.DERIVED_VAULT_COLUMNS)

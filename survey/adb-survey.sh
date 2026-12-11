@@ -98,10 +98,20 @@ if [ -n "$DF" ]; then
     done
 fi
 
-# the eMMC (P2-D8): /sys/block/mmcblk0 size (512-byte sectors) and device/type (MMC = eMMC, SD = card); no disk
-# line when neither can be read
+# the eMMC (P2-D8): /sys/block/mmcblk0 size (512-byte sectors) and device/type (MMC = eMMC, SD = card). Only
+# a positive number of sectors and the type SD or MMC are printed (P2-D8 R1: adbd without the v2 shell protocol,
+# Android 6 and older, prints a refused `cat` on stdout with exit 0); no disk line when neither is valid.
 EMMC_SECTORS=$(adb -s "$SERIAL" shell cat /sys/block/mmcblk0/size 2>/dev/null | tr -d '\r' | head -n 1)
 EMMC_TYPE=$(adb -s "$SERIAL" shell cat /sys/block/mmcblk0/device/type 2>/dev/null | tr -d '\r' | head -n 1)
+case "$EMMC_SECTORS" in
+    '' | *[!0-9]*) EMMC_SECTORS="" ;;
+    *[1-9]*) ;;
+    *) EMMC_SECTORS="" ;; # 0: no size
+esac
+case "$EMMC_TYPE" in
+    SD | MMC) ;;
+    *) EMMC_TYPE="" ;;
+esac
 if [ -n "$EMMC_SECTORS$EMMC_TYPE" ]; then
     emit disk "\"source\":\"sysfs\",\"name\":\"mmcblk0\",\"size_sectors\":$(jn "$EMMC_SECTORS"),\"rota\":0,\"rm\":0,\"tran\":\"mmc\",\"model\":null,\"mmc_type\":$(js "$EMMC_TYPE")"
 fi

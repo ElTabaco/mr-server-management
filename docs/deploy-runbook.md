@@ -286,10 +286,11 @@ Same steps 1-9; what is specific to this release:
   must still be EQUAL - RAM/Disk columns appear only where a group's vault columns name them.
 - After step 7, one group at a time: `PUT /v1/groups/<g>` with `vault.columns` = the current columns with
   `RAM`, `Disk` inserted after `User`; the next generation rewrites that group's block only (prose outside the
-  blocks is byte-identical); RAM/Disk values are derived, never stored in `vault_row.cells`.
+  blocks is byte-identical); RAM/Disk values are derived, never read from `vault_row.cells`.
 - Notes fill (hosts the survey cannot reach): `hardware.memory_mb` through `msm-proposals/1`; `disks` and
   `storage` through reviewed `PUT /v1/hosts/<h>/facts` bodies with a `notes` source per value citing the vault
-  line ([population](population.md)). A re-survey later replaces a notes-only disk list by the measured disks.
+  line ([population](population.md)). A re-survey later replaces a notes-only disk list by the measured disks when each notes disk gets a measured
+  size (else one `disks` conflict; read it before `--prefer survey`).
 - Step 9: ingest only `msm-survey/3` files (scripts of 0.2.0); `msm-survey/2` and `/1` files are refused -
   survey the host again under its own owner unlock.
 - The Grafana Hardware panel (separate dashboard repository) reads `reporting.hardware`: merge it only after

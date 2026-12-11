@@ -269,7 +269,7 @@
           "hosts"
         ],
         "summary": "Merge hardware / os facts and replace storage volumes and disks of a host",
-        "description": "Body: any of `hardware` and `os` (objects, merged), `storage` and `disks` (lists, each replaces the host's list) and `interfaces` (the full list), in one transaction. A disk: `name`, `model`, `size_bytes` (positive integer), `kind` (ssd, hdd, nvme, sd, emmc, usb, unknown), `transport`, `rotational` (boolean), each nullable, plus optional `sources` per column; a device name at most once. 422 invalid-facts for anything else; 404 host-not-found.",
+        "description": "Body: any of `hardware` and `os` (objects, merged), `storage` and `disks` (lists, each replaces the host's list) and `interfaces` (the full list), in one transaction. A disk: `name`, `model`, `size_bytes` (positive integer), `kind` (ssd, hdd, nvme, sd, emmc, usb, unknown), `transport`, `rotational` (boolean), each nullable but at least one set, plus optional `sources` per column; a device name at most once. 422 invalid-facts for anything else; 404 host-not-found.",
         "operationId": "put_facts_v1_hosts__name__facts_put",
         "parameters": [
           {

@@ -5,7 +5,10 @@ another adb command unnoticed. Every call appends `<json argv>` to the file FAKE
 survey sends adb's stderr to /dev/null; the test keeps the log outside the dirs it scans for new files).
 FAKE_ADB_OFFLINE=1: get-state answers `offline` (exit 1). FAKE_ADB_NO_NET_HOSTNAME=1: net.hostname is unset;
 FAKE_ADB_NO_DEVICE_NAME=1: `settings get global device_name` answers `null` (Android's form of unset).
-FAKE_ADB_NO_STORAGE=1 (P2-D8): df, /proc/mounts and /sys/block are refused (SELinux), exit 1."""
+FAKE_ADB_NO_STORAGE=1 (P2-D8): df, /proc/mounts and /sys/block are refused (SELinux), exit 1.
+P2-D8 rework (R1): FAKE_ADB_STDOUT_ERRORS=1 answers a /sys/block read with the error text on STDOUT and exit 0
+(adbd without the v2 shell protocol, Android 6 and older); FAKE_ADB_EMMC_TYPE / FAKE_ADB_EMMC_SIZE replace the
+answer of /sys/block/mmcblk0/device/type / size."""
 
 import json
 import os
@@ -72,6 +75,17 @@ def main(argv):
         if no_storage and (cmd in STORAGE or cmd[1:2] and cmd[1].startswith("/sys/block/")):
             sys.stderr.write("Permission denied\n")
             return 1
+        if cmd[:1] == ("cat",) and cmd[1:2] and cmd[1].startswith("/sys/block/"):
+            if os.environ.get("FAKE_ADB_STDOUT_ERRORS") == "1":
+                sys.stdout.write(f"/system/bin/sh: cat: {cmd[1]}: No such file or directory\n")
+                return 0
+            override = {
+                "/sys/block/mmcblk0/device/type": "FAKE_ADB_EMMC_TYPE",
+                "/sys/block/mmcblk0/size": "FAKE_ADB_EMMC_SIZE",
+            }.get(cmd[1])
+            if override and override in os.environ:
+                sys.stdout.write(os.environ[override] + "\n")
+                return 0
         if cmd in SHELL:
             sys.stdout.write(SHELL[cmd])
             return 0

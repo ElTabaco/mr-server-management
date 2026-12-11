@@ -120,14 +120,21 @@ Only for what section 1-3 left open, one host at a time:
 - Disks (P2-D8, 0.2.0): host-survey.sh prints ONE `lsblk` line - the `lsblk -J -b -d -e 1,7` document (ram and
   loop devices left out) plus the SD/MMC type of every mmcblk device - or, without lsblk, one `disk` line per
   `/sys/block` device (size in 512-byte sectors, rotational, removable, model, the transport from the device
-  path). adb-survey.sh prints the eMMC (`/sys/block/mmcblk0` size and `device/type`) and `storage` lines of
+  path). An lsblk document the ingest could not read (longer than one survey line - 16384 characters, about 140
+  block devices - or with the `\xNN` escapes of an old util-linux) takes the `/sys/block` path instead (R7).
+  adb-survey.sh prints the eMMC (`/sys/block/mmcblk0` size and `device/type`; only a positive sector count
+  and the type `SD` / `MMC`, no disk line when neither is valid - R1) and `storage` lines of
   `/data`, `/system` and `/cache` (`df -k`, KiB; the filesystem type from `/proc/mounts`; `/system` may show as `/`
   on system-as-root devices). A device that is no physical disk (loop, ram, zram, dm-, md RAID, sr, nbd,
-  mtdblock, mmcblk boot/RPMB, `synoboot`, a removable device without a size) is counted as `excluded-disk`;
-  a disk entry with a secret-shaped value is skipped (`flagged-disk`). kind: `nvme`, `sd` / `emmc` (mmcblk by
+  mtdblock, zd (ZFS), rbd, drbd, pmem, nullb, an iSCSI LUN, mmcblk boot/RPMB, `synoboot`, a removable device
+  without a size) is counted as `excluded-disk`; a disk entry with a secret-shaped value is skipped
+  (`flagged-disk`), one with neither a size nor a kind (unreadable block device files) too
+  (`unreadable-disk`); an mmc type other than `SD` / `MMC` is dropped and counted (`invalid-mmc-type`). kind: `nvme`, `sd` / `emmc` (mmcblk by
   its type), `usb` (removable on USB), else `hdd` / `ssd` by rotational, `unknown`. The disk list is written as
   ONE replace: a first survey sets every disk; a stored list whose values are ALL notes-sourced is replaced by
-  the measured disks (`set disks = [...] (was [...])` in the dry-run, A9) - when a measured kind differs from
+  the measured disks (`set disks = [...] (was [...])` in the dry-run, A9) when every notes disk gets a
+  measured disk WITH a size - else the list stays and is ONE `conflict disks` (fewer measured disks, e.g. one
+  skipped, or a disk without a size; R2), resolved only by `--prefer survey`; when a measured kind differs from
   the kind of the paired notes disk (same transport, nearest size; a USB bridge reports an SSD as rotational)
   that is a conflict and the notes kind stays unless `--prefer survey`; otherwise disks are matched by device
   name (a new device is added, a different value is a conflict, a disk the survey did not see stays). A
