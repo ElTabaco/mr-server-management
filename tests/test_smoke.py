@@ -12,7 +12,7 @@ def test_packages_import_from_src():
 
 def test_the_release_version_is_one_value_everywhere():
     """P2-D7: the next image tag vX.Y.Z equals pyproject, both packages and the OpenAPI document
-    (P2-D8: 0.2.0)."""
+    (P2-D8: 0.2.0; P2-D9: 0.2.1)."""
     import json
     import re
     from pathlib import Path
@@ -21,4 +21,4 @@ def test_the_release_version_is_one_value_everywhere():
     pyproject = re.search(r'(?m)^version = "([^"]+)"$', (repo / "pyproject.toml").read_text(encoding="utf-8"))
     openapi = json.loads((repo / "docs" / "openapi.json").read_text(encoding="utf-8"))["info"]["version"]
     versions = {importlib.import_module(n).__version__ for n in ("msm_api", "msm_inventory")}
-    assert versions == {pyproject.group(1)} == {openapi} == {"0.2.0"}
+    assert versions == {pyproject.group(1)} == {openapi} == {"0.2.1"}
