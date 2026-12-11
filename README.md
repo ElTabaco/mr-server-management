@@ -171,7 +171,7 @@ unauthenticated: group names, UNLOCKED count, last backup time), `/docs` and `/o
 | `MSM_DB_HOST`, `MSM_DB_PORT`, `MSM_DB_NAME` | required, `5432`, `msm` | as above |
 | `MSM_DB_ADMIN_USER` | required | owner role (`msm_admin`) |
 | `MSM_DB_ADMIN_PASSWORD` | required | its password (Secret); `PGPASSFILE` works too |
-| `MSM_MIGRATIONS_DIR` | required (image: `/app/migrations`) | versioned SQL migrations `0001`-`0006` (0006, 0.2.0: table `disk`, required facts `disk>=1` + `storage.size_bytes` for `server`/`nas`, views `reporting.hardware`/`disks`/`storage`; 0005: `hardware.cpu_threads` + the survey `cpu_cores` move, CamelCase path words in the secret guard; needs an API image that contains it) |
+| `MSM_MIGRATIONS_DIR` | required (image: `/app/migrations`) | versioned SQL migrations `0001`-`0007` (0007, 0.2.1: view `reporting.os`, one row per host with `os_name`/`os_version`/`kernel`/`arch`; 0006, 0.2.0: table `disk`, required facts `disk>=1` + `storage.size_bytes` for `server`/`nas`, views `reporting.hardware`/`disks`/`storage`; 0005: `hardware.cpu_threads` + the survey `cpu_cores` move, CamelCase path words in the secret guard; needs an API image that contains it) |
 | `MSM_DB_APP_PASSWORD`, `MSM_DB_GRAFANA_PASSWORD`, `MSM_DB_BACKUP_PASSWORD` | unset | set the role passwords of `msm_app`, `msm_grafana`, `msm_backup` |
 | `MSM_MIGRATE_WAIT_SECONDS` | `300` | wait for the database and the advisory lock (finite, >= 0; 5 s backoff) |
 

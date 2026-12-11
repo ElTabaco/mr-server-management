@@ -1,7 +1,7 @@
 # Data model (plan 1.2-1.5; D6, D7, A1, A2, s5)
 
 PostgreSQL 18, database `msm`. Tables live in `public`, the read-only Grafana views in `reporting`. Versioned
-SQL migrations `migrations/0001_core.sql` ... `0006_disks_sizes.sql` (applied by `python -m msm_api.migrate`,
+SQL migrations `migrations/0001_core.sql` ... `0007_reporting_os.sql` (applied by `python -m msm_api.migrate`,
 advisory lock, one transaction per file, checksum per file in `schema_migrations`). Migrations are frozen from
 the first deployment on: every later change is a new numbered file ([decisions](decisions.md#b17-follow-ups-t52-carries-these-into-the-runbook)).
 
@@ -72,7 +72,7 @@ Recipe for a new kind of record or field:
 
 1. A new fact of an existing table: put it under `attributes.<key>` (with a source) - no migration needed.
 2. A new entity kind: `POST /v1/entity-types {name, applies_to, description, required_facts}`.
-3. A new typed column or table: a NEW numbered migration (`0007_<name>.sql`; the last one is 0006) that creates the column/table with
+3. A new typed column or table: a NEW numbered migration (`0008_<name>.sql`; the last one is 0007) that creates the column/table with
    its constraints in the same file, adds it to the `msm_reject_secrets` trigger list and the provenance trigger
    when it holds facts, extends `reporting.*` when Grafana should see it; then `snapshot.py`, the API models and
    `docs/data-model.md`. Existing tests must stay green (migration rule c2-a5).
@@ -213,7 +213,9 @@ Views: `reporting.hosts`, `reporting.groups`, `reporting.lock_state`, `reporting
 `ram` text, `ram_source`, `disk_count`, `disk_bytes`, `disks` text, `disk_source`, `storage_count`,
 `storage_bytes`, `storage_source`; source columns = the source kinds, e.g. `notes, survey`), `reporting.disks`
 (one row per disk, with its `size` text and `source`) and `reporting.storage` (one row per volume, `source` =
-the kind of the size's source, else of the row's other values); SELECT for `msm_grafana`. Passwords are set as SCRAM-SHA-256 verifiers computed by the migrate
+the kind of the size's source, else of the row's other values), and since 0007 `reporting.os` (one row per host:
+`host`, `group_name`, `os_name`, `os_version`, `kernel`, `arch`; NULLs for a host without OS facts); SELECT for
+`msm_grafana`. Passwords are set as SCRAM-SHA-256 verifiers computed by the migrate
 runner (never sent in clear).
 `msm_app` and `msm_grafana` log in with `jit=off`, and `msm_find_mentions` / `msm_force_delete_host` pin
 `SET jit = off`: the per-column mention queries plan above `jit_above_cost` on these small tables, and the

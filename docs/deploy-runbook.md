@@ -296,6 +296,19 @@ Same steps 1-9; what is specific to this release:
 - The Grafana Hardware panel (separate dashboard repository) reads `reporting.hardware`: merge it only after
   `0006` is live, or the panel errors (missing relation).
 
+### Release notes 0.2.1 (`0007`, P2-D9: OS view for the Grafana page)
+
+Same steps 1-9; what is specific to this release:
+
+- Step 4: `0007_reporting_os.sql` adds the view `reporting.os` (one row per host: `host`, `group_name`,
+  `os_name`, `os_version`, `kernel`, `arch`; NULLs for a host without OS facts) and grants SELECT to
+  `msm_grafana`. No table, constraint or existing view changes. No down migration: once applied, never pin back
+  to 0.2.0.
+- Step 6: `/health` reports `0007`; a read of `reporting.os` as `msm_grafana` returns one row per host.
+- Step 7: the lib has no change that needs this migration; `inventory generate all` + `cmp` stays EQUAL.
+- The reworked Grafana page (separate dashboard repository; its OS column reads `reporting.os`): merge it only
+  after `0007` is live, or the panel errors (missing relation).
+
 ## Unswitch
 
 On a G14 failure, or later on an owner go: `hermes/install.py --rollback --pre-switch DIR --config C --prefix P

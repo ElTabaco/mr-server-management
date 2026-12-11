@@ -87,7 +87,7 @@ def before_0006(fresh_db, tmp_path):
 def test_0006_is_applied_on_top_of_0005(before_0006):
     conn, _ids, _before, _applied = before_0006
     versions = [r[0] for r in conn.execute("SELECT version FROM schema_migrations ORDER BY version")]
-    assert versions[-2:] == ["0005", "0006"]
+    assert versions.index("0006") == versions.index("0005") + 1  # later migrations (0007+) may follow
 
 
 def test_the_disk_table_has_the_fact_columns(before_0006):
@@ -274,7 +274,8 @@ def test_0006_on_an_empty_0005_database(fresh_db, tmp_path):
     with _migrated_to(fresh_db, tmp_path, "0005") as conn:
         migrate.apply(conn, f.MIGRATIONS)
         assert conn.execute("SELECT count(*) FROM disk").fetchone()[0] == 0
-        assert conn.execute("SELECT max(version) FROM schema_migrations").fetchone()[0] == "0006"
+        versions = [r[0] for r in conn.execute("SELECT version FROM schema_migrations ORDER BY version")]
+        assert versions.index("0006") == versions.index("0005") + 1
 
 
 def test_a_second_run_of_0006_by_hand_changes_nothing(before_0006):
