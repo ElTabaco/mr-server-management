@@ -3,7 +3,7 @@
 # real IPs, CIDRs, MACs, host names, NAS names/exports and secret names live only in the external values
 # file and in the local generated files. Docs and tests use placeholders (192.168.x.x, <node-a-ip>,
 # nasName.local) and the synthetic dataset (192.0.2.0/24, 198.51.100.0/24, MAC 00:00:5e:00:53:xx and the
-# all-zero loopback MAC,
+# all-zero loopback MAC and the broadcast MAC ff:ff:ff:ff:ff:ff (no device's address),
 # mr-<greek>-server|device|nas, MR_<GREEK>_SUDO_PASSWORD). NFS export directories below /srv/nfs* (B18-D1) are
 # never public: the deploy-time values file outside the repository carries them.
 #
@@ -40,7 +40,7 @@ ALLOWS=(
     ''
     ''
     ''
-    '(^|[^0-9a-f:])(00:00:5e:00:53:[0-9a-f]{2}|00:00:00:00:00:00)([^0-9a-f:]|$)'
+    '(^|[^0-9a-f:])(00:00:5e:00:53:[0-9a-f]{2}|00:00:00:00:00:00|ff:ff:ff:ff:ff:ff)([^0-9a-f:]|$)'
     '(^|[^a-z0-9_.-])(nasname|threading)\.local([^a-z0-9_-]|$)'
     '(^|[^a-z0-9_])(mr_'"$GREEK"'|example)_([a-z0-9_]*_)?(ssh|sudo)_password([^a-z0-9_]|$)'
     '(^|[^a-z0-9-])mr-'"$GREEK"'-(server|device|nas)([^a-z0-9-]|$)'

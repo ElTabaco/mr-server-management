@@ -172,6 +172,8 @@ REDOS_INPUTS = {
     "upper_words": ("AB-" * 3333) + "a",
     "separators": "-" * 10000,
     "slashes": "/" * 10000,
+    "camel_path": ("/AbcDef" * 1429) + "Q",  # P2-D7: CamelCase path words
+    "camel_humps": "/a/" + "Abcd" * 2500 + "/b",
 }
 
 
@@ -216,3 +218,96 @@ def test_identifier_and_path_exemption_rules_are_unchanged():
         assert not secret_guard.is_secret_value(s), s
     for s in bad:
         assert secret_guard.is_secret_value(s), s
+
+
+# ---------------------------------------------------------------- P2-D7 B3: CamelCase path words
+
+
+def test_p2d7_camel_case_path_words_are_exempt():
+    """A '/'-path segment word may be CamelCase (NAS app dirs, e.g. a Container Manager share path)."""
+    ok = [
+        "/volume9/appdata/ContainerManager/all_shares/omega-box",
+        "/volume9/@appdata/OmegaStation/all_shares/epsilon-photo",
+        "/srv/PhotoStation6/EtaArchive/zeta-share/theta",
+        "//srv/OmegaBox/AlphaBetaGamma/all_shares/epsilon-photo//",
+    ]
+    for s in ok:
+        assert not secret_guard.is_secret_value(s), s
+
+
+def test_p2d7_camel_case_words_outside_paths_and_bad_humps_stay_refused():
+    bad = [
+        "pkg-OmegaApplicationService-notification_send",  # an identifier: the plain word rule only
+        "llm-gpu-server-example-review-lane-alpha-betaGamma",
+        "/srv/ABCdefGhi/omega/all_shares/epsilon-photo-box",  # 'ABCdef' is no hump sequence
+        "/srv/omega/EtaArchive/zeta-share/theta-boxQ",  # trailing single upper-case letter
+        "/srv/OmegaAb/EtaArchive/zeta-share/theta-boxes",  # hump 'Ab' shorter than 3 letters
+        "/srv/AlphaBetaGammaDeltaEpsilonZetaEtaThetaIota/x",  # alphanumeric stretch > 32
+        "/srv/Omega+Box/EtaArchive/zeta-share/theta-boxes",  # '+' is never a path
+    ]
+    for s in bad:
+        assert secret_guard.is_secret_value(s), s
+
+
+def test_p2d7_random_tokens_are_still_refused():
+    """Seeded random secrets of 40-64 chars (base64, base64url, alphanumeric, '/'-joined mixed-case chunks):
+    the CamelCase path rule must not exempt a single one."""
+    import random
+
+    rnd = random.Random(20261210)  # noqa: S311 - test data, not a secret
+    exempt = []
+    for i in range(4000):
+        n = 40 + i % 25
+        alphabet = (B64, B64URL, ALNUM)[i % 3]
+        token = "".join(rnd.choice(alphabet) for _ in range(n))
+        if i % 4 == 3:  # path-shaped: mixed-case chunks of 5-12 letters joined by '/'
+            chunks = [
+                "".join(rnd.choice(string.ascii_letters) for _ in range(rnd.randint(5, 12))) for _ in range(6)
+            ]
+            token = "/" + "/".join(chunks)
+        if not secret_guard.is_secret_value(token):
+            exempt.append(token)
+    assert exempt == []
+
+
+# ---------------------------------------------------------------- P2-D7 rework R8 / R9 (review of PR #7)
+
+# R8: a CamelCase hump carries at most 4 trailing digits; R9: a word of TOKEN_WORD_MIN+ chars with a digit is
+# a token, never a word (paths and identifiers alike; it closes the pre-existing 32-hex-in-path exemption of
+# 0003).
+R8_R9_REFUSED = [
+    "/a/Abc1234567890123Def4567890123456/b-c-d-e-f-g",  # the reviewer's example (unbounded digit tail)
+    "/volume9/appdata/PhotoStation12345/all_shares/omega-box",  # 5 digits after a hump
+    "/api/keys/0123456789abcdef0123456789abcdef/item",  # 32 hex in a path (pre-existing exemption)
+    "/api/keys/0123456789abcdef01234567/item-omega",  # 24 hex
+    "/srv/k3j4h5g6f7d8s9a0q1w2e3r4t5y6/omega-box",  # 30-char base36 mix in a path
+    "svc-0123456789abcdef0123456789abcdef-key-omega",  # 32 hex inside an identifier
+    "/srv/omega/123456789012345678901234/epsilon-box",  # 24 digits
+    "/srv/OmegaStation6ContainerManager/all_shares/x",  # a 32-char CamelCase word with a digit
+]
+R8_R9_EXEMPT = [
+    "/volume9/appdata/PhotoStation1234/all_shares/omega-box",  # 4 digits after a hump
+    "/srv/PhotoStation6/EtaArchive/zeta-share/theta",
+    "/var/lib/kubelet/pods/0f8e2c1a-1b2c-4d5e-8f90-a1b2c3d4e5f6/volumes",  # UUID words stay words
+    "/srv/abc123def456ghi789jkl01/omega-box-share",  # a 23-char mixed word (below TOKEN_WORD_MIN)
+    "/srv/averyveryverylongdirectoryname/omega-box",  # letters only, 30 chars
+    "llm-gpu-server-example-review-lane-alpha-beta",
+    "/volume9/appdata/ContainerManager/all_shares/omega-box",
+]
+
+
+@pytest.mark.parametrize("value", R8_R9_REFUSED)
+def test_p2d7_r8_r9_token_shaped_words_are_refused(value):
+    assert len(value) >= 40  # a shorter run is never checked at all
+    assert secret_guard.is_secret_value(value), value
+
+
+@pytest.mark.parametrize("value", R8_R9_EXEMPT)
+def test_p2d7_r8_r9_real_path_and_identifier_words_stay_exempt(value):
+    assert len(value) >= 40
+    assert not secret_guard.is_secret_value(value), value
+
+
+def test_p2d7_r8_r9_bounds_are_named_constants():
+    assert secret_guard.CAMEL_HUMP_RE == r"[A-Z][a-z]{2,}[0-9]{0,4}"
+    assert secret_guard.TOKEN_WORD_MIN == 24

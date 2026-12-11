@@ -4,7 +4,7 @@
     extract-notes --vault F [--skills DIR] --out proposals.json
     ingest proposals.json [--dry-run] [--select ID ...]
 
-survey-ingest: FILE = msm-survey/1 lines of HOST (survey/host-survey.sh, survey/adb-survey.sh). Facts are
+survey-ingest: FILE = msm-survey/2 lines of HOST (survey/host-survey.sh, survey/adb-survey.sh). Facts are
 compared
 with the stored host (GET /v1/hosts/HOST): absent -> written with the source `survey:<host>@<at>`; equal ->
 nothing; different -> a CONFLICT, printed with the stored value's source kind and never overwritten unless
@@ -12,7 +12,12 @@ nothing; different -> a CONFLICT, printed with the stored value's source kind an
 interfaces go out in ONE request, PUT /v1/hosts/HOST/facts, which the API applies in one transaction (B16:s1:
 a refusal leaves nothing written). Exit 0, or 1 while a conflict stays open (the gap report lists it too).
 --dry-run prints the plan and writes nothing. The file is parsed strictly first (survey.parse: caps, types,
-line numbers, never a value); host-controlled text is printed JSON-escaped (B16:s2).
+line numbers, never a value); host-controlled text is printed JSON-escaped (B16:s2). Identity (P2-D7 B1): the
+stored primary IP must be among the surveyed addresses and a stored device_hostname must equal the surveyed
+one, else exit 2 and nothing is written (survey.identity). Only addresses of non-virtual interfaces count
+(P2-D7 R5); an identity that rests on the primary IP alone is reported as a notice with the surveyed
+device_hostname. A msm-survey/1 file (scripts before 0.1.1) is refused (R1). Skipped lines are listed by line
+number and reason, never by value (R7).
 
 extract-notes: the structured parts of the vault file (and of <skills>/<skill>/references/*.md) ->
 msm-proposals/1 (msm_inventory.ingest.notes), written to --out (0600). Free prose is the agent's part
@@ -46,11 +51,11 @@ from msm_inventory.ingest import notes, survey
 __all__ = ["register"]
 
 EXIT_OK, EXIT_ERROR, EXIT_USAGE = 0, 1, 2
-INT_FACTS = ("hardware.cpu_cores", "hardware.memory_mb")
+INT_FACTS = ("hardware.cpu_cores", "hardware.cpu_threads", "hardware.memory_mb")
 
 
 def register(subparsers) -> None:
-    p = subparsers.add_parser("survey-ingest", help="ingest msm-survey/1 lines of one host (survey: sources)")
+    p = subparsers.add_parser("survey-ingest", help="ingest msm-survey/2 lines of one host (survey: sources)")
     p.add_argument("host")
     p.add_argument("file")
     p.add_argument("--dry-run", action="store_true")
@@ -115,6 +120,12 @@ def cmd_survey_ingest(ctx, args) -> int:
 
     def go() -> int:
         host = ctx.client().get(f"/hosts/{_q(args.host)}")
+        why = survey.identity(host, parsed)
+        if why:  # P2-D7 B1: the label is the caller's word; the addresses and device_hostname are the proof
+            return ctx.fail(f"survey refused: identity not proven: {why}", EXIT_USAGE)
+        notice = survey.identity_notice(host, parsed)
+        if notice:
+            ctx.print(f"notice: {notice}")
         plan = survey.plan(host, parsed.facts, source, args.prefer == "survey")
         for path, old, new in plan.changes:
             ctx.print(
@@ -129,6 +140,9 @@ def cmd_survey_ingest(ctx, args) -> int:
         if parsed.ignored or parsed.other:
             other = ", ".join(f"{k}={n}" for k, n in sorted(parsed.other.items()))
             ctx.print(f"not ingested: {parsed.ignored} non-survey line(s)" + (f"; {other}" if other else ""))
+        if parsed.skipped:  # R7: line numbers and reasons only, never a value
+            where = ", ".join(f"L{n} ({why})" for n, why in parsed.skipped)
+            ctx.print(f"skipped {len(parsed.skipped)} line(s): {where}")
         if args.dry_run:
             ctx.print("dry-run: nothing written")
             return EXIT_ERROR if plan.conflicts else EXIT_OK

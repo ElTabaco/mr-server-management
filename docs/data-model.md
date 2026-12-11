@@ -30,7 +30,8 @@ are stored as `*_text` next to the parsed value.
 | `artifact_text` | PK(artifact, slot): `ssh_config.header`, `ssh_config.defaults`, `lock_registry.header`, `lock_registry.exceptions_comment`, `ssh_sudo.password_login_comment`, `llm_registry.header`; the SSH guard is a constant of the generator, never a slot |
 | `vault_row` | host_id PK, cells jsonb (non-derivable cells: Access, Role/Status; `IP` / `User` = only the verbatim note after the derived value, P2-D5), sort_order |
 | `doc_link` | host_id or group_id, kind, target, title |
-| `hardware`, `os_info` | host_id PK + typed columns + attributes + sources |
+| `hardware` | host_id PK, vendor, model, cpu, cpu_cores (PHYSICAL cores), cpu_threads (LOGICAL CPUs, 0005), memory_mb, gpu, arch, attributes, sources |
+| `os_info` | host_id PK, os_name (the distro NAME only, e.g. `Ubuntu`), os_version (e.g. `24.04`), kernel, arch, attributes, sources |
 | `storage_volume` | host_id, mount, fs, size, export_rule, purpose, sources |
 | `service` | name UQ, kind FK entity_type, host_id NULL, namespace, argo_app, endpoint_url, lb_ip, port, protocol, repo_url, status, sources |
 | `event` | host_id NULL, at_text, at, kind, action, detail, task, source, ord |
@@ -64,7 +65,7 @@ Recipe for a new kind of record or field:
 
 1. A new fact of an existing table: put it under `attributes.<key>` (with a source) - no migration needed.
 2. A new entity kind: `POST /v1/entity-types {name, applies_to, description, required_facts}`.
-3. A new typed column or table: a NEW numbered migration (`0005_<name>.sql`) that creates the column/table with
+3. A new typed column or table: a NEW numbered migration (`0006_<name>.sql`; the last one is 0005) that creates the column/table with
    its constraints in the same file, adds it to the `msm_reject_secrets` trigger list and the provenance trigger
    when it holds facts, extends `reporting.*` when Grafana should see it; then `snapshot.py`, the API models and
    `docs/data-model.md`. Existing tests must stay green (migration rule c2-a5).
@@ -121,6 +122,18 @@ counts), else SQLSTATE 23514 `stale source for <k>`; removing a value removes it
 `{kind: api, ref: "api:<route>:<request-id>", at: now}` for a changed value without a client source; a client may
 send its own entry of any kind for a new or changed value (c2-e5, B7-N4). Refs: [population](population.md).
 
+## CPU cores and threads (0005, P2-D7)
+
+`hardware.cpu_cores` counts physical cores (sockets x cores per socket), `hardware.cpu_threads` logical CPUs
+(what the kernel schedules on; SMT doubles it). Until P2-D7 the survey wrote the logical count into
+`cpu_cores`; migration 0005 adds `cpu_threads` (integer > 0) and moves every `cpu_cores` value whose source kind
+is `survey` to `cpu_threads` with its source entry unchanged (`cpu_cores` becomes null for those rows). Values
+from notes, owner, import, api or derived sources were written as physical cores and stay (a row whose
+`cpu_threads` is already set is never moved: a second run by hand changes nothing). The survey now reports both,
+in the `msm-survey/2` format; `survey-ingest` refuses `msm-survey/1` files, whose `cpu_cores` were logical CPUs
+and would undo the move. Apply 0005 only through the `migrate` initContainer, after a fresh backup; there is no
+down migration ([deploy runbook](deploy-runbook.md#upgrade-a-released-version)). `hardware.model` on Lenovo machines is `<product_version> (<product_name>)` (owner form).
+
 ## Secret guard (0003, D7)
 
 `msm_reject_secrets()` on every table except `backup_run` and `schema_migrations` walks the row (columns and
@@ -129,7 +142,13 @@ value is never echoed). Keys are normalised and refused when they name a secret 
 `apikey`, `token`, `auth`, ...) unless the last word names a reference (`ref`, `name`, `env`, `path`, `file`,
 `login`, `method`, `type`, `count`, ...: `sudo_secret_ref`, `password_login` are fine). Values are refused for a
 PEM private-key header, vendor token shapes (`ghp_`, `github_pat_`, `glpat-`, `xox?-`, `sk-`, `AKIA`), a JWT, or a
-run of >= 40 token characters (lowercase hex of 40/64 and separated identifiers/paths excepted).
+run of >= 40 token characters (lowercase hex of 40/64 and separated identifiers/paths excepted). Since 0005
+(P2-D7 B3) a path segment word may also be CamelCase - two or more humps `[A-Z][a-z]{2,}[0-9]{0,4}` (at most 4
+trailing digits per hump) and nothing else (a NAS share path such as `/volume1/@appdata/ContainerManager/...`);
+identifiers keep the plain word rule. Also since 0005, a word of 24 or more characters that contains a digit
+(hex, base36, a long number) is a token, never a word - in paths and identifiers alike, so
+`/api/keys/<32 hex>/item` is refused (it passed under 0003). The guard runs on writes: a stored row is checked
+again when it is next written.
 `msm_inventory/secret_guard.py` implements the same rules; one corpus (`tests/data/secret_corpus.json`) is tested
 against Python, API and database.
 

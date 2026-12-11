@@ -8,3 +8,16 @@ def test_packages_import_from_src():
         module = importlib.import_module(name)
         assert str(module.__file__).replace("\\", "/").endswith(f"src/{name}/__init__.py")
         assert isinstance(module.__version__, str)
+
+
+def test_the_release_version_is_one_value_everywhere():
+    """P2-D7: the next image tag vX.Y.Z equals pyproject, both packages and the OpenAPI document."""
+    import json
+    import re
+    from pathlib import Path
+
+    repo = Path(__file__).resolve().parent.parent
+    pyproject = re.search(r'(?m)^version = "([^"]+)"$', (repo / "pyproject.toml").read_text(encoding="utf-8"))
+    openapi = json.loads((repo / "docs" / "openapi.json").read_text(encoding="utf-8"))["info"]["version"]
+    versions = {importlib.import_module(n).__version__ for n in ("msm_api", "msm_inventory")}
+    assert versions == {pyproject.group(1)} == {openapi} == {"0.1.1"}

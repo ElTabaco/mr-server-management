@@ -45,7 +45,10 @@ LLM_COLS = (
     "lock_reason",
 )
 FACT_TABLES = {
-    "hardware": ("hardware", ("vendor", "model", "cpu", "cpu_cores", "memory_mb", "gpu", "arch")),
+    "hardware": (
+        "hardware",
+        ("vendor", "model", "cpu", "cpu_cores", "cpu_threads", "memory_mb", "gpu", "arch"),
+    ),
     "os_info": ("os", ("os_name", "os_version", "kernel", "arch")),
 }
 DUMP_ARGS = {"sort_keys": False, "default_flow_style": False, "width": 100}  # server-registry.py _save()

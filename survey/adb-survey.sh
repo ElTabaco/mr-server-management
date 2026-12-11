@@ -1,9 +1,16 @@
 #!/bin/sh
 # adb-survey.sh SERIAL [HOST] - read-only survey of an ADB-only device (plan 1.9 Survey; A2, s3; T37).
 #
-# Prints msm-survey/1 JSON lines on stdout (kinds os, hardware, interface); HOST defaults to the SERIAL.
-# Uses adb only for `get-state` and `shell getprop|cat|uname|ip` - nothing is installed, pushed, set or
-# rebooted, and no file is written here or on the device. Exit 2: usage / adb missing; 3: device not ready.
+# Prints msm-survey/2 JSON lines on stdout (kinds os, hardware, interface); HOST defaults to the SERIAL.
+# msm-survey/2 (0.1.1, P2-D7 R1): hardware carries cpu_threads (logical CPUs, /proc/cpuinfo processor lines);
+# cpu_cores (physical cores) is not reported - ARM cpuinfo does not tell cores from threads.
+# os.device_hostname (P2-D7 R6, the identity proof of survey-ingest): getprop net.hostname (the DHCP host name
+# the device sends; older Android and many TV builds), else `settings get global device_name` (the device name
+# newer Android sends instead; Android prints `null` for unset); survey-ingest compares it case-insensitively
+# with a stored device_hostname, so store the form this script reports.
+# Uses adb only for `get-state` and `shell getprop|cat|uname|ip|settings get` - nothing is installed, pushed,
+# set or rebooted, and no file is written here or on the device. Exit 2: usage / adb missing; 3: device not
+# ready.
 # tests/test_survey_scripts.py enforces the rule statically and runs this script against a fake adb.
 
 LC_ALL=C
@@ -48,7 +55,7 @@ prop() {
 AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 
 emit() {
-    printf '{"format":"msm-survey/1","host":%s,"at":%s,"kind":"%s","facts":{%s}}\n' \
+    printf '{"format":"msm-survey/2","host":%s,"at":%s,"kind":"%s","facts":{%s}}\n' \
         "$(js "$HOST")" "$(js "$AT")" "$1" "$2"
 }
 
@@ -56,7 +63,12 @@ VERSION=$(prop ro.build.version.release)
 SDK=$(prop ro.build.version.sdk)
 KERNEL=$(adb -s "$SERIAL" shell uname -r 2>/dev/null | tr -d '\r' | head -n 1)
 ARCH=$(adb -s "$SERIAL" shell uname -m 2>/dev/null | tr -d '\r' | head -n 1)
-emit os "\"os_name\":\"Android\",\"os_version\":$(js "$VERSION"),\"sdk\":$(jn "$SDK"),\"kernel\":$(js "$KERNEL"),\"arch\":$(js "$ARCH")"
+DEVICE_HOSTNAME=$(prop net.hostname)
+if [ -z "$DEVICE_HOSTNAME" ]; then
+    DEVICE_HOSTNAME=$(adb -s "$SERIAL" shell settings get global device_name 2>/dev/null | tr -d '\r' | head -n 1)
+    [ "$DEVICE_HOSTNAME" = null ] && DEVICE_HOSTNAME=""
+fi
+emit os "\"os_name\":\"Android\",\"os_version\":$(js "$VERSION"),\"sdk\":$(jn "$SDK"),\"kernel\":$(js "$KERNEL"),\"arch\":$(js "$ARCH"),\"device_hostname\":$(js "$DEVICE_HOSTNAME")"
 
 MODEL=$(prop ro.product.model)
 MAKER=$(prop ro.product.manufacturer)
@@ -67,7 +79,11 @@ case "$MEM_KB" in
     '' | *[!0-9]*) ;;
     *) MEM_MB=$((MEM_KB / 1024)) ;;
 esac
-emit hardware "\"model\":$(js "$MODEL"),\"manufacturer\":$(js "$MAKER"),\"abi\":$(js "$ABI"),\"memory_mb\":$(jn "$MEM_MB")"
+THREADS=$(adb -s "$SERIAL" shell cat /proc/cpuinfo 2>/dev/null | tr -d '\r' | grep -c '^processor')
+case "$THREADS" in
+    '' | 0 | *[!0-9]*) THREADS="" ;;
+esac
+emit hardware "\"model\":$(js "$MODEL"),\"manufacturer\":$(js "$MAKER"),\"abi\":$(js "$ABI"),\"memory_mb\":$(jn "$MEM_MB"),\"cpu_threads\":$(jn "$THREADS")"
 
 ADDRS=$(adb -s "$SERIAL" shell ip -o -4 addr 2>/dev/null | tr -d '\r' | awk '{ print $2, $4 }')
 if [ -n "$ADDRS" ]; then

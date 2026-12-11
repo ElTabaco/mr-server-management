@@ -23,7 +23,7 @@ Documentation: [data model](docs/data-model.md) · [API](docs/api.md) · [CLI](d
 | API | Deployment `mr-server-management-api` (1 replica, `Recreate`) | FastAPI/uvicorn on port `8080`; initContainer `migrate` runs `python -m msm_api.migrate` |
 | Backup | CronJob `mr-server-management-backup` | `pg_dump -Fc` nightly at `30 3 * * *` UTC, 14 dumps kept on the backup PV |
 | CLI + wrappers | Hermes host | `inventory` (stdlib), `hermes/server-lock` and `hermes/server-registry` wrappers, `hermes/install.py` |
-| Survey | target hosts (read-only) | `survey/host-survey.sh`, `survey/adb-survey.sh` print `msm-survey/1` lines for `inventory survey-ingest` |
+| Survey | target hosts (read-only) | `survey/host-survey.sh`, `survey/adb-survey.sh` print `msm-survey/2` lines for `inventory survey-ingest` (`msm-survey/1` files of the scripts before 0.1.1 are refused) |
 
 Object names are fixed (`msm.fullname`): Services `mr-server-management-api` (LoadBalancer) and
 `mr-server-management-postgres` (ClusterIP, plus `mr-server-management-postgres-headless`), ConfigMap
@@ -171,7 +171,7 @@ unauthenticated: group names, UNLOCKED count, last backup time), `/docs` and `/o
 | `MSM_DB_HOST`, `MSM_DB_PORT`, `MSM_DB_NAME` | required, `5432`, `msm` | as above |
 | `MSM_DB_ADMIN_USER` | required | owner role (`msm_admin`) |
 | `MSM_DB_ADMIN_PASSWORD` | required | its password (Secret); `PGPASSFILE` works too |
-| `MSM_MIGRATIONS_DIR` | required (image: `/app/migrations`) | versioned SQL migrations `0001`-`0004` |
+| `MSM_MIGRATIONS_DIR` | required (image: `/app/migrations`) | versioned SQL migrations `0001`-`0005` (0005: `hardware.cpu_threads` + the survey `cpu_cores` move, CamelCase path words in the secret guard; needs an API image that contains it) |
 | `MSM_DB_APP_PASSWORD`, `MSM_DB_GRAFANA_PASSWORD`, `MSM_DB_BACKUP_PASSWORD` | unset | set the role passwords of `msm_app`, `msm_grafana`, `msm_backup` |
 | `MSM_MIGRATE_WAIT_SECONDS` | `300` | wait for the database and the advisory lock (finite, >= 0; 5 s backoff) |
 
@@ -219,11 +219,19 @@ suspended) uses the same image and contexts with `PGUSER=msm_admin`, `PGPASSWORD
 `paths` = {`ssh_config`, `ssh_sudo`, `lock_dir`, `llm_registry`, `server_groups`} (absolute paths of the 5
 generated artifacts); `allow_live_write` (boolean, default `false`; `true` only from G14 step 5);
 `token_helper` (absolute path of `hermes_secrets.py`, run as `<python> HELPER get <name>`); `pre_switch_dir`
-(the G14 pre-switch copy). Commands: [docs/cli.md](docs/cli.md).
+(the G14 pre-switch copy; `null` once the copy is dropped). Commands: [docs/cli.md](docs/cli.md).
 
 Installer: `hermes/install.py --prefix P --config C --lib L --pre-switch DIR [--dry-run]`, `--pre-switch-copy DIR
 --config C --server-lock PATH --server-registry PATH`, `--rollback --pre-switch DIR --config C --prefix P
---hermes-bin H [--authorization TEXT]` (unswitch), `--drop-pre-switch DIR`. The lock-sync cron
+--hermes-bin H [--authorization TEXT]` (unswitch), `--drop-pre-switch DIR [--config C]` (with `--config`:
+`pre_switch_dir` is set to `null`; an already removed DIR then only clears the stale value), and after the final
+switch `--upgrade-lib --prefix P --config C --lib L --server-lock T --server-registry R [--dry-run]`: the
+post-switch library upgrade without `--pre-switch` - refused (exit 3) unless T and R are the installed wrappers
+with their cores next to them; P, C and L must be the INSTALLED values (both sibling `*.msm.json` name C and L,
+their venv python lies under P - else exit 3, nothing changed); rewrites venv, launcher and sibling configs
+first, keeps the old library in `L-backup-<UTC>/` (0700; backups are never pruned - remove old ones by hand),
+swaps it in by one atomic directory exchange under the lock-dir flock, and puts the old library back (exit 3)
+when the installed `inventory --help` fails or `server-lock check` then answers differently. The lock-sync cron
 job (G14 step 6, every 15 min, no agent) has the fixed name `msm-lock-sync`. Pre-switch copy:
 `/opt/data/server-management/pre-switch/<UTC>/` (0700, files 0600, `manifest.json`).
 
@@ -289,9 +297,15 @@ a released version is never overwritten), untagged `main` -> `main-<sha12>` + `s
 
 ### `kubernetes/apply.sh` and survey scripts
 
-`VALUES_FILE` (REQUIRED, no default): the deploy-time values file. `survey/host-survey.sh` reads
-`XDG_DATA_HOME` (default `$HOME/.local/share`) only to detect rootless podman storage; both survey scripts
-change nothing on the host.
+`VALUES_FILE` (REQUIRED, no default): the deploy-time values file. `survey/host-survey.sh [NAME]` (run as
+`ssh HOST sh -s -- NAME < survey/host-survey.sh`) labels every line with the inventory NAME (default `uname -n`)
+and reports `uname -n` as `device_hostname` for the identity check of `survey-ingest` (every address of an
+interface in `addrs`); `survey/adb-survey.sh SERIAL [NAME]` reports `getprop net.hostname`, else `settings get
+global device_name`, as `device_hostname`, and `cpu_threads`; it reads `XDG_DATA_HOME`
+(default `$HOME/.local/share`) only to detect rootless podman storage, and `MSM_SURVEY_ROOT` (tests only,
+unset on a host) as the prefix of the `/proc`, `/sys` and `/etc` files it reads; both survey scripts change
+nothing on the host. Survey facts (P2-D7): `hardware.cpu_cores` physical cores, `hardware.cpu_threads` logical
+CPUs, `os.os_name` the distro name only, Lenovo `hardware.model` = `<product_version> (<product_name>)`.
 
 ## Where real values live
 

@@ -13,7 +13,7 @@ from psycopg.types.json import Jsonb
 
 from msm_inventory.parsers.lock_audit import COLUMN_KEYS
 
-HW_COLS = ("vendor", "model", "cpu", "cpu_cores", "memory_mb", "gpu", "arch")
+HW_COLS = ("vendor", "model", "cpu", "cpu_cores", "cpu_threads", "memory_mb", "gpu", "arch")
 OS_COLS = ("os_name", "os_version", "kernel", "arch")
 STORAGE_COLS = ("mount", "fs", "size_bytes", "export_rule", "purpose", "ord")
 NIC_COLS = ("ifname", "ip", "mac", "kind", "dhcp", "reservation", "is_primary", "ord")

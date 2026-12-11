@@ -203,3 +203,25 @@ def test_runbook_g08_verifies_that_argo_adopted_the_namespace():
     g08 = text.split("### G08", 1)[1].split("### G09", 1)[0]
     assert "adopt" in g08 and "managedNamespaceMetadata" in g08
     assert "kubectl get namespace server-management" in g08 and "managedFields" in g08
+
+
+def test_p2d7_r12_runbook_has_the_release_upgrade_order_and_data_model_names_0006():
+    """Review R12 of PR #7: the release / upgrade order lives in the repo, not only in an evidence file."""
+    text = _text("deploy-runbook.md")
+    section = text.split("## Upgrade a released version", 1)[1].split("\n## ", 1)[0]
+    for word in (
+        "Tag",
+        "Pin PR",
+        "unlock window",
+        "fresh successful backup",
+        "NEVER pin back",
+        "--upgrade-lib",
+        "INSTALLED values",
+        "never pruned",
+        "--drop-pre-switch",
+        "msm-survey/1",
+        "by hand",
+    ):
+        assert word in section, word
+    assert "`0006_<name>.sql`" in _text("data-model.md")
+    assert "`0005_<name>.sql`" not in _text("data-model.md")

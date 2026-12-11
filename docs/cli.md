@@ -44,7 +44,7 @@ refused (locked, mentions, 403/409), `4` offline (API unreachable; writes refuse
 | `inventory set HOST key=value... [--file F] --source KIND:REF` | `PATCH`; `attributes.<k>=...`; values are JSON scalars when they parse (`8080`, `true`, `null`), else text |
 | `inventory service add\|set\|delete NAME [key=value...] [--file F] [--source KIND:REF]` | services (`set` needs `--source`) |
 | `inventory import --initial --from-files KEY=PATH... [--dry-run --out snap.json] [--replace] [--import-at UTC]` | the one-time import (G12); KEY = `ssh_config`, `ssh_sudo`, `lock_dir`, `llm_registry`, `server_groups` (missing keys come from the config) |
-| `inventory diff --from-files KEY=PATH...` | drift between the database and the files; exit 1 + one `path change` line per drift |
+| `inventory diff --from-files KEY=PATH...` | drift between the database and the files; exit 1 + one `path change` line per drift. A PRE-switch check (the freeze proof before G12/G14), see below |
 | `inventory rename OLD NEW [--alias A=B...] [--secret-refs keep\|rename]` | rename flow (sync first; regenerate with `renames`; prints the API follow-ups and the `### OLD` vault headings) |
 | `inventory delete HOST [--force]` | delete flow ([decommission](decommission.md#the-delete-flow)) |
 
@@ -53,13 +53,20 @@ refused (locked, mentions, 403/409), `4` offline (API unreachable; writes refuse
 `set` is a read-modify-write without a revision check (B12-F1): two concurrent `set`s of the same host - last
 one wins.
 
+`diff` after the switch (P2-D7 B6): `diff` builds a snapshot from the 5 files and compares it with the database
+(`POST /v1/import/diff`). The files cannot carry population facts (hardware, os, storage, interface ifname /
+mac, device_hostname, attributes) or lock bookkeeping (`lock.lock_seq`, `lock_audit[].source`), so once the
+database is the source of truth `diff` reports all of them as drift (exit 1) by design. The post-switch
+equality proof is the generators: `inventory generate all --out-dir DIR`, then `cmp` each file in DIR with the
+live artifact (all equal = the files are exactly what the database renders).
+
 ## Population (A2)
 
 | Command | What |
 |---|---|
 | `inventory extract-notes --vault FILE [--skills DIR] --out proposals.json` | structured notes -> `msm-proposals/1`; secret-looking lines are skipped (line numbers printed) |
 | `inventory ingest proposals.json [--dry-run] [--select ID...]` | write reviewed proposals with their sources; always dry-run first |
-| `inventory survey-ingest HOST FILE [--dry-run] [--prefer survey]` | `msm-survey/1` lines of one host -> one `PUT /v1/hosts/HOST/facts`; conflicts reported, overwritten only with `--prefer survey` |
+| `inventory survey-ingest HOST FILE [--dry-run] [--prefer survey]` | `msm-survey/2` lines of one host -> one `PUT /v1/hosts/HOST/facts`; refused (exit 2, nothing written) for a `msm-survey/1` file (scripts before 0.1.1) and unless the stored primary IP is among the addresses of the surveyed non-virtual interfaces and a stored `device_hostname` equals the surveyed one (P2-D7 B1, R5; an identity resting on the IP alone prints a `notice:`); skipped lines are listed as `L<n> (<reason>)`, never by value; conflicts reported, overwritten only with `--prefer survey` (every conflict of the file); per-field choices: `ingest proposals.json --select` ([population](population.md) section 4) |
 
 Procedure: [population](population.md).
 

@@ -1,7 +1,7 @@
 """T37: read-only survey scripts (plan 1.9 Survey; A2, s3).
 
 survey/host-survey.sh (POSIX sh, run on the host: `ssh HOST sh -s < host-survey.sh`) and survey/adb-survey.sh
-SERIAL (through adb) print msm-survey/1 JSON lines on stdout and change nothing. Checked three ways: a static
+SERIAL (through adb) print msm-survey/2 JSON lines on stdout and change nothing. Checked three ways: a static
 rule over the script text (no write redirection except /dev/null and fd dups, no rm/mv/cp/tee/sed -i/sudo/
 package managers/systemctl state verbs, adb only with read-only shell commands), a real run in this container
 with a `find -newer`-style scan for new files, and the output schema. Every spawn goes through run_tool (the
@@ -37,7 +37,9 @@ FORBIDDEN = [
     r"reenable|mask|unmask|kill|isolate|set-\S+|edit|daemon-reload|daemon-reexec|reset-failed|link|preset)\b",
     r"\bawk\b[^\n]*(?:print|printf)[^\n]*>",  # awk output redirection
 ]
-ADB_OK = re.compile(r"\badb\s+(?:-s\s+\"?\$\w+\"?\s+)?(?:shell\s+(?:getprop|cat|ip|df|uname)\b|get-state\b)")
+ADB_OK = re.compile(
+    r"\badb\s+(?:-s\s+\"?\$\w+\"?\s+)?(?:shell\s+(?:getprop|cat|ip|df|uname|settings\s+get)\b|get-state\b)"
+)
 
 
 def _code_lines(text: str) -> list[tuple[int, str]]:
@@ -136,7 +138,7 @@ def _validate(stdout: str) -> list[dict]:
     assert lines, "no output"
     for doc in lines:
         assert set(doc) == {"format", "host", "at", "kind", "facts"}, doc
-        assert doc["format"] == "msm-survey/1"
+        assert doc["format"] == "msm-survey/2"  # P2-D7 R1: cpu_cores = physical cores
         assert isinstance(doc["host"], str) and doc["host"]
         assert TS.fullmatch(doc["at"])
         assert doc["kind"] in KINDS
@@ -277,7 +279,8 @@ def test_adb_survey_with_the_fake_adb(tmp_path):
     calls = [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines()]
     assert calls[0] == ["-s", "omega-serial-01", "get-state"]
     assert all(c[:3] in _READ_ONLY_PREFIXES for c in calls), calls
-    assert {c[3] for c in calls[1:]} <= {"getprop", "cat", "uname", "ip"}
+    assert {c[3] for c in calls[1:]} <= {"getprop", "cat", "uname", "ip", "settings"}
+    assert all(c[4] == "get" for c in calls if c[3:4] == ["settings"])
 
 
 _READ_ONLY_PREFIXES = [

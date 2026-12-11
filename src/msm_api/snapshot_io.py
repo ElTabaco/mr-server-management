@@ -36,7 +36,7 @@ from msm_inventory.parsers.lock_audit import COLUMN_KEYS, natural_key
 
 __all__ = ["ImportRefused", "diff", "export", "import_initial"]
 
-HW_COLS = ("vendor", "model", "cpu", "cpu_cores", "memory_mb", "gpu", "arch")
+HW_COLS = ("vendor", "model", "cpu", "cpu_cores", "cpu_threads", "memory_mb", "gpu", "arch")
 OS_COLS = ("os_name", "os_version", "kernel", "arch")
 STORAGE_COLS = ("mount", "fs", "size_bytes", "export_rule", "purpose")
 LLM_COLS = (

@@ -3,7 +3,8 @@
 survey/adb-survey.sh with fixed omega values; anything else exits 1 (`unsupported`), so the survey cannot use
 another adb command unnoticed. Every call appends `<json argv>` to the file FAKE_ADB_LOG when that is set (the
 survey sends adb's stderr to /dev/null; the test keeps the log outside the dirs it scans for new files).
-FAKE_ADB_OFFLINE=1: get-state answers `offline` (exit 1)."""
+FAKE_ADB_OFFLINE=1: get-state answers `offline` (exit 1). FAKE_ADB_NO_NET_HOSTNAME=1: net.hostname is unset;
+FAKE_ADB_NO_DEVICE_NAME=1: `settings get global device_name` answers `null` (Android's form of unset)."""
 
 import json
 import os
@@ -15,6 +16,7 @@ PROPS = {
     "ro.product.model": "omega-tablet",
     "ro.product.manufacturer": "OmegaCorp",
     "ro.product.cpu.abi": "arm64-v8a",
+    "net.hostname": "omega-box",
 }
 SHELL = {
     ("cat", "/proc/meminfo"): "MemTotal:        3906000 kB\nMemFree:          100000 kB\n",
@@ -22,6 +24,8 @@ SHELL = {
     ("uname", "-m"): "aarch64\n",
     ("ip", "-o", "-4", "addr"): "1: lo    inet 127.0.0.1/8 scope host lo\n3: omega0    inet 192.0.2.77/24 scope global omega0\n",
     ("cat", "/sys/class/net/omega0/address"): "00:00:5e:00:53:77\n",
+    ("cat", "/proc/cpuinfo"): "".join(f"processor\t: {i}\nBogoMIPS\t: 48.00\n\n" for i in range(4)),
+    ("settings", "get", "global", "device_name"): "Omega Tablet\n",
 }
 
 
@@ -41,7 +45,11 @@ def main(argv):
     if rest[:1] == ["shell"]:
         cmd = tuple(rest[1:])
         if len(cmd) == 2 and cmd[0] == "getprop":
-            sys.stdout.write(PROPS.get(cmd[1], "") + "\n")
+            unset = cmd[1] == "net.hostname" and os.environ.get("FAKE_ADB_NO_NET_HOSTNAME") == "1"
+            sys.stdout.write(("" if unset else PROPS.get(cmd[1], "")) + "\n")
+            return 0
+        if cmd[:1] == ("settings",) and os.environ.get("FAKE_ADB_NO_DEVICE_NAME") == "1":
+            sys.stdout.write("null\n")
             return 0
         if cmd in SHELL:
             sys.stdout.write(SHELL[cmd])
