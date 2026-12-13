@@ -137,8 +137,10 @@ lines above the host in the SSH config and in ssh-sudo). `PUT`/`PATCH /v1/hosts/
 - Shape limits first (PERF-3): a body nested deeper than 3 levels, with more than 256 keys and list items, a key
   or string longer than 8000 characters, or more than 256 KiB of text is 422 (`invalid-vault-row` /
   `invalid-artifact-entry`, path `$`, a fixed reason, nothing echoed) before the secret scan and the lock-field
-  check run. The host routes (`POST/PUT/PATCH /v1/hosts...`, `PUT .../facts`) do the same with limits far above
-  a host body (16 levels, 10000 items, keys 1024 / strings 65536 characters, 2 MiB of text; 422 `invalid-host`).
+  check run. The host routes (`POST/PUT/PATCH /v1/hosts...`) do the same with limits far above a host body
+  (16 levels, 10000 items, keys 1024 / strings 65536 characters, 2 MiB of text; 422 `invalid-host`);
+  `PUT .../facts` applies these limits to its whole body (every part: `hardware`, `os`, `storage`, `disks`,
+  `interfaces`) before any part is checked or the database is read (422 `invalid-facts`, path `$`).
 - Known limits (PERF-1, PERF-2 of the issue #14 audit; not changed, an owner decision is open): every write of
   these routes answers with the host as `GET /v1/hosts/{name}` and builds it from a whole-database export inside
   the transaction that holds the host's row locks, so a write costs one export (fine at tens of hosts, slower as

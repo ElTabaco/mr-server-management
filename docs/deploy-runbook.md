@@ -336,7 +336,8 @@ Same steps 1-9 (no migration: step 4 recreates the API pod only); what is specif
 - The `lock-fields` 422 of the host routes never echoes a secret-shaped key (the body is secret-scanned
   first); `PUT /v1/hosts/{name}/facts` answers 404 (not 500) for a host deleted while the request runs. The host
   and host-text routes refuse a body beyond cheap shape limits (depth, items, string length) first, with a
-  fixed 422 reason ([API](api.md#generated-file-text-of-a-host-issue-14)).
+  fixed 422 reason ([API](api.md#generated-file-text-of-a-host-issue-14)); `PUT .../facts` checks them on its
+  whole body (a `storage` list of more than 10000 volumes was written before), 422 `invalid-facts`.
 - A vault cell written through the API is plain text and links (no raw HTML tag, image or non-http(s) link,
   422; a link target is judged after decoding character references and case-insensitively, so
   `javascript&colon;` is refused and `HTTPS://` accepted); imported cells are unchanged. The same rule applies

@@ -259,3 +259,51 @@ def test_a_host_deleted_between_resolve_and_lock_is_404(env, monkeypatch):
     r = _put(client, GAMMA, {"disks": []})
     assert (r.status_code, r.json()["error"]) == (404, "host-not-found")
     assert _export(client) == before
+
+
+def _deep(levels: int) -> dict:
+    node: dict = {"model": "x"}
+    for _ in range(levels):
+        node = {"k": node}
+    return node
+
+
+FACTS_TOO_BIG = {
+    "items": ({"storage": [{}] * 10_001}, "more than 10000 keys and list items"),
+    "depth": ({"hardware": _deep(20)}, "nested deeper than 16 levels"),
+    "string": ({"hardware": {"model": "x" * 70_000}}, "a string longer than 65536 characters"),
+    "key": ({"os": {"k" * 2000: "x"}}, "a key longer than 1024 characters"),
+}
+
+
+@pytest.mark.parametrize("case", list(FACTS_TOO_BIG))
+def test_put_facts_applies_the_shape_limits_to_the_whole_body_first(env, monkeypatch, case):
+    """I14:r15: PUT .../facts checks the host routes' shape limits (hosts.LIMITS) on the WHOLE body before
+    any part is validated or the database is touched - not only on the `interfaces` sub-body. Counted, not
+    timed: no database connection is opened and no part is checked."""
+    from msm_api.routes import host_facts
+
+    client, admin = env
+    calls = {"db": 0, "part": 0}
+    real_db, real_part = host_facts._db, host_facts._part
+
+    def counting_db(request):
+        calls["db"] += 1
+        return real_db(request)
+
+    def counting_part(*args, **kwargs):
+        calls["part"] += 1
+        return real_part(*args, **kwargs)
+
+    monkeypatch.setattr(host_facts, "_db", counting_db)
+    monkeypatch.setattr(host_facts, "_part", counting_part)
+    before = _host(client, GAMMA)
+    body, reason = FACTS_TOO_BIG[case]
+    r = _put(client, GAMMA, body)
+    assert r.status_code == 422, r.text[:300]
+    assert r.json() == {
+        "error": "invalid-facts",
+        "issues": [{"path": "$", "kind": "structure", "reason": reason}],
+    }
+    assert calls == {"db": 0, "part": 0}
+    assert _host(client, GAMMA) == before
