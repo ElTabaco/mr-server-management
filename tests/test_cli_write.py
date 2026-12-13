@@ -278,6 +278,32 @@ def test_set_text_keys_are_refused_when_mixed_or_bad(api, tmp_path, calls):
     assert calls == []
 
 
+@pytest.mark.parametrize(
+    "pairs",
+    [
+        ["artifacts.ssh_config.comment_before="],  # e.g. an unset shell variable: never clears silently
+        ["vault_row.cells.Access=a", "vault_row.cells.Access=b"],
+        ["artifacts.ssh_config.comment_before=# mr-beta a", "artifacts.ssh_config.comment_before=# mr-beta"],
+        ["role=a", "role=b"],
+        ["attributes.rack=a", "attributes.rack=b"],
+    ],
+    ids=["empty-comment", "cell-twice", "comment-twice", "field-twice", "attribute-twice"],
+)
+def test_set_refuses_an_empty_comment_value_and_a_key_given_twice(api, tmp_path, calls, pairs):
+    """I14:r4 / REL-4: `comment_before=` is a usage error (exit 2; `[]` clears), and a key given twice is a
+    usage error instead of last-wins."""
+    url, admin = api
+    before = _export(tmp_path, url)
+    code, _out, err = run(tmp_path, url, ["set", "mr-beta-server", *pairs, "--source", "owner:2026-12-13"])
+    assert code == 2, err
+    if pairs[0].endswith("="):
+        assert "[]" in err
+    else:
+        assert "twice" in err
+    assert _export(tmp_path, url) == before
+    assert calls == []
+
+
 def test_create_a_host_from_a_file(api, tmp_path, calls):
     url, _ = api
     doc = tmp_path / "host.json"

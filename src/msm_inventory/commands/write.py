@@ -126,7 +126,15 @@ def _scalar(text: str) -> object:
     return value if value is None or isinstance(value, bool | int | float | str) else text
 
 
+def _once(pairs: list[str]) -> None:
+    """REL-4 (issue #14): a key given twice is a usage error, never last-wins."""
+    keys = [pair.partition("=")[0] for pair in pairs if "=" in pair]
+    if len(keys) != len(set(keys)):
+        raise _Usage("a key is given twice")
+
+
 def _fields(pairs: list[str], file: str | None) -> dict:
+    _once(pairs)
     out: dict = {}
     if file:
         try:
@@ -201,12 +209,15 @@ def _comment_lines(value: str) -> list:
         if not isinstance(lines, list) or not all(isinstance(x, str) for x in lines):
             raise _Usage("a comment_before value is one line or a JSON list of lines")
         return lines
-    return [value] if value else []
+    if not value:  # REL-4: an empty value (an unset shell variable) never clears the comment silently
+        raise _Usage("an empty comment_before value: give one line, a JSON list of lines, or [] to clear")
+    return [value]
 
 
 def _text_pairs(pairs: list[str]) -> tuple[list[str], dict, dict]:
     """Issue #14: split PAIRS into host-field pairs, vault cells {column: text | None} and artifact comments
     {artifact: [lines]}; a malformed vault_row / artifacts key is a usage error."""
+    _once(pairs)
     rest, cells, comments = [], {}, {}
     for pair in pairs:
         key, sep, value = pair.partition("=")
