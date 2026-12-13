@@ -345,8 +345,11 @@ Same steps 1-9 (no migration: step 4 recreates the API pod only); what is specif
   `javascript&colon;` is refused and `HTTPS://` accepted); imported cells are unchanged. The same rule applies
   to a group's vault heading, intro lines and columns written through `POST /v1/groups` / `PUT /v1/groups/{name}`
   (422 `invalid-group`); a client that re-PUTs a group whose imported vault text holds a raw HTML tag, an image
-  or a non-http(s) link must clean that text first. A request of `null`s alone removes stale cells of a host without a
-  `server_groups` entry.
+  or a non-http(s) link must clean that text first. A request of `null`s alone removes stale cells of a host
+  without a `server_groups` entry.
+- `GET /v1/hosts/{name}` and every host write (`POST/PUT/PATCH /v1/hosts...`, `PATCH .../vault-row`,
+  `PUT .../artifacts/{a}`, `PUT .../facts`) answer from the host's own rows (`snapshot_io.export_host`, the same
+  JSON as the host in `GET /v1/export`) instead of exporting the whole database inside the write transaction.
 - Step 7: the new lib adds `inventory set HOST vault_row.cells.<Column>=... / artifacts.<a>.comment_before=...`
   (an empty comment value and a key given twice - also a pair plus the same key in `--file`, and for `inventory
   service` - are exit 2 naming the key; `[]` clears); the old lib keeps working against the
