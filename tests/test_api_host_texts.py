@@ -193,6 +193,15 @@ def test_unknown_body_keys_are_refused(env):
     assert r.status_code == 422 and r.json()["error"] == "invalid-vault-row"
 
 
+def test_a_secret_shaped_column_name_is_never_echoed(env):
+    client, admin = env
+    key = "ghp_" + "k" * 36
+    r = _vault(client, "mr-beta-server", {"cells": {key: "x"}, "source": OWNER})
+    assert r.status_code == 422 and r.json()["error"] == "invalid-vault-row"
+    assert key not in r.text
+    assert _events(admin) == []
+
+
 def test_null_removes_a_cell_and_a_stale_non_column_cell_may_only_be_removed(env):
     client, admin = env
     hid = admin.execute("SELECT id FROM host WHERE name = 'mr-beta-server'").fetchone()[0]

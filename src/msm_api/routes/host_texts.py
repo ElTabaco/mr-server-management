@@ -172,6 +172,7 @@ def patch_vault_row(request: Request, name: str, body: dict = Body(...)):  # noq
         if not isinstance(cells, dict) or not cells or len(cells) > MAX_CELLS:
             reason = f"an object of 1 to {MAX_CELLS} cells"
             raise _Refused(422, VAULT_ERROR, issues=[_issue("$.cells", "structure", reason)])
+        _secrets(cells, VAULT_ERROR, "$.cells")  # first: a secret-shaped column name never reaches a path
         src = _source(data["source"], VAULT_ERROR)
         with _db(request) as conn:
             hid, current = _lock_host(conn, name)
@@ -180,7 +181,6 @@ def patch_vault_row(request: Request, name: str, body: dict = Body(...)):  # noq
             issues = _cell_issues(cells, _writable_columns(conn, hid))
             if issues:
                 raise _Refused(422, VAULT_ERROR, issues=issues)
-            _secrets(cells, VAULT_ERROR, "$.cells")
             new, changes = dict(stored), []
             for col, value in cells.items():
                 if value is None:
