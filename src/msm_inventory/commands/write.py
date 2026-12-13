@@ -126,15 +126,33 @@ def _scalar(text: str) -> object:
     return value if value is None or isinstance(value, bool | int | float | str) else text
 
 
-def _once(pairs: list[str]) -> None:
-    """REL-4 (issue #14): a key given twice is a usage error, never last-wins."""
-    keys = [pair.partition("=")[0] for pair in pairs if "=" in pair]
-    if len(keys) != len(set(keys)):
-        raise _Usage("a key is given twice")
+def _twice(key: str) -> _Usage:
+    return _Usage(f"the key {key!r} is given twice")
+
+
+def _once(pairs: list[str], given: tuple[str, ...] = ()) -> None:
+    """REL-4 (issue #14): a key given twice - as two pairs, or (I14:r12) as a pair and in GIVEN (the --file
+    keys) - is a usage error naming the key, never last-wins. `attributes` overlaps every `attributes.<k>`."""
+    seen = set(given)
+    for pair in pairs:
+        key, sep, _value = pair.partition("=")
+        if not sep:
+            continue
+        overlap = key == "attributes" and any(k.startswith("attributes.") for k in seen)
+        if key in seen or overlap or (key.startswith("attributes.") and "attributes" in seen):
+            raise _twice(key)
+        seen.add(key)
+
+
+def _file_keys(doc: dict) -> tuple[str, ...]:
+    """The keys a --file document sets, as key=value pairs name them (attributes.<k> for its attributes)."""
+    keys = [k for k in doc if k != "attributes" or not isinstance(doc[k], dict)]
+    if isinstance(doc.get("attributes"), dict):
+        keys += [f"attributes.{k}" for k in doc["attributes"]]
+    return tuple(keys)
 
 
 def _fields(pairs: list[str], file: str | None) -> dict:
-    _once(pairs)
     out: dict = {}
     if file:
         try:
@@ -145,6 +163,7 @@ def _fields(pairs: list[str], file: str | None) -> dict:
         if not isinstance(doc, dict):
             raise _Usage("--file must hold a JSON object")
         out.update(doc)
+    _once(pairs, _file_keys(out))
     for pair in pairs:
         key, sep, value = pair.partition("=")
         if not sep or not key:

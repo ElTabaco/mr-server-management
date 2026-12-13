@@ -300,6 +300,57 @@ def test_set_refuses_an_empty_comment_value_and_a_key_given_twice(api, tmp_path,
         assert "[]" in err
     else:
         assert "twice" in err
+        assert pairs[0].partition("=")[0] in err  # I14:r12: the message names the key
+    assert _export(tmp_path, url) == before
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    ("argv", "key"),
+    [
+        (["service", "add", "alpha-api", "kind=http-endpoint", "port=1", "port=2"], "port"),
+        (
+            ["service", "add", "alpha-api", "kind=http-endpoint", "attributes.a=1", "attributes.a=2"],
+            "attributes.a",
+        ),
+        (["service", "set", "example-api", "port=1", "port=2", "--source", "owner:x"], "port"),
+        (
+            ["service", "set", "example-api", "attributes.a=1", "attributes.a=2", "--source", "owner:x"],
+            "attributes.a",
+        ),
+    ],
+    ids=["add-field", "add-attribute", "set-field", "set-attribute"],
+)
+def test_service_refuses_a_key_given_twice(api, tmp_path, calls, argv, key):
+    """I14:r11 (b): `inventory service add|set` share _fields, so a key given twice is exit 2 there too."""
+    url, _ = api
+    before = _export(tmp_path, url)
+    code, _out, err = run(tmp_path, url, argv)
+    assert code == 2, err
+    assert "twice" in err and key in err
+    assert _export(tmp_path, url) == before
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    ("command", "doc", "pair", "key"),
+    [
+        (["set", "mr-beta-server"], {"role": "a"}, "role=b", "role"),
+        (["set", "mr-beta-server"], {"attributes": {"rack": "a"}}, "attributes.rack=b", "attributes.rack"),
+        (["service", "add", "alpha-api"], {"kind": "http-endpoint", "port": 1}, "port=2", "port"),
+        (["service", "set", "example-api"], {"port": 1}, "port=2", "port"),
+    ],
+    ids=["set-field", "set-attribute", "service-add", "service-set"],
+)
+def test_a_key_in_the_file_and_as_a_pair_is_given_twice(api, tmp_path, calls, command, doc, pair, key):
+    """I14:r12: a key in --file and the same key as a key=value pair is a usage error, never last-wins."""
+    url, _ = api
+    path = tmp_path / "fields.json"
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    before = _export(tmp_path, url)
+    code, _out, err = run(tmp_path, url, [*command, pair, "--file", str(path), "--source", "owner:x"])
+    assert code == 2, err
+    assert "twice" in err and key in err
     assert _export(tmp_path, url) == before
     assert calls == []
 
