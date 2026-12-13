@@ -761,6 +761,25 @@ def test_sec3_plain_text_and_links_are_still_written(env, value):
     assert _cells(client, "mr-beta-server")["Access"] == value
 
 
+def test_a_stored_cell_sent_back_unchanged_is_not_judged(env):
+    """I14 cycle 6: imports keep the old cell rule, so a stored cell may hold a code span; sending it back
+    unchanged (a no-op) passes, a changed value is judged by the allow-list."""
+    client, admin = env
+    hid = admin.execute("SELECT id FROM host WHERE name = 'mr-beta-server'").fetchone()[0]
+    stored = "use `ssh -p 22` via vault"
+    admin.execute(
+        "UPDATE vault_row SET cells = cells || jsonb_build_object('Access', %s::text) WHERE host_id = %s",
+        (stored, hid),
+    )
+    r = _vault(client, "mr-beta-server", {"cells": {"Access": stored, "User": "omega-user"}, "source": OWNER})
+    assert r.status_code == 200, r.text
+    assert _cells(client, "mr-beta-server")["Access"] == stored
+    assert [e[2]["path"] for e in _events(admin)] == ["vault_row.cells.User"]
+    r = _vault(client, "mr-beta-server", {"cells": {"Access": stored + "!"}, "source": OWNER})
+    assert r.status_code == 422 and r.json()["issues"][0]["path"] == "$.cells.Access", r.text
+    assert "`ssh" not in r.text
+
+
 # ---------------------------------------------------------------- PERF-2: bounded host:text journal
 
 

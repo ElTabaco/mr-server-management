@@ -309,33 +309,55 @@ def _deleted() -> Response:
 # ------------------------------------------------------------------------------------------- groups
 
 
-def _group_vault_text(data: dict) -> None:
-    """SEC-4: the vault heading / intro / columns of a group written through the API render into the owner's
-    Server-Groups.md - plain text and links only, the vault-cell rule (validate.refuse_active_markdown, link
-    targets judged after decoding character references). Runs after snapshot.validate (types and line rules
-    hold). Imports keep snapshot.validate's rule. The value is never echoed. I14:r18: the intro lines render
-    as one Markdown paragraph, so when each line passes they are judged again joined with '\\n' (a link
-    target or a definition label that spans lines; issue path '$.vault.intro')."""
+# I14 cycle 6: the reason when a changed intro keeps a stored line outside the allow-list
+_INTRO_REASON = (
+    "the intro lines render as one paragraph: a changed intro must hold plain text and links written exactly"
+    " as [text](https://...), [text](http://...) or [text](mailto:...) in every line; a stored line outside"
+    " that form can only be sent back in an unchanged intro"
+)
+
+
+def _group_vault_text(data: dict, stored: dict | None = None) -> None:
+    """SEC-4 / I14 cycle 6: the vault heading / intro / columns of a group written through the API render into
+    the owner's Server-Groups.md - plain text and links written exactly as [text](http(s)://...) or
+    [text](mailto:...) (validate.refuse_active_markdown, an allow-list). Runs after snapshot.validate (types
+    and line rules hold). Imports keep snapshot.validate's rule, so a live group may hold text outside the
+    allow-list: with STORED (the group's current vault, PUT) a heading, intro line or column equal to the
+    stored one at the same position is taken unchanged and only new or changed lines are judged. The intro
+    lines render as one paragraph, so a changed intro is also judged joined with '\\n' (issue path
+    '$.vault.intro'): it passes only when every line is in the allowed form, and an unchanged intro is taken
+    as it is. The value is never echoed."""
     vault = data.get("vault") or {}
-    values = [("$.vault.heading", "text", vault.get("heading"))]
-    values += [(f"$.vault.intro[{i}]", "text", s) for i, s in enumerate(vault.get("intro") or [])]
+    old = stored or {}
+    kept = stored is not None
+
+    def same(field: str, i: int, value: str) -> bool:
+        lines = old.get(field) or []
+        return kept and i < len(lines) and lines[i] == value
+
+    values = []
+    heading = vault.get("heading")
+    if heading is not None and not (kept and heading == old.get("heading")):
+        values.append(("$.vault.heading", "text", heading))
+    intro = list(vault.get("intro") or [])
+    values += [(f"$.vault.intro[{i}]", "text", s) for i, s in enumerate(intro) if not same("intro", i, s)]
     values += [
-        (f"$.vault.columns[{i}]", "markdown_cell", s) for i, s in enumerate(vault.get("columns") or [])
+        (f"$.vault.columns[{i}]", "markdown_cell", s)
+        for i, s in enumerate(vault.get("columns") or [])
+        if not same("columns", i, s)
     ]
     issues = []
     for path, kind, value in values:
-        if value is None:
-            continue
         try:
             v.refuse_active_markdown(kind, value)
         except v.ValidationError as exc:
             issues.append(_issue(path, exc.kind, exc.reason))
-    intro = vault.get("intro") or []
-    if not any(i["path"].startswith("$.vault.intro[") for i in issues):
+    changed = not kept or intro != list(old.get("intro") or [])
+    if changed and not any(i["path"].startswith("$.vault.intro[") for i in issues):
         try:
             v.refuse_active_markdown("text", "\n".join(intro))
         except v.ValidationError as exc:
-            issues.append(_issue("$.vault.intro", exc.kind, exc.reason))
+            issues.append(_issue("$.vault.intro", exc.kind, _INTRO_REASON if kept else exc.reason))
     if issues:
         raise _Refused(422, "invalid-group", issues=issues)
 
@@ -397,13 +419,16 @@ def put_group(request: Request, name: str, body: dict = Body(...)):  # noqa: B00
     def write():
         data = _parse(GroupWrite, body, "invalid-group")
         _validated("groups", {"name": name, **data}, "invalid-group")
-        _group_vault_text(data)
         with _db(request) as conn:
             row = conn.execute(
-                "SELECT sort_order FROM host_group WHERE name = %s FOR UPDATE", (name,)
+                "SELECT sort_order, vault_heading, vault_intro, vault_columns FROM host_group"
+                " WHERE name = %s FOR UPDATE",
+                (name,),
             ).fetchone()
             if row is None:
                 raise _Refused(404, "group-not-found")
+            # I14 cycle 6: vault text equal to the stored text is taken unchanged
+            _group_vault_text(data, {"heading": row[1], "intro": row[2] or [], "columns": row[3] or []})
             order = data["sort_order"] if data["sort_order"] is not None else row[0]
             conn.execute(
                 "UPDATE host_group SET sort_order = %s, description = %s, usage_rule = %s,"

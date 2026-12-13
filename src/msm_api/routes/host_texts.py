@@ -11,7 +11,8 @@ with a required source and journaled.
   comment marker; I14 cycle 6: plain text and links written exactly as [text](https://...), [text](http://...)
   or [text](mailto:...) - validate.refuse_active_markdown, an allow-list), not blank and
   without leading/trailing whitespace (the Server-Groups parser strips cells, so such a value could not
-  round-trip), never secret-shaped. At most MAX_CELLS cells per request.
+  round-trip), never secret-shaped. At most MAX_CELLS cells per request. A value equal to the stored cell is a
+  no-op and is not judged (I14 cycle 6: imported cells keep the import rule).
 - PUT /v1/hosts/{name}/artifacts/{artifact} {"comment_before": [line, ...], "source": ...} replaces the
   comment lines of the host's EXISTING artifact entry (entries follow the access rule of the host routes;
   none is created here). Each line is a comment (validate.check_comment: '#' first, single line, <= 2000
@@ -156,7 +157,9 @@ def _writable_columns(conn, hid: int) -> set[str]:
     return {c for c in columns if c not in DERIVED_COLUMNS}
 
 
-def _cell_issues(cells: dict, writable: set[str]) -> list[dict]:
+def _cell_issues(cells: dict, writable: set[str], stored: dict) -> list[dict]:
+    """The issues of the sent CELLS. I14 cycle 6: a value equal to the STORED cell is a no-op and is not
+    judged (imports keep the old cell rule, so a stored cell may be outside the API's allow-list)."""
     issues = []
     for col, value in cells.items():
         try:
@@ -173,6 +176,8 @@ def _cell_issues(cells: dict, writable: set[str]) -> list[dict]:
             continue
         if not isinstance(value, str):
             issues.append(_issue(path, "structure", "text or null"))
+            continue
+        if value == stored.get(col):
             continue
         try:
             v.check_api_markdown_cell(value)  # SEC-3 / I14 cycle 6: plain text and exact links only
@@ -218,7 +223,7 @@ def patch_vault_row(request: Request, name: str, body: dict = Body(...)):  # noq
                 raise _Refused(422, VAULT_ERROR, issues=[_issue("$", "reference", reason)])
             row = conn.execute("SELECT cells FROM vault_row WHERE host_id = %s FOR UPDATE", (hid,)).fetchone()
             stored = dict(row[0]) if row is not None else {}
-            issues = _cell_issues(cells, _writable_columns(conn, hid))
+            issues = _cell_issues(cells, _writable_columns(conn, hid), stored)
             if issues:
                 raise _Refused(422, VAULT_ERROR, issues=issues)
             new, changes = dict(stored), []

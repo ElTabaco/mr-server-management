@@ -190,6 +190,109 @@ def test_sec4_group_vault_plain_text_and_links_are_written(env):
     assert r.json()["vault"] == vault
 
 
+# I14 cycle 6: imports keep the old rule, so a live group can hold vault text outside the allow-list. PUT
+# /v1/groups/{name} judges only what it changes: a heading or column equal to the stored one at its position
+# and an intro equal to the stored intro are taken unchanged.
+STORED_VAULT = {
+    "heading": "## media `owner`",
+    "intro": ["Owner text with `code`.", "a < b"],
+    "columns": ["Host", "IP", "Access `ssh`", "Role/Status"],
+}
+WRITABLE = ("description", "usage_rule", "hard_restriction", "ssh_comment", "ssh_blank_after_comment")
+
+
+def _store_vault(admin, name: str, vault: dict) -> None:
+    admin.execute(
+        "UPDATE host_group SET vault_heading = %s, vault_intro = %s, vault_columns = %s WHERE name = %s",
+        (vault["heading"], vault["intro"], vault["columns"], name),
+    )
+
+
+def _put_body(client, name: str, **vault) -> dict:
+    group = _get(client, f"/groups/{name}").json()
+    body = {k: group[k] for k in WRITABLE}
+    body["vault"] = {**group["vault"], **vault}
+    return body
+
+
+def test_put_group_takes_a_live_group_back_unchanged(env):
+    client, admin = env
+    _store_vault(admin, "media", STORED_VAULT)
+    body = _put_body(client, "media")
+    body["description"] = "changed"
+    r = _put(client, "/groups/media", body)
+    assert r.status_code == 200, r.text
+    assert r.json()["vault"] == STORED_VAULT and r.json()["description"] == "changed"
+
+
+@pytest.mark.parametrize(
+    "vault",
+    [
+        {"heading": "## media [docs](https://example.org/media)"},
+        {"columns": ["Host", "IP", "Access `ssh`", "Status"]},
+        {"columns": ["Host", "IP", "Access `ssh`", "Role/Status", "User"]},
+        {"intro": ["Example media devices.", "See [docs](https://example.org/media)."]},
+    ],
+)
+def test_put_group_judges_only_changed_vault_text(env, vault):
+    """A changed heading, a new column next to stored ones and an intro of new lines are judged and pass;
+    the stored lines kept at their place are not judged."""
+    client, admin = env
+    _store_vault(admin, "media", STORED_VAULT)
+    r = _put(client, "/groups/media", _put_body(client, "media", **vault))
+    assert r.status_code == 200, r.text
+    assert r.json()["vault"] == {**STORED_VAULT, **vault}
+
+
+@pytest.mark.parametrize(
+    ("vault", "paths"),
+    [
+        ({"heading": "## media `changed`"}, ["$.vault.heading"]),
+        ({"columns": ["Host", "IP", "Access `ssh`", "Role `x`"]}, ["$.vault.columns[3]"]),
+        # a stored column moved to another place is judged like a new one
+        ({"columns": ["Host", "Access `ssh`", "IP", "Role/Status"]}, ["$.vault.columns[1]"]),
+        ({"intro": ["Owner text with `code`.", "a < b", "[a]: javascript:alert(1)"]}, ["$.vault.intro[2]"]),
+        # the intro lines render as one paragraph: a changed intro that keeps a stored line outside the
+        # allow-list is refused as a whole (a new line could complete what the stored line opens)
+        ({"intro": ["Owner text with `code`.", "a < b", "javascript:alert(1))"]}, ["$.vault.intro"]),
+        ({"intro": ["Owner text with `code`."]}, ["$.vault.intro"]),
+        # positions count: a stored line moved up is judged like a new one
+        ({"intro": ["a < b"]}, ["$.vault.intro[0]"]),
+    ],
+)
+def test_put_group_refuses_changed_vault_text_outside_the_allow_list(env, vault, paths):
+    client, admin = env
+    _store_vault(admin, "media", STORED_VAULT)
+    before = _get(client, "/groups/media").json()
+    r = _put(client, "/groups/media", _put_body(client, "media", **vault))
+    assert r.status_code == 422 and r.json()["error"] == "invalid-group", r.text
+    assert [i["path"] for i in r.json()["issues"]] == paths
+    assert all("[text](https://...)" in i["reason"] for i in r.json()["issues"])
+    assert "javascript" not in r.text and not any(f"`{w}`" in r.text for w in ("changed", "x", "ssh", "code"))
+    assert _get(client, "/groups/media").json() == before
+
+
+def test_post_group_judges_every_vault_line(env):
+    """A new group has no stored text: everything is judged."""
+    client, _ = env
+    r = _post(client, "/groups", {"name": "omega", "vault": STORED_VAULT})
+    assert r.status_code == 422, r.text
+    assert [i["path"] for i in r.json()["issues"]] == [
+        "$.vault.heading",
+        "$.vault.intro[0]",
+        "$.vault.intro[1]",
+        "$.vault.columns[2]",
+    ]
+
+
+def test_put_group_of_another_group_does_not_take_stored_text_over(env):
+    """The stored text of one group is no pass for another group."""
+    client, admin = env
+    _store_vault(admin, "media", STORED_VAULT)
+    r = _put(client, "/groups/lab", _put_body(client, "lab", **STORED_VAULT))
+    assert r.status_code == 422, r.text
+
+
 def test_sec4_imports_keep_the_old_group_vault_rule():
     """SEC-4 applies to API writes only: snapshot.validate (the import) keeps accepting owner-written text."""
     from msm_inventory import snapshot
