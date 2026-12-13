@@ -554,20 +554,31 @@ def test_a_lock_field_body_with_huge_strings_is_refused_by_shape(body):
     assert "kkkk" not in exc.value.response.body.decode()
 
 
-def test_a_900_level_host_body_is_refused_fast():
-    """PERF-3: nesting deeper than a host body can use is refused before lock_key_paths walks it."""
-    import time
-
+def test_a_900_level_host_body_is_refused_before_the_whole_body_walks(monkeypatch):
+    """PERF-3: nesting deeper than a host body can use is refused before lock_key_paths and the secret scan
+    walk it. I14:r17: counted, not timed."""
     from msm_api.models import HostWrite
     from msm_api.routes import hosts
 
+    calls = {"secret_guard.check": 0, "lock_key_paths": 0}
+    real_check, real_paths = hosts.secret_guard.check, hosts.lock_key_paths
+
+    def check(*args, **kwargs):
+        calls["secret_guard.check"] += 1
+        return real_check(*args, **kwargs)
+
+    def paths(*args, **kwargs):
+        calls["lock_key_paths"] += 1
+        return real_paths(*args, **kwargs)
+
+    monkeypatch.setattr(hosts.secret_guard, "check", check)
+    monkeypatch.setattr(hosts, "lock_key_paths", paths)
     node: dict = {"lock_seq": 1}
     for _ in range(900):
         node = {"k" * 9312: node}
-    started = time.perf_counter()
     with pytest.raises(hosts._Refused) as exc:
         hosts._parse(HostWrite, {"group": "media", "attributes": node})
-    assert time.perf_counter() - started < 0.25
+    assert calls == {"secret_guard.check": 0, "lock_key_paths": 0}
     answer = json.loads(exc.value.response.body)
     assert answer["error"] == "invalid-host" and answer["issues"][0]["kind"] == "structure"
 

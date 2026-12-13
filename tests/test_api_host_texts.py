@@ -617,20 +617,28 @@ TOO_BIG = {
 
 
 @pytest.mark.parametrize("case", list(TOO_BIG))
-def test_a_body_beyond_the_shape_limits_is_refused_before_the_secret_scan(case):
+def test_a_body_beyond_the_shape_limits_is_refused_before_the_secret_scan(monkeypatch, case):
     """PERF-3: depth, item count and string length are checked first (cheap, fixed text, nothing echoed),
-    then the secret scan, then the lock-field paths - so one request cannot hold a worker for seconds."""
-    import time
-
+    then the secret scan, then the lock-field paths - so one request cannot hold a worker for seconds.
+    I14:r17: the order is counted, not timed - neither whole-body walk runs."""
     from msm_api.routes.resources import _Refused
 
+    calls = {"secrets": 0, "lock_key_paths": 0}
+
+    def counted(name, real):
+        def wrapper(*args, **kwargs):
+            calls[name] += 1
+            return real(*args, **kwargs)
+
+        return wrapper
+
+    monkeypatch.setattr(host_texts, "_secrets", counted("secrets", host_texts._secrets))
+    monkeypatch.setattr(host_texts, "lock_key_paths", counted("lock_key_paths", host_texts.lock_key_paths))
     keys, body = TOO_BIG[case]
     error = host_texts.VAULT_ERROR if keys == VAULT_KEYS else host_texts.ENTRY_ERROR
-    started = time.perf_counter()
     with pytest.raises(_Refused) as exc:
         host_texts._body(body, keys, error)
-    elapsed = time.perf_counter() - started
-    assert elapsed < 0.25, elapsed
+    assert calls == {"secrets": 0, "lock_key_paths": 0}
     answer = json.loads(exc.value.response.body)
     assert exc.value.response.status_code == 422 and answer["error"] == error
     assert answer["issues"] == [answer["issues"][0]] and answer["issues"][0]["path"] == "$"
