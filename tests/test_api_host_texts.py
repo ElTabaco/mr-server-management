@@ -704,6 +704,10 @@ def test_a_host_without_a_server_groups_entry_can_still_remove_stale_cells(env):
         "[x](&nbsp;obsidian://x)",
         "[x](\u3000smb://x)",
         "[x](&#xFEFF;&nbsp;javascript:alert(1))",
+        # I14:r18 / audit SEC-4 (cycle 4): no link reference definition, no line ending inside a link target
+        "[a]: javascript:alert(1)",
+        "[a]: https://example.org",
+        "see [x](",
     ],
 )
 def test_sec3_active_markdown_in_a_cell_is_refused(env, value):
@@ -718,7 +722,12 @@ def test_sec3_active_markdown_in_a_cell_is_refused(env, value):
 
 @pytest.mark.parametrize(
     "value",
-    ["see [notes](Server-Groups.md#media), RAM > 16 GB", "[docs](HTTPS://example.org/x), R&amp;D, a < b"],
+    [
+        "see [notes](Server-Groups.md#media), RAM > 16 GB",
+        "[docs](HTTPS://example.org/x), R&amp;D, a < b",
+        # a reference link is harmless while no API-written text can define its label (I14:r18)
+        "see [docs][a], [a] and x [b]: y",
+    ],
 )
 def test_sec3_plain_text_and_links_are_still_written(env, value):
     client, _ = env

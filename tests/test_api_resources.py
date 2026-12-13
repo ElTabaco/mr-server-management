@@ -126,6 +126,35 @@ def test_sec4_group_vault_text_written_through_the_api_is_plain_text_and_links(e
     assert _get(client, "/groups").json() == before
 
 
+SEC4_MULTI_LINE_INTRO = [
+    # I14:r18 / audit SEC-4 (cycle 4): intro lines render as one paragraph of the owner's note
+    (["[x]: javascript:alert(1)", "Example omega nodes, see [x]."], "$.vault.intro[0]"),
+    (["[x]: obsidian&colon;//open?vault=v", "Example omega nodes, see [x]."], "$.vault.intro[0]"),
+    (["Example omega nodes.", "[a]:", "javascript:alert(1)", "See [the docs][a]."], "$.vault.intro[1]"),
+    (["Example omega nodes.", "> [a]: obsidian://open?vault=v"], "$.vault.intro[1]"),
+    (["Example omega nodes, see [x](", "javascript:alert(1))"], "$.vault.intro[0]"),
+    # no single line is refused; the label of the definition spans two lines
+    (["[omega", "nodes]: javascript:alert(1)", "See [omega nodes]."], "$.vault.intro"),
+]
+
+
+@pytest.mark.parametrize(("intro", "path"), SEC4_MULTI_LINE_INTRO)
+def test_sec4_group_intro_lines_are_judged_as_one_text(env, intro, path):
+    """I14:r18: a link reference definition (document-wide, so '[x]' in any line or cell would use it) and a
+    link whose target continues on the next line are refused; the intro is also judged joined with '\\n'."""
+    client, _ = env
+    before = _get(client, "/groups").json()
+    vault = {"heading": "## omega", "intro": intro, "columns": ["Host", "IP"]}
+    for r in (
+        _post(client, "/groups", {"name": "omega", "vault": vault}),
+        _put(client, "/groups/media", {"vault": vault}),
+    ):
+        assert r.status_code == 422 and r.json()["error"] == "invalid-group", r.text
+        assert [i["path"] for i in r.json()["issues"]] == [path]
+        assert "javascript" not in r.text and "obsidian" not in r.text
+    assert _get(client, "/groups").json() == before
+
+
 def test_sec4_group_vault_plain_text_and_links_are_written(env):
     client, _ = env
     vault = {

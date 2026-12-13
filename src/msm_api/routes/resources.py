@@ -313,7 +313,9 @@ def _group_vault_text(data: dict) -> None:
     """SEC-4: the vault heading / intro / columns of a group written through the API render into the owner's
     Server-Groups.md - plain text and links only, the vault-cell rule (validate.refuse_active_markdown, link
     targets judged after decoding character references). Runs after snapshot.validate (types and line rules
-    hold). Imports keep snapshot.validate's rule. The value is never echoed."""
+    hold). Imports keep snapshot.validate's rule. The value is never echoed. I14:r18: the intro lines render
+    as one Markdown paragraph, so when each line passes they are judged again joined with '\\n' (a link
+    target or a definition label that spans lines; issue path '$.vault.intro')."""
     vault = data.get("vault") or {}
     values = [("$.vault.heading", "text", vault.get("heading"))]
     values += [(f"$.vault.intro[{i}]", "text", s) for i, s in enumerate(vault.get("intro") or [])]
@@ -328,6 +330,12 @@ def _group_vault_text(data: dict) -> None:
             v.refuse_active_markdown(kind, value)
         except v.ValidationError as exc:
             issues.append(_issue(path, exc.kind, exc.reason))
+    intro = vault.get("intro") or []
+    if not any(i["path"].startswith("$.vault.intro[") for i in issues):
+        try:
+            v.refuse_active_markdown("text", "\n".join(intro))
+        except v.ValidationError as exc:
+            issues.append(_issue("$.vault.intro", exc.kind, exc.reason))
     if issues:
         raise _Refused(422, "invalid-group", issues=issues)
 

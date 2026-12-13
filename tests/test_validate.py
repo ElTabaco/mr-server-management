@@ -669,3 +669,86 @@ def test_sec3_http_links_in_any_case_and_plain_entities_stay(value):
     """I14:r14: 'HTTPS://' is an http(s) link (schemes are case-insensitive); entities in plain text and an
     encoded '&' inside an http(s) target stay."""
     assert validate.check_api_markdown_cell(value) == value
+
+
+SEC4_DEFINITIONS = [
+    # audit SEC-4 / I14:r18 (cycle 4): a link reference definition gives any '[label]' in the note a target
+    # with any scheme, so no API-written line may hold one - whatever its target
+    "[x]: javascript:alert(1)",
+    "[x]: obsidian&colon;//open?vault=v",
+    "[a]: https://example.org",
+    "   [a]: javascript:alert(1)",
+    "[a]:",  # the destination may follow on the next line
+    '[a]: <javascript:alert(1)> "title"',
+    "[a\\]b]: javascript:alert(1)",  # an escaped bracket in the label
+    "\u00a0[a]: javascript:alert(1)",
+    # inside a block quote or a list item a definition is still document-wide
+    "> [a]: javascript:alert(1)",
+    "> > [a]: javascript:alert(1)",
+    "- [a]: javascript:alert(1)",
+    "* [a]: javascript:alert(1)",
+    "+ [a]: javascript:alert(1)",
+    "1. [a]: javascript:alert(1)",
+    "12) [a]: javascript:alert(1)",
+]
+
+
+@pytest.mark.parametrize("value", SEC4_DEFINITIONS)
+def test_sec4_a_line_that_is_a_link_reference_definition_is_refused(value):
+    with pytest.raises(validate.ValidationError) as exc:
+        validate.refuse_active_markdown("text", value)
+    assert exc.value.kind == "text" and value not in str(exc.value)
+    with pytest.raises(validate.ValidationError):
+        validate.refuse_active_markdown("text", "Example omega nodes.\n" + value)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "see [x](",
+        "see [x](   ",
+        "see [x](javas",
+        "see [x](https://example.org) and [y](",
+    ],
+)
+def test_sec4_a_line_ending_inside_a_link_target_is_refused(value):
+    """I14:r18: a link target may continue on the next line ('see [x](' + 'javascript:alert(1))'), so a line
+    must not end inside one."""
+    with pytest.raises(validate.ValidationError) as exc:
+        validate.refuse_active_markdown("text", value)
+    assert exc.value.kind == "text" and value not in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Example omega nodes, see [x](\njavascript:alert(1))",
+        "see [x](\n  obsidian://open?vault=v)",
+        "[omega\nnodes]: javascript:alert(1)\nsee [omega nodes]",
+        "[omega\nnodes]:\nhttps://example.org",
+    ],
+)
+def test_sec4_text_of_several_lines_is_judged_as_one(text):
+    """I14:r18: group intro lines render as one paragraph; judged joined with '\\n', a link target or a
+    definition label that spans lines is seen."""
+    with pytest.raises(validate.ValidationError):
+        validate.refuse_active_markdown("text", text)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "[note] text: more",
+        "x [a]: y",
+        "Note: see [a] later",
+        "[docs][a]",
+        "see [a][] and [b]",
+        "see [x](https://example.org) and [y](#media)",
+        "RAM > 16 GB, R&amp;D, a < b",
+        "Example omega nodes.\nSee [notes](Server-Groups.md#media).",
+    ],
+)
+def test_sec4_reference_links_and_brackets_without_a_definition_stay(value):
+    """'[docs][a]' and '[a]' are harmless while no API-written line can define '[a]'; brackets and colons in
+    text stay."""
+    assert validate.refuse_active_markdown("text", value) == value

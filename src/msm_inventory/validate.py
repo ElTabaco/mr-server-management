@@ -403,6 +403,14 @@ _LINK_TARGET_RE = re.compile(r"\]\(")
 _TARGET_HEAD_RE = re.compile(
     r"[\x00-\x20<\s\u200b-\u200d\u2060\ufeff]*([^\x00-\x20/?#:&()\[\]<>\s\"']*)([:&]?)"
 )
+# I14:r18 / audit SEC-4: a link reference definition '[label]: target' at the start of a line - also behind
+# indentation, block-quote '>' and list markers, where it still defines the label for the whole note. The
+# label holds no unescaped bracket (CommonMark, markdown-it, python-markdown, marked) and may span lines (text
+# is judged joined). Linear: the prefix alternatives are disjoint and stay on the line, a label stops at the
+# next bracket.
+_LINK_DEFINITION_RE = re.compile(
+    r"^(?:[^\S\n]|>|[-*+]|\d{1,9}[.)])*\[(?:[^\[\]\\]|\\[\s\S])*\]:", re.MULTILINE
+)
 _SCHEME_NAME_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*")
 _ALLOWED_SCHEMES = frozenset({"http", "https", "mailto"})
 _UNESCAPE_ROUNDS = 8
@@ -443,13 +451,30 @@ def _link_target_refused(s: str) -> bool:
     return False
 
 
+def _ends_inside_link_target(s: str) -> bool:
+    """I14:r18: True when a line of S ends inside an inline link target - its last '](' has no ')' after it.
+    CommonMark lets the target continue on the next line ('see [x](' + 'javascript:alert(1))')."""
+    for line in s.split("\n"):
+        start = line.rfind("](")
+        if start >= 0 and ")" not in line[start + 2 :]:
+            return True
+    return False
+
+
 def refuse_active_markdown(kind: str, s: str) -> str:
     """SEC-3 / SEC-4: plain text and links only - no raw HTML tag, no image, no link with a scheme other than
-    http(s) / mailto (judged after decoding character references). Applied to text the API writes into the
-    owner's Server-Groups.md: vault cells and a group's vault heading / intro / columns (imports keep their
-    rules). KIND names the rule in the error; the value is never echoed."""
+    http(s) / mailto (judged after decoding character references), no link reference definition and no line
+    that ends inside a link target (I14:r18). Applied to text the API writes into the owner's
+    Server-Groups.md: vault cells and a group's vault heading / intro / columns (imports keep their rules).
+    S may hold several lines joined with '\\n' (a group's intro, one Markdown paragraph): a link target or a
+    definition label that spans lines is judged as a whole. KIND names the rule in the error; the value is
+    never echoed."""
     if _ACTIVE_MARKDOWN_RE.search(s) or _link_target_refused(s):
         raise ValidationError(kind, "plain text and links only (no HTML tag, no image, no non-http(s) link)")
+    if _LINK_DEFINITION_RE.search(s):
+        raise ValidationError(kind, "no link reference definition ('[label]: ...' at the start of a line)")
+    if _ends_inside_link_target(s):
+        raise ValidationError(kind, "a link target must end on the line it starts on")
     return s
 
 
