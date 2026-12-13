@@ -129,8 +129,9 @@ def _write_row(conn, table: str, cols: tuple, hid: int, row: dict, sources: dict
     conn.execute(query, (hid, *(row[c] for c in cols), Jsonb(sources)))
 
 
-def _host(conn, name: str) -> dict | None:
-    return next((h for h in snapshot_io.export(conn)["hosts"] if h["name"] == name), None)
+def _host(conn, hid: int) -> dict | None:
+    """The host as GET /v1/hosts/{name}, built from its own rows (PERF-1, snapshot_io.export_host)."""
+    return snapshot_io.export_host(conn, hid)
 
 
 @router.put(
@@ -166,7 +167,7 @@ def put_facts(request: Request, name: str, body: dict = Body(...)):  # noqa: B00
             if locked is None:  # REL-3: deleted between resolve and the row lock
                 raise _Refused(404, "host-not-found")
             current = locked[0]
-            old = _host(conn, current) or {}
+            old = _host(conn, hid) or {}
             for key, (table, cols, ints) in TABLES.items():
                 if key in body:
                     values, client = _part(f"$.{key}", body[key], cols, ints)
@@ -183,7 +184,7 @@ def put_facts(request: Request, name: str, body: dict = Body(...)):  # noqa: B00
                     refused = _Refused(422, ERROR)
                     refused.response = exc.response
                     raise refused from None
-            return _host(conn, current)
+            return _host(conn, hid)
 
     return _run(write)
 

@@ -119,8 +119,10 @@ def _lock_host(conn, name: str) -> tuple[int, str]:
     return hid, row[0]
 
 
-def _host(conn, name: str) -> dict:
-    return next(h for h in snapshot_io.export(conn)["hosts"] if h["name"] == name)
+def _host(conn, hid: int) -> dict:
+    """The answer: the host as GET /v1/hosts/{name}, built from its own rows (PERF-1,
+    snapshot_io.export_host)."""
+    return snapshot_io.export_host(conn, hid)
 
 
 def _journal(conn, hid: int, action: str, path: str, old, new, src: dict, stamp: dict) -> None:
@@ -225,7 +227,7 @@ def patch_vault_row(request: Request, name: str, body: dict = Body(...)):  # noq
                     conn.execute("UPDATE vault_row SET cells = %s WHERE host_id = %s", (Jsonb(new), hid))
                 for col, old, value in changes:
                     _journal(conn, hid, CELL_ACTION, f"vault_row.cells.{col}", old, value, src, stamp)
-            return _host(conn, current)
+            return _host(conn, hid)
 
     return _run(write)
 
@@ -292,6 +294,6 @@ def put_artifact_entry(request: Request, name: str, artifact: str, body: dict = 
                 )
                 path = f"artifacts.{artifact}.comment_before"
                 _journal(conn, hid, COMMENT_ACTION, path, old, lines, src, stamp)
-            return _host(conn, current)
+            return _host(conn, hid)
 
     return _run(write)

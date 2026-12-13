@@ -78,6 +78,13 @@ def _hosts(conn) -> dict[str, dict]:
     return {h["name"]: h for h in snapshot_io.export(conn)["hosts"]}
 
 
+def _host(conn, name: str) -> dict | None:
+    """One host as exported, built from its own rows (PERF-1, snapshot_io.export_host) - the answer of GET
+    /v1/hosts/{name} and of every host write, without a whole-database export."""
+    row = conn.execute("SELECT id FROM host WHERE name = %s", (name,)).fetchone()
+    return snapshot_io.export_host(conn, row[0]) if row else None
+
+
 def _resolve(conn, name: str) -> str | None:
     row = conn.execute(
         "SELECT name FROM host WHERE name = %s"
@@ -107,7 +114,7 @@ def get_host(request: Request, name: str):
     with request.app.state.db.connection() as conn:
         conn.execute(READ_TX)
         real = _resolve(conn, name)
-        host = _hosts(conn).get(real) if real else None
+        host = _host(conn, real) if real else None
     if host is None:
         return JSONResponse({"error": "host-not-found"}, status_code=404)
     return host
@@ -447,7 +454,7 @@ def create_host(request: Request, body: dict = Body(...)):  # noqa: B008
                 _write_rows(conn, hid, data, None, stamp)
                 _sync_artifacts(conn, hid, name, data, regroup=False)
                 _add_audit(conn, hid, name, data)
-                return _hosts(conn)[name]
+                return snapshot_io.export_host(conn, hid)
 
         return _db_errors(write)
     except _Refused as exc:
@@ -467,7 +474,7 @@ def update_in(conn, name: str, body: object, patch: bool, stamp: dict) -> dict:
     real = conn.execute("SELECT id FROM host WHERE name = %s FOR UPDATE", (name,)).fetchone()
     if real is None:
         raise _Refused(404, "host-not-found")
-    old = _hosts(conn)[name]
+    old = snapshot_io.export_host(conn, real[0])
     if "aliases" in body and body["aliases"] != old["aliases"]:
         raise _Refused(422, "use-rename", detail=RENAME)
     merged = {**body, "aliases": old["aliases"]}
@@ -485,7 +492,7 @@ def update_in(conn, name: str, body: object, patch: bool, stamp: dict) -> dict:
     )
     _write_rows(conn, real[0], data, old, stamp)
     _sync_artifacts(conn, real[0], name, data, regroup=data["group"] != old["group"], old=old)
-    return _hosts(conn)[name]
+    return snapshot_io.export_host(conn, real[0])
 
 
 def _update(request: Request, name: str, body: object, patch: bool):

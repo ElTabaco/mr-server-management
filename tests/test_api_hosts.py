@@ -500,20 +500,29 @@ def test_a_deeply_nested_host_body_is_422_not_500(env, method):
 
 
 def test_host_reads_run_in_one_read_only_repeatable_read_snapshot(env, monkeypatch):
-    """B7:a10 - list/get export several statements; one snapshot, no writes."""
+    """B7:a10 - list/get export several statements; one snapshot, no writes. PERF-1: GET /v1/hosts/{name}
+    reads through snapshot_io.export_host, the list through snapshot_io.export."""
     client, _ = env
     seen = []
-    real = snapshot_io.export
+    real, real_one = snapshot_io.export, snapshot_io.export_host
 
-    def spy(conn):
+    def setting(conn):
         seen.append(
             conn.execute(
                 "SELECT current_setting('transaction_isolation'), current_setting('transaction_read_only')"
             ).fetchone()
         )
+
+    def spy(conn):
+        setting(conn)
         return real(conn)
 
+    def spy_one(conn, host_id):
+        setting(conn)
+        return real_one(conn, host_id)
+
     monkeypatch.setattr(snapshot_io, "export", spy)
+    monkeypatch.setattr(snapshot_io, "export_host", spy_one)
     assert client.get("/v1/hosts", headers=bearer(RO)).status_code == 200
     assert client.get("/v1/hosts/mr-delta-server", headers=bearer(RO)).status_code == 200
     assert seen == [("repeatable read", "on")] * 2
@@ -593,3 +602,96 @@ def test_every_fixture_host_is_inside_the_shape_limits():
         assert shape.refusal(host, hosts.LIMITS) is None, host["name"]
     tight = shape.Limits(depth=2, items=10_000, key=64, string=64, chars=1)
     assert shape.refusal(EXPECTED["hosts"], tight) is not None
+
+
+# ---------------------------------------------------------------- PERF-1: per-host export
+
+UNLOCK = {"task": "example-maintenance", "authorization": "Owner: ok für Wartung ✓ (2026-12-08)"}
+OWNER_SOURCE = {"kind": "owner", "ref": "owner:2026-12-13", "at": "2026-12-13T10:00:00Z"}
+
+
+def _varied_state(client) -> None:
+    """Lock audit lines written through the API (lock_seq positions that are not 'import'), host:text events,
+    facts and a new host, so the per-host export has every part to get right."""
+    for path, body in (
+        ("/v1/hosts/mr-gamma-nas/lock/unlock", UNLOCK),
+        ("/v1/hosts/mr-gamma-nas/lock/relock", {"by": "hermes"}),
+        ("/v1/hosts/mr-beta-server/lock/unlock", UNLOCK),
+        ("/v1/hosts", NEW_HOST),
+    ):
+        r = client.post(path, json=body, headers=bearer(RW))
+        assert r.status_code in (200, 201), r.text
+    r = client.patch(
+        "/v1/hosts/mr-alpha-server/vault-row",
+        json={"cells": {"Access": "ssh key"}, "source": OWNER_SOURCE},
+        headers=bearer(RW),
+    )
+    assert r.status_code == 200, r.text
+    r = client.put(
+        "/v1/hosts/mr-gamma-nas/facts",
+        json={"hardware": {"model": "example-nas"}, "disks": [{"model": "example-hdd", "kind": "hdd"}]},
+        headers=bearer(RW),
+    )
+    assert r.status_code == 200, r.text
+
+
+def test_perf1_export_host_is_the_host_of_the_whole_export_byte_for_byte(env):
+    """PERF-1: snapshot_io.export_host(conn, host_id) builds exactly the host object of snapshot_io.export
+    (lock_seq as the journal position, events, facts, artifacts ...) - compared as JSON bytes for every
+    host, on the fixture and after API writes."""
+    client, admin = env
+    for state in ("fixture", "after-writes"):
+        if state == "after-writes":
+            _varied_state(client)
+        whole = snapshot_io.export(admin)
+        ids = dict(admin.execute("SELECT name, id FROM host"))
+        assert sorted(ids) == sorted(h["name"] for h in whole["hosts"])
+        for picked in whole["hosts"]:
+            one = snapshot_io.export_host(admin, ids[picked["name"]])
+            same = json.dumps(one, ensure_ascii=False) == json.dumps(picked, ensure_ascii=False)
+            assert same, picked["name"]
+    assert any(h["lock"]["lock_seq"] for h in whole["hosts"])
+    assert snapshot_io.export_host(admin, -1) is None
+
+
+def test_perf1_the_host_routes_answer_without_a_whole_database_export(env, monkeypatch):
+    """PERF-1: GET /v1/hosts/{name}, POST / PUT / PATCH /v1/hosts..., PATCH .../vault-row, PUT
+    .../artifacts/{a} and PUT .../facts build their answer (and the old state) from the host alone; the answer
+    is unchanged (equal to the host of GET /v1/export afterwards)."""
+    client, _ = env
+    calls = {"export": 0}
+    real_export = snapshot_io.export
+
+    def counting_export(conn):
+        calls["export"] += 1
+        return real_export(conn)
+
+    monkeypatch.setattr(snapshot_io, "export", counting_export)
+    requests = [
+        ("get", "/v1/hosts/mr-gamma-nas", None),
+        ("get", "/v1/hosts/mr-alpha", None),
+        ("post", "/v1/hosts", NEW_HOST),
+        ("patch", "/v1/hosts/mr-gamma-nas", {"role": "storage"}),
+        ("put", "/v1/hosts/mr-omega-server", {k: v for k, v in NEW_HOST.items() if k != "name"}),
+        (
+            "patch",
+            "/v1/hosts/mr-alpha-server/vault-row",
+            {"cells": {"Access": "ssh"}, "source": OWNER_SOURCE},
+        ),
+        (
+            "put",
+            "/v1/hosts/mr-alpha-server/artifacts/ssh_config",
+            {"comment_before": ["# mr-alpha-server: x"], "source": OWNER_SOURCE},
+        ),
+        ("put", "/v1/hosts/mr-gamma-nas/facts", {"hardware": {"model": "example-nas"}}),
+    ]
+    for method, path, body in requests:
+        kwargs = {"headers": bearer(RW if method != "get" else RO)}
+        if body is not None:
+            kwargs["json"] = body
+        before = calls["export"]
+        r = getattr(client, method)(path, **kwargs)
+        assert r.status_code in (200, 201), (path, r.text)
+        assert calls["export"] == before, path
+        whole = client.get("/v1/export", headers=bearer(RO)).json()  # counted, outside the route under test
+        assert r.json() == next(h for h in whole["hosts"] if h["name"] == r.json()["name"]), path

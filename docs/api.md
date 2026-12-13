@@ -145,11 +145,13 @@ lines above the host in the SSH config and in ssh-sudo). `PUT`/`PATCH /v1/hosts/
   (16 levels, 10000 items, keys 1024 / strings 65536 characters, 2 MiB of text; 422 `invalid-host`);
   `PUT .../facts` applies these limits to its whole body (every part: `hardware`, `os`, `storage`, `disks`,
   `interfaces`) before any part is checked or the database is read (422 `invalid-facts`, path `$`).
-- Known limits (PERF-1, PERF-2 of the issue #14 audit; not changed, an owner decision is open): every write of
-  these routes answers with the host as `GET /v1/hosts/{name}` and builds it from a whole-database export inside
-  the transaction that holds the host's row locks, so a write costs one export (fine at tens of hosts, slower as
-  the inventory grows); and each changed path writes a `host:text` event with the full old and new value (a
-  comment change stores both line lists), so the journal grows with every edit and nothing prunes it.
+- Every write of these routes answers with the host as `GET /v1/hosts/{name}`, built from that host's rows only
+  (PERF-1: `snapshot_io.export_host`, byte-identical to the host of `GET /v1/export`); `GET /v1/hosts/{name}`,
+  `POST/PUT/PATCH /v1/hosts...` and `PUT .../facts` do the same, so a host write no longer exports the whole
+  database inside the transaction that holds the host's row locks.
+- Known limit (PERF-2 of the issue #14 audit; not changed, an owner decision is open): each changed path writes
+  a `host:text` event with the full old and new value (a comment change stores both line lists), so the journal
+  grows with every edit and nothing prunes it.
 - Like the other host writes there is no revision / `If-Match`: the host row is locked for the transaction and
   the last write wins. Refusals write nothing; the answer is the host as `GET /v1/hosts/{name}`.
 - Afterwards `inventory generate` (or the next `inventory lock sync`) renders the new text; the events and the
