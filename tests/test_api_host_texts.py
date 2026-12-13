@@ -283,6 +283,29 @@ def test_lock_fields_are_refused(env):
     assert r.status_code == 422
 
 
+SECRET_KEY = "ghp_" + "k" * 36
+
+
+@pytest.mark.parametrize(
+    ("route", "body"),
+    [
+        ("vault", {"cells": {SECRET_KEY: {"lock_seq": 1}}, "source": OWNER}),
+        ("vault", {"cells": {"Access": "x"}, "source": {SECRET_KEY: {"lock_seq": 1}}}),
+        ("comment", {"comment_before": [{SECRET_KEY: {"lock_seq": 1}}], "source": OWNER}),
+    ],
+)
+def test_a_secret_shaped_key_above_a_lock_field_is_never_echoed(env, route, body):
+    """SEC-1: the lock-fields answer lists paths; a secret-shaped key on such a path is never echoed."""
+    client, admin = env
+    if route == "vault":
+        r = _vault(client, "mr-beta-server", body)
+    else:
+        r = _comment(client, "mr-beta-server", "ssh_config", body)
+    assert r.status_code == 422, r.text
+    assert SECRET_KEY not in r.text and "ghp_" not in r.text
+    assert _events(admin) == []
+
+
 # ---------------------------------------------------------------- artifacts.<artifact>.comment_before
 
 

@@ -175,6 +175,29 @@ def test_lock_fields_in_a_write_are_422_and_the_db_is_unchanged(env, method, pat
     assert _export(client) == before
 
 
+SECRET_KEY = "ghp_" + "k" * 36
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "body"),
+    [
+        ("post", "/v1/hosts", NEW_HOST | {"attributes": {SECRET_KEY: {"lock_seq": 1}}}),
+        ("put", "/v1/hosts/mr-gamma-nas", {"group": "cluster", "attributes": {SECRET_KEY: {"lock_seq": 1}}}),
+        ("patch", "/v1/hosts/mr-gamma-nas", {"interfaces": [{SECRET_KEY: {"lock_seq": 1}}]}),
+    ],
+    ids=["post", "put", "patch"],
+)
+def test_a_secret_shaped_key_above_a_lock_field_is_never_echoed(env, method, path, body):
+    """SEC-1 (issue #14 audit): the lock-fields answer lists paths; a secret-shaped key on such a path is
+    refused as a secret first and never echoed."""
+    client, _ = env
+    before = _export(client)
+    r = getattr(client, method)(path, json=body, headers=bearer(RW))
+    assert r.status_code == 422, r.text
+    assert SECRET_KEY not in r.text and "ghp_" not in r.text
+    assert _export(client) == before
+
+
 def test_the_ro_token_cannot_write(env):
     client, _ = env
     assert (

@@ -39,7 +39,7 @@ from fastapi.responses import JSONResponse
 from psycopg.types.json import Jsonb
 from pydantic import ValidationError
 
-from msm_api import snapshot_io
+from msm_api import secret_guard, snapshot_io
 from msm_api.errors import db_error
 from msm_api.models import WRITABLE, HostCreate, HostWrite, lock_key_paths
 from msm_inventory import snapshot
@@ -124,16 +124,27 @@ def _model_issues(exc: ValidationError) -> list[dict]:
     ]
 
 
+def _refuse_lock_fields(body: dict) -> None:
+    """a2: a `lock` key or `lock_seq` anywhere -> 422 lock-fields. The answer lists key paths, so a body with
+    a lock field is first scanned by secret_guard: a secret-shaped key is refused as a secret (path redacted)
+    and never echoed (SEC-1 of the issue #14 audit)."""
+    paths = lock_key_paths(body)
+    if not paths:
+        return
+    try:
+        secret_guard.check(body)
+    except secret_guard.SecretRejected as exc:
+        issue = {"path": exc.path, "kind": "secret", "reason": "secret-shaped value"}
+        raise _Refused(422, "invalid-host", issues=[issue]) from None
+    raise _Refused(422, "lock-fields", paths=paths, detail="lock state changes only through /lock endpoints")
+
+
 def _parse(model, body: object):
     if not isinstance(body, dict):
         raise _Refused(
             422, "invalid-host", issues=[{"path": "$", "kind": "structure", "reason": "an object"}]
         )
-    paths = lock_key_paths(body)
-    if paths:
-        raise _Refused(
-            422, "lock-fields", paths=paths, detail="lock state changes only through /lock endpoints"
-        )
+    _refuse_lock_fields(body)
     try:
         return model.model_validate(body).model_dump()
     except ValidationError as exc:
@@ -445,11 +456,7 @@ def update_in(conn, name: str, body: object, patch: bool, stamp: dict) -> dict:
         raise _Refused(
             422, "invalid-host", issues=[{"path": "$", "kind": "structure", "reason": "an object"}]
         )
-    paths = lock_key_paths(body)
-    if paths:
-        raise _Refused(
-            422, "lock-fields", paths=paths, detail="lock state changes only through /lock endpoints"
-        )
+    _refuse_lock_fields(body)
     real = conn.execute("SELECT id FROM host WHERE name = %s FOR UPDATE", (name,)).fetchone()
     if real is None:
         raise _Refused(404, "host-not-found")

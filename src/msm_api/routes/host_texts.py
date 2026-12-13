@@ -62,6 +62,7 @@ ENTRY_ERROR = "invalid-artifact-entry"
 def _body(body: object, keys: tuple, error: str) -> dict:
     if not isinstance(body, dict):
         raise _Refused(422, error, issues=[_issue("$", "structure", "an object")])
+    _secrets(body, error)  # SEC-1: first, so no later answer (lock-fields paths included) echoes a secret key
     paths = lock_key_paths(body)
     if paths:
         raise _Refused(
@@ -174,7 +175,6 @@ def patch_vault_row(request: Request, name: str, body: dict = Body(...)):  # noq
         if not isinstance(cells, dict) or not cells or len(cells) > MAX_CELLS:
             reason = f"an object of 1 to {MAX_CELLS} cells"
             raise _Refused(422, VAULT_ERROR, issues=[_issue("$.cells", "structure", reason)])
-        _secrets(cells, VAULT_ERROR, "$.cells")  # first: a secret-shaped column name never reaches a path
         src = _source(data["source"], VAULT_ERROR)
         with _db(request) as conn:
             hid, current = _lock_host(conn, name)
@@ -252,7 +252,6 @@ def put_artifact_entry(request: Request, name: str, artifact: str, body: dict = 
         issues = _comment_issues(artifact, lines)
         if issues:
             raise _Refused(422, ENTRY_ERROR, issues=issues)
-        _secrets(lines, ENTRY_ERROR, "$.comment_before")
         src = _source(data["source"], ENTRY_ERROR)
         with _db(request) as conn:
             hid, current = _lock_host(conn, name)
