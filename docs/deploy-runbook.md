@@ -333,9 +333,15 @@ Same steps 1-9 (no migration: step 4 recreates the API pod only); what is specif
   stores; the generator and `snapshot.validate` apply it too, so an import with another ssh_sudo comment line
   is refused instead of breaking `inventory generate`).
 - The `lock-fields` 422 of the host routes never echoes a secret-shaped key (the body is secret-scanned
-  first); `PUT /v1/hosts/{name}/facts` answers 404 (not 500) for a host deleted while the request runs.
+  first); `PUT /v1/hosts/{name}/facts` answers 404 (not 500) for a host deleted while the request runs. The host
+  and host-text routes refuse a body beyond cheap shape limits (depth, items, string length) first, with a
+  fixed 422 reason ([API](api.md#generated-file-text-of-a-host-issue-14)).
+- A vault cell written through the API is plain text and links (no raw HTML tag, image or non-http(s) link,
+  422); imported cells are unchanged. A request of `null`s alone removes stale cells of a host without a
+  `server_groups` entry.
 - Step 7: the new lib adds `inventory set HOST vault_row.cells.<Column>=... / artifacts.<a>.comment_before=...`
-  (an empty comment value and a key given twice are exit 2; `[]` clears); the old lib keeps working against the
+  (an empty comment value and a key given twice - also a pair plus the same key in `--file`, and for `inventory
+  service` - are exit 2 naming the key; `[]` clears); the old lib keeps working against the
   new API (it never sends these keys). Before the lib upgrade, write the
   values with the API directly.
 - Step 6 check: set a stale cell / comment of one host with `--source owner:<date>`, then `inventory generate all
