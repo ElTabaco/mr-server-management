@@ -28,7 +28,9 @@ monitoring). The committed OpenAPI document has no `securitySchemes` and lists n
 422 `invalid-request` with the JSON path of each issue (pydantic + `validate.py` + secret guard, before the
 database is touched; values are never echoed); 404 `{"error": "host-not-found"}`; 409 with a named error
 (`name-taken`, `relock-first`, `secret-refs-decision`, `mentions`, `reserved-name`, `unscrubbable-mentions`,
-`exists`, `concurrent-edit`); 413 body too large; 500 `lane-drift` (rename rolled back).
+`exists`, `concurrent-edit`); 413 body too large; 500 `lane-drift` (rename rolled back). The generated-file text
+routes (0.2.2) answer 422 `invalid-vault-row` / `invalid-artifact-entry` / `unknown-artifact` / `lock-fields` and
+404 `artifact-entry-not-found`.
 
 ## Endpoints
 
@@ -40,6 +42,8 @@ database is touched; values are never echoed); 404 `{"error": "host-not-found"}`
 | `POST /v1/hosts` | rw | create: LOCKED + an `add` audit row; artifact entries `lock_registry` + `server_groups` always, `ssh_config` with an SSH access, `ssh_sudo` with a `sudo_secret_ref`; sort_order = group max + 10 |
 | `PUT` / `PATCH /v1/hosts/{name}` | rw | change fields; any `lock` key -> 422; an alias change -> 422 `use-rename`; a group change renumbers sort_order; access changes add/remove artifact entries (B7-D1) |
 | `PUT /v1/hosts/{name}/facts` | rw | hardware / os (merged), storage / disks (each a full-list replace; 0.2.0: `disks` = `[{name, model, size_bytes > 0, kind: ssd\|hdd\|nvme\|sd\|emmc\|usb\|unknown, transport, rotational: bool, sources?}]`, at least one value per disk, a device name at most once) / interfaces in ONE transaction (survey ingest, notes fill); anything else 422 `invalid-facts` |
+| `PATCH /v1/hosts/{name}/vault-row` | rw | 0.2.2: `{cells: {<column>: text \| null}, source}` - vault_row cells of the generated `Server-Groups.md` row ([below](#generated-file-text-of-a-host-issue-14)) |
+| `PUT /v1/hosts/{name}/artifacts/{artifact}` | rw | 0.2.2: `{comment_before: [line...], source}` - the comment lines above the host in the generated SSH config / ssh-sudo ([below](#generated-file-text-of-a-host-issue-14)) |
 | `POST /v1/hosts/{name}/rename` | rw | rename (below) |
 | `DELETE /v1/hosts/{name}[?force=true]` | rw | delete (below) |
 | `GET /v1/mentions?term=` | rw | every record naming a term: `[{table, row, field, kind: structured / free_text / history}]` |
@@ -73,6 +77,39 @@ Each lock change writes `host_lock` and one `lock_audit` row with a new `seq` in
 `{host, state, lock_seq, changed, line, natural_key}`. A relock's `ts` (from the offline queue) must be a UTC
 second (else 422); a ts before the unlock it ends, more than 120 s in the future, or an unreadable stored unlock
 time gives the route's now. Lock state is never writable through host writes or settings. Rules: [lock model](lock-model.md).
+
+## Generated-file text of a host (issue #14)
+
+Two per-host values end up only in GENERATED files and are not derived from host fields: the `vault_row` cells of
+the host's row in `Server-Groups.md` (e.g. the Role cell) and `artifacts.<artifact>.comment_before` (the comment
+lines above the host in the SSH config and in ssh-sudo). `PUT`/`PATCH /v1/hosts/{name}` still refuse both keys
+(422); they have their own routes (0.2.2, no migration - the columns exist since `0001`):
+
+- `PATCH /v1/hosts/{name}/vault-row` `{"cells": {"<column>": "text" | null}, "source": ...}` merges the cells
+  (1-64 per request; the row is created when the host has none; `null` removes a cell). A column must be one of
+  the host group's vault columns (the default `Host, IP, User, Access, Role/Status` when the group names none),
+  except the derived `Host`, `RAM` and `Disk`; `IP` / `User` hold the note after the derived value (P2-D5). A
+  stored cell outside the columns can only be removed. A value is single-line markdown cell text (at most 2000
+  characters, no `<!--` / `-->`), not blank, without leading or trailing whitespace (the parser strips cells, so
+  it would not round-trip), never secret-shaped.
+- `PUT /v1/hosts/{name}/artifacts/{artifact}` `{"comment_before": ["# ...", ...], "source": ...}` replaces the
+  comment lines of the host's EXISTING entry (`ssh_config`, `ssh_sudo`, `lock_registry`, `server_groups`;
+  another name -> 422 `unknown-artifact`, no entry -> 404 `artifact-entry-not-found` - entries follow the access
+  rule of the host routes). At most 50 lines, each starting with `#`, single line, at most 2000 characters, never
+  secret-shaped. `ssh_config`: the first line names one of the entry's Host patterns (`# <name-or-alias> ...` -
+  the parser's split rule; any other first line would make `inventory generate` refuse the file).
+  `server_groups` (a `#` line is a Markdown heading) and `lock_registry` (renders no host comment) take only
+  `[]`. `[]` clears.
+- `source` is required: a source object `{kind, ref, at}` or a `PREFIX:REF` string (`owner:<date>`,
+  `vault:<file>#<anchor>`, `survey:<host>@<UTC>`, ...; `at` = now), checked like `--source` of the CLI.
+- Journal: each changed path writes one event (kind `host:text`, action `vault_row:cell` or
+  `artifact:comment_before`, `detail {path, old, new, source, by: <api request ref>, at}`, `source` = the ref);
+  an unchanged value writes nothing. `host:text` is reserved: `POST /v1/events` refuses it (422 `reserved-kind`),
+  `DELETE /v1/events/{id}` keeps it (409). The words contain `:`, so they can never be a host name.
+- Like the other host writes there is no revision / `If-Match`: the host row is locked for the transaction and
+  the last write wins. Refusals write nothing; the answer is the host as `GET /v1/hosts/{name}`.
+- Afterwards `inventory generate` (or the next `inventory lock sync`) renders the new text; the events and the
+  changed cells/comments show as drift in a pre-switch `inventory diff`, like every database-side change.
 
 ## Rename (A3, c2-e1)
 

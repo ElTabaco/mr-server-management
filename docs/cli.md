@@ -42,6 +42,8 @@ refused (locked, mentions, 403/409), `4` offline (API unreachable; writes refuse
 |---|---|
 | `inventory create HOST --file doc.json` | `POST /v1/hosts` (host wire form, no name); LOCKED by default |
 | `inventory set HOST key=value... [--file F] --source KIND:REF` | `PATCH`; `attributes.<k>=...`; values are JSON scalars when they parse (`8080`, `true`, `null`), else text |
+| `inventory set HOST vault_row.cells.<Column>=TEXT... --source KIND:REF` | 0.2.2: `PATCH /v1/hosts/HOST/vault-row`; TEXT is always text, `null` removes the cell ([API](api.md#generated-file-text-of-a-host-issue-14)) |
+| `inventory set HOST artifacts.<artifact>.comment_before=LINE\|JSON-LIST\|[] --source KIND:REF` | 0.2.2: `PUT /v1/hosts/HOST/artifacts/<artifact>`; one line, a JSON list of lines (`'["# h1 ...", "# ..."]'`), or `[]` to clear. One `set` writes host fields, the vault cells or one artifact's comments - a mix is exit 2 |
 | `inventory service add\|set\|delete NAME [key=value...] [--file F] [--source KIND:REF]` | services (`set` needs `--source`) |
 | `inventory import --initial --from-files KEY=PATH... [--dry-run --out snap.json] [--replace] [--import-at UTC]` | the one-time import (G12); KEY = `ssh_config`, `ssh_sudo`, `lock_dir`, `llm_registry`, `server_groups` (missing keys come from the config) |
 | `inventory diff --from-files KEY=PATH...` | drift between the database and the files; exit 1 + one `path change` line per drift. A PRE-switch check (the freeze proof before G12/G14), see below |

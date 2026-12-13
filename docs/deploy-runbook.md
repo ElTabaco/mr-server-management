@@ -309,6 +309,24 @@ Same steps 1-9; what is specific to this release:
 - The reworked Grafana page (separate dashboard repository; its OS column reads `reporting.os`): merge it only
   after `0007` is live, or the panel errors (missing relation).
 
+### Release notes 0.2.2 (draft, no migration; issue #14: generated-file text through the API)
+
+Same steps 1-9 (no migration: step 4 recreates the API pod only); what is specific to this release:
+
+- New routes `PATCH /v1/hosts/{name}/vault-row` and `PUT /v1/hosts/{name}/artifacts/{artifact}` (rules:
+  [API](api.md#generated-file-text-of-a-host-issue-14)): a host's `Server-Groups.md` cells and its comment lines
+  in the SSH config / ssh-sudo change with a required source and a `host:text` event per changed path. Before
+  0.2.2 only an import could change them, so they went stale when a host's role changed.
+- `host:text` joins the reserved event kinds (`POST /v1/events` 422, `DELETE` 409).
+- Shared rule: `validate.is_ssh_host_comment_start` (the SSH config parser's comment split rule) - the parser
+  behaves as before.
+- Step 7: the new lib adds `inventory set HOST vault_row.cells.<Column>=... / artifacts.<a>.comment_before=...`;
+  the old lib keeps working against the new API (it never sends these keys). Before the lib upgrade, write the
+  values with the API directly.
+- Step 6 check: set a stale cell / comment of one host with `--source owner:<date>`, then `inventory generate all
+  --out-dir DIR` shows the new text in that host's row / Host entry only, `GET /v1/events?host=<h>&kind=host:text`
+  lists the change, and after the next `inventory lock sync` generate + `cmp` against the live files is EQUAL.
+
 ## Unswitch
 
 On a G14 failure, or later on an owner go: `hermes/install.py --rollback --pre-switch DIR --config C --prefix P
