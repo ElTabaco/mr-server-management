@@ -47,7 +47,7 @@ routes (unreleased 0.2.2) answer 422 `invalid-vault-row` / `invalid-artifact-ent
 | `POST /v1/hosts/{name}/rename` | rw | rename (below) |
 | `DELETE /v1/hosts/{name}[?force=true]` | rw | delete (below) |
 | `GET /v1/mentions?term=` | rw | every record naming a term: `[{table, row, field, kind: structured / free_text / history}]` |
-| `GET/POST /v1/groups`, `GET/PUT/DELETE /v1/groups/{name}` | ro / rw | host groups (the vault heading / intro / columns written here are plain text and links, [SEC-4](#generated-file-text-of-a-host-issue-14)) |
+| `GET/POST /v1/groups`, `GET/PUT/DELETE /v1/groups/{name}` | ro / rw | host groups (the vault heading / intro / columns written here are plain text and exact http(s) / mailto links, [SEC-4](#generated-file-text-of-a-host-issue-14)) |
 | `GET/POST /v1/entity-types`, `GET/PUT/DELETE /v1/entity-types/{name}` | ro / rw | entity types (extensibility) |
 | `GET/POST /v1/services`, `GET/PUT/DELETE /v1/services/{name}` | ro / rw | services (k8s apps, endpoints, MetalLB `lb_ip`) |
 | `GET/POST /v1/doc-links`, `GET/PUT/DELETE /v1/doc-links/{link_id}` | ro / rw | links to vault notes / repos |
@@ -93,32 +93,37 @@ lines above the host in the SSH config and in ssh-sudo). `PUT`/`PATCH /v1/hosts/
   except the derived `Host`, `RAM` and `Disk`; `IP` / `User` hold the note after the derived value (P2-D5). A
   stored cell outside the columns can only be removed. A value is single-line markdown cell text (at most 2000
   characters, no `<!--` / `-->`), not blank, without leading or trailing whitespace (the parser strips cells, so
-  it would not round-trip), never secret-shaped. Plain text and links only (SEC-3): no raw HTML tag, comment,
-  declaration or autolink (`<` followed by a letter, `/`, `!` or `?` - so `a<b` is refused, `a < b` stays), no
-  image (`![` - a remote image would be a tracker in the vault note) and no link target with a scheme other than
-  `http:` / `https:` / `mailto:` (`[x](javascript:...)`). What is judged is the head of each inline link target,
-  the text after a `](`: after decoding character references (repeated until stable, at most 8 rounds - deeper
-  nesting is refused), without backslashes, tabs and line breaks, after skipping what renderers and browsers
-  drop in front of a URL - ASCII control characters and spaces, all Unicode white space (`U+00A0` / `&nbsp;`,
-  `U+3000`, `U+2000`-`U+200A`, ...), the zero-width characters `U+200B`-`U+200D`, `U+2060`, `U+FEFF` and `<` -
-  with the scheme compared case-insensitively. So `[x](javascript&colon;...)`, `[x](&#106;avascript:...)`,
-  `[x](obsidian&colon;//...)`, `[x](&nbsp;obsidian://...)` and `[x](<U+00A0>javascript:...)` are refused (422
-  reason `a link target may only use the http, https or mailto scheme`), `[x](HTTPS://example.org)` stays. A
-  target without a scheme (`Server-Groups.md#media`, `#media`, `./R&D.md`) must have no `:` and no `&` before
-  its first `/`, `?` or `#` - `[x](R&D.md)` is refused with the reason `a link target without a scheme must have
-  no ':' or '&' before its first '/', '?' or '#' (start a relative path with './')`. Also refused (I14:r18): a
-  link reference definition - `[label]:` at the start of a line, also after indentation, `>` or a list marker
-  (`- `, `1. `), whatever its target, since a definition gives every `[label]` in the note its target - and a
-  line that ends inside a link target (its last `](` has no `)` after it). A reference link such as `[docs][a]`
-  or `[a]` stays: API-written text cannot define the label. `<` / `>` as comparison signs (`RAM > 16 GB`),
-  entities in plain text (`R&amp;D`) and `[text](url)` links stay. The rule does not judge bare text a viewer
-  may auto-link (`obsidian://...` without `[..](..)`), protocol-relative targets (`//host/x`) or wiki links
-  (`[[Note]]`). Cells written by the owner and imported keep the import rule. The same rule (SEC-4) applies to
-  a group's `vault.heading`, each `vault.intro` line and each of `vault.columns` written through
-  `POST /v1/groups` and `PUT /v1/groups/{name}` (422 `invalid-group`, the issue path names the line); the intro
-  lines render as one Markdown paragraph, so they are judged once more joined with line breaks, which catches a
-  link target or a definition label that continues on the next line (issue path `$.vault.intro`).
-  `POST /v1/import/initial` keeps the import rule.
+  it would not round-trip), never secret-shaped. Plain text and exact links only (SEC-3; since I14 cycle 6 an
+  allow-list, not deny rules). Each line is a sequence of:
+  - plain text: any text without `[`, `]`, `` ` ``, `<`, `{`, a character reference (`&name;`, `&#n;`,
+    `&#xh;` - with the `;`), a control character or a Unicode format character (categories Cc, Cf, Cs, Zl, Zp:
+    zero-width characters, bidi controls, `U+FEFF`, soft hyphen). `>` (`RAM > 16 GB`), a bare `&` (`R&D`,
+    `A & B`), `:`, `(`, `)`, `*`, `_`, `|`, `#`, `!` and Unicode spaces such as `U+00A0` stay;
+  - a link written exactly as `[text](https://...)`, `[text](http://...)` or `[text](mailto:...)`: the text is
+    1-200 characters without `[`, `]`, `` ` ``, `<`, `{` and `\`; the target starts with the scheme (any letter
+    case: `HTTPS://` and `MAILTO:` stay) right after the `(` and has 1-500 characters after `http(s)://` (1-300
+    after `mailto:`) without white space, `(`, `)`, `<`, `>`, `` ` ``, `[`, `]`, `\`, `{`, `}`, `|`, `"`, `'`
+    (a bare `&` stays: `https://example.org/x?a=1&b=2`); no `!` right before the `[` (an image).
+
+  Everything else is 422 - for example another scheme (`javascript:`, `obsidian:`, `data:`, `tel:`), a relative
+  or protocol-relative target (`Server-Groups.md#media`, `#media`, `./x`, `//host/x`), a space or other white
+  space before the target, a title (`[x](https://example.org "t")`), a reference link or definition (`[docs][a]`,
+  `[a]: ...`, also behind a list marker of any length or a definition-list `:`), a wiki link (`[[Note]]`), a
+  code span, an attribute list (`{: ...}`, `{href=...}`), raw HTML or an autolink (`<...>`), an image and
+  `R&amp;D`. The 422 reason is fixed text that starts with `plain text and links written exactly as
+  [text](https://...), [text](http://...) or [text](mailto:...)` and names the broken part (`'[' and ']' only
+  in such a link ...`, ``no '`', '<' or '{' anywhere``, `no character reference (&name; &#n; &#xh;)`, `no image
+  ('!' right before a link)`, `no control or format character`); the value is never echoed. The grammar is
+  checked in one linear pass with an input cap of 65536 characters. A cell sent with the value it already has
+  is a no-op and is not judged, so cells imported under the import rule (they may hold a code span) can be sent
+  back unchanged; other cells of the row are not judged either. Cells written by the owner and imported keep
+  the import rule. The same rule (SEC-4) applies to a group's `vault.heading`, each `vault.intro` line and each
+  of `vault.columns` written through `POST /v1/groups` and `PUT /v1/groups/{name}` (422 `invalid-group`, the
+  issue path names the line). `PUT` judges only what it changes: a heading, intro line or column equal to the
+  stored one at the same position is taken unchanged, so sending a live group back never fails. The intro
+  lines render as one Markdown paragraph, so a changed intro is also judged joined with line breaks (issue path
+  `$.vault.intro`): it passes only when every line is in the allowed form - a stored intro line outside it can
+  only be kept in an unchanged intro. `POST` judges everything. `POST /v1/import/initial` keeps the import rule.
 - `PUT /v1/hosts/{name}/artifacts/{artifact}` `{"comment_before": ["# ...", ...], "source": ...}` replaces the
   comment lines of the host's EXISTING entry (`ssh_config`, `ssh_sudo`, `lock_registry`, `server_groups`;
   another name -> 422 `unknown-artifact`, no entry -> 404 `artifact-entry-not-found` - entries follow the access
