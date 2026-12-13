@@ -681,6 +681,16 @@ def test_a_host_without_a_server_groups_entry_can_still_remove_stale_cells(env):
         "![t](https://example.org/p.png)",
         "[x](javascript:alert(1))",
         "a <b>c</b>",
+        # audit SEC-3 (cycle 3) / I14:r14: character references in the scheme, upper-case schemes
+        "[x](javascript&colon;alert(1))",
+        "[x](javascript&#58;alert(1))",
+        "[x](&#106;avascript:alert(1))",
+        "[x](&#x6A;avascript:alert(1))",
+        "[x](<&#106;avascript:alert(1)>)",
+        "[x](data&colon;text/html,x)",
+        "[x](file&colon;///etc/hosts)",
+        "[x](obsidian&colon;//open?vault=v)",
+        "[x](JavaScript:alert(1))",
     ],
 )
 def test_sec3_active_markdown_in_a_cell_is_refused(env, value):
@@ -693,9 +703,12 @@ def test_sec3_active_markdown_in_a_cell_is_refused(env, value):
     assert _export(client) == before and _events(admin) == []
 
 
-def test_sec3_plain_text_and_links_are_still_written(env):
+@pytest.mark.parametrize(
+    "value",
+    ["see [notes](Server-Groups.md#media), RAM > 16 GB", "[docs](HTTPS://example.org/x), R&amp;D, a < b"],
+)
+def test_sec3_plain_text_and_links_are_still_written(env, value):
     client, _ = env
-    value = "see [notes](Server-Groups.md#media), RAM > 16 GB"
     r = _vault(client, "mr-beta-server", {"cells": {"Access": value}, "source": OWNER})
     assert r.status_code == 200, r.text
     assert _cells(client, "mr-beta-server")["Access"] == value

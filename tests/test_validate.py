@@ -542,6 +542,10 @@ def test_every_validate_name_used_by_another_module_is_in_all():
         ("[x](javascript:alert(1))", False),
         ("[x]( data:text/html,x)", False),
         ("a <!-- b", False),
+        # I14:r14: '<' is refused only where it starts a tag ('<' + letter, '/', '!' or '?')
+        ("a < b", True),
+        ("a<b", False),
+        ("temp <warn", False),
     ],
 )
 def test_sec3_an_api_written_vault_cell_is_plain_text_and_links(value, ok):
@@ -554,3 +558,61 @@ def test_sec3_an_api_written_vault_cell_is_plain_text_and_links(value, ok):
         with pytest.raises(validate.ValidationError) as exc:
             validate.check_api_markdown_cell(value)
         assert exc.value.kind == "markdown_cell" and value not in str(exc.value)
+
+
+SEC3_ENCODED_SCHEMES = [
+    # audit SEC-3 (cycle 3) and I14:r14: a character reference in the scheme - CommonMark decodes it
+    "[x](javascript&colon;alert(1))",
+    "[x](javascript&#58;alert(1))",
+    "[x](&#106;avascript:alert(1))",
+    "[x](&#x6A;avascript:alert(1))",
+    "[x](<&#106;avascript:alert(1)>)",
+    "[x](data&colon;text/html,x)",
+    "[x](data&#x3a;text/html,x)",
+    "[x](file&colon;///etc/hosts)",
+    "[x](obsidian&colon;//open?vault=v)",
+    "[x](smb&colon;//evil.example/share)",
+    # the scheme compared case-insensitively, other schemes and obfuscations
+    "[x](JavaScript:alert(1))",
+    "[x](JAVASCRIPT&COLON;alert(1))",
+    "[x](vbscript:x)",
+    "[x](javascript&amp;colon;alert(1))",
+    "[x](java&#9;script:alert(1))",
+    "[x](java&#x200B;script:alert(1))",
+    "[x](javascript\\:alert(1))",
+    "[x](< javascript:alert(1)>)",
+    "[x](  javascript:alert(1))",
+    "see [a](https://example.org) and [b](obsidian:open)",
+    # nested references beyond the decode bound: refused, not decoded forever
+    "[x](javascript&" + "amp;" * 12 + "colon;alert(1))",
+]
+
+
+@pytest.mark.parametrize("value", SEC3_ENCODED_SCHEMES)
+def test_sec3_a_link_target_is_judged_after_decoding_character_references(value):
+    """SEC-3 / I14:r14: the link target is judged after html.unescape (repeated until stable, bounded) and
+    case-insensitively - only http(s) / mailto or a target without a scheme pass."""
+    with pytest.raises(validate.ValidationError) as exc:
+        validate.check_api_markdown_cell(value)
+    assert exc.value.kind == "markdown_cell" and value not in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "[x](HTTPS://example.org)",
+        "[x](Https://example.org)",
+        "[m](MAILTO:owner@example.org)",
+        "[x](https://example.org/?a=1&amp;b=2)",
+        "[x](https://example.org/a:b)",
+        "[x](#media)",
+        "[x](docs/page.md?x=1)",
+        '[x]( https://example.org "title")',
+        "R&amp;D, a &amp; b, 5 &lt; 6",
+        "a &colon; b",
+    ],
+)
+def test_sec3_http_links_in_any_case_and_plain_entities_stay(value):
+    """I14:r14: 'HTTPS://' is an http(s) link (schemes are case-insensitive); entities in plain text and an
+    encoded '&' inside an http(s) target stay."""
+    assert validate.check_api_markdown_cell(value) == value

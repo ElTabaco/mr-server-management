@@ -6,6 +6,7 @@ the broken rule, never the value (values may be secret-shaped or real host data)
 
 from __future__ import annotations
 
+import html
 import ipaddress
 import json
 import math
@@ -386,22 +387,69 @@ def check_markdown_cell(value: object) -> str:
     return s
 
 
-# SEC-3: active Markdown / HTML in a cell written through the API - a raw tag, comment, declaration or
-# autolink ('<' + letter, '/', '!' or '?'), an image ('![' - a remote image is a tracker in the owner's vault
-# note), a link target with a scheme other than http(s) / mailto ('](javascript:', '](data:').
-_ACTIVE_MARKDOWN_RE = re.compile(r"<[A-Za-z/!?]|!\[|\]\(\s*(?!https?:|mailto:)[A-Za-z][A-Za-z0-9+.-]*:")
+# SEC-3: active Markdown / HTML in text written through the API - a raw tag, comment, declaration or
+# autolink ('<' + letter, '/', '!' or '?'; 'a < b' stays) and an image ('![' - a remote image is a tracker in
+# the owner's vault note). Link targets are judged by _link_target_refused.
+_ACTIVE_MARKDOWN_RE = re.compile(r"<[A-Za-z/!?]|!\[")
+_LINK_TARGET_RE = re.compile(r"\]\(")
+# after '](': what a browser drops in front of a URL (C0 controls, spaces) and CommonMark's pointy '<',
+# then the target's head up to the first character that ends a scheme candidate; group 2 is ':' / '&' when
+# one ends it. The two classes are disjoint (no backtracking).
+_TARGET_HEAD_RE = re.compile(r"[\x00-\x20<]*([^\x00-\x20/?#:&()\[\]<>\s\"']*)([:&]?)")
+_SCHEME_NAME_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*")
+_ALLOWED_SCHEMES = frozenset({"http", "https", "mailto"})
+_UNESCAPE_ROUNDS = 8
+# what a browser's URL parser drops anywhere: ASCII tab / LF / CR; a backslash is a CommonMark escape
+_URL_IGNORED_RE = re.compile(r"[\t\n\r\\]")
+
+
+def _decoded(s: str) -> str | None:
+    """S with character references decoded (html.unescape - a superset of what CommonMark decodes in a link
+    destination) until stable; None when still changing after _UNESCAPE_ROUNDS rounds (fail closed)."""
+    for _ in range(_UNESCAPE_ROUNDS):
+        decoded = html.unescape(s)
+        if decoded == s:
+            return s
+        s = decoded
+    return None
+
+
+def _link_target_refused(s: str) -> bool:
+    """I14:r14 / SEC-3: True when a link target of S has a scheme other than http / https / mailto. Judged
+    after decoding character references ('javascript&colon;', '&#106;avascript:'), dropping backslashes (a
+    CommonMark escape) and what a browser's URL parser ignores, case-insensitively ('HTTPS://' passes). A
+    target without a scheme passes only when no ':' and no '&' (a reference left after decoding, e.g.
+    'javascript&COLON;') comes before its first '/', '?' or '#' (a relative path or an anchor); anything else
+    that looks like a scheme is refused. Linear: each head stops at the next bracket or parenthesis."""
+    decoded = _decoded(s)
+    if decoded is None:
+        return True
+    decoded = _URL_IGNORED_RE.sub("", decoded)
+    for m in _LINK_TARGET_RE.finditer(decoded):
+        head = _TARGET_HEAD_RE.match(decoded, m.end())
+        if head is None or head.group(2) == "":
+            continue
+        if head.group(2) == "&" or not _SCHEME_NAME_RE.fullmatch(head.group(1)):
+            return True
+        if head.group(1).lower() not in _ALLOWED_SCHEMES:
+            return True
+    return False
+
+
+def refuse_active_markdown(kind: str, s: str) -> str:
+    """SEC-3: plain text and links only - no raw HTML tag, no image, no link with a scheme other than
+    http(s) / mailto (judged after decoding character references). KIND names the rule in the error; the
+    value is never echoed."""
+    if _ACTIVE_MARKDOWN_RE.search(s) or _link_target_refused(s):
+        raise ValidationError(kind, "plain text and links only (no HTML tag, no image, no non-http(s) link)")
+    return s
 
 
 def check_api_markdown_cell(value: object) -> str:
     """A vault cell written through the API (PATCH .../vault-row, SEC-3): check_markdown_cell, and plain
-    text and links only - no raw HTML tag, no image, no link with a scheme other than http(s) / mailto.
-    Owner-written cells (the import) keep check_markdown_cell."""
-    s = check_markdown_cell(value)
-    if _ACTIVE_MARKDOWN_RE.search(s):
-        raise ValidationError(
-            "markdown_cell", "plain text and links only (no HTML tag, no image, no non-http(s) link)"
-        )
-    return s
+    text and links only (refuse_active_markdown). Owner-written cells (the import) keep
+    check_markdown_cell."""
+    return refuse_active_markdown("markdown_cell", check_markdown_cell(value))
 
 
 def escape_markdown_cell(value: object) -> str:

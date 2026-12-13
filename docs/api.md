@@ -94,9 +94,15 @@ lines above the host in the SSH config and in ssh-sudo). `PUT`/`PATCH /v1/hosts/
   stored cell outside the columns can only be removed. A value is single-line markdown cell text (at most 2000
   characters, no `<!--` / `-->`), not blank, without leading or trailing whitespace (the parser strips cells, so
   it would not round-trip), never secret-shaped. Plain text and links only (SEC-3): no raw HTML tag, comment,
-  declaration or autolink (`<` followed by a letter, `/`, `!` or `?`), no image (`![` - a remote image would be
-  a tracker in the vault note) and no link target with a scheme other than `http(s):` / `mailto:`
-  (`[x](javascript:...)`); `<` / `>` as comparison signs (`RAM > 16 GB`) and `[text](url)` links stay. Cells
+  declaration or autolink (`<` followed by a letter, `/`, `!` or `?` - so `a<b` is refused, `a < b` stays), no
+  image (`![` - a remote image would be a tracker in the vault note) and no link target with a scheme other than
+  `http:` / `https:` / `mailto:` (`[x](javascript:...)`). The target is judged the way a Markdown renderer and
+  a browser read it: after decoding character references (repeated until stable, at most 8 rounds - deeper
+  nesting is refused), without backslashes, tabs and line breaks and leading spaces or `<`, with the scheme
+  compared case-insensitively. So `[x](javascript&colon;...)`, `[x](&#106;avascript:...)` and
+  `[x](obsidian&colon;//...)` are refused, `[x](HTTPS://example.org)` stays; a target without a scheme
+  (`Server-Groups.md#media`, `#media`) must have no `:` and no `&` before its first `/`, `?` or `#`. `<` / `>`
+  as comparison signs (`RAM > 16 GB`), entities in plain text (`R&amp;D`) and `[text](url)` links stay. Cells
   written by the owner and imported keep the import rule.
 - `PUT /v1/hosts/{name}/artifacts/{artifact}` `{"comment_before": ["# ...", ...], "source": ...}` replaces the
   comment lines of the host's EXISTING entry (`ssh_config`, `ssh_sudo`, `lock_registry`, `server_groups`;
