@@ -39,7 +39,7 @@ from pydantic import ValidationError
 from msm_api import mentions, snapshot_io
 from msm_api.models import Source, lock_key_paths
 from msm_api.routes.resources import _db, _issue, _Refused, _run, _secrets, _stamp
-from msm_inventory import sources
+from msm_inventory import snapshot, sources
 from msm_inventory import validate as v
 
 router = APIRouter(tags=["hosts"])
@@ -52,7 +52,7 @@ EVENT_ACTIONS = (CELL_ACTION, COMMENT_ACTION)
 # tests/test_api_host_texts.py keeps both equal)
 DEFAULT_COLUMNS = ("Host", "IP", "User", "Access", "Role/Status")
 DERIVED_COLUMNS = ("Host", "RAM", "Disk")
-ARTIFACTS = ("ssh_config", "ssh_sudo", "lock_registry", "server_groups")
+ARTIFACTS = snapshot.ARTIFACTS  # I14:r5: one list (the snapshot contract)
 COMMENTED = ("ssh_config", "ssh_sudo")  # the artifacts whose generator renders comment_before
 MAX_CELLS = 64
 MAX_COMMENT_LINES = 50

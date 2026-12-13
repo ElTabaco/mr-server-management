@@ -517,3 +517,11 @@ def test_a_host_without_a_server_groups_entry_gets_no_vault_row_write(env, has_r
     assert body["error"] == "invalid-vault-row"
     assert body["issues"][0]["path"] == "$" and "server_groups" in body["issues"][0]["reason"]
     assert _export(client) == before and _events(admin) == []
+
+
+def test_the_artifacts_match_the_snapshot_contract():
+    """I14:r5: the artifact names the route accepts are the snapshot's (one list)."""
+    from msm_inventory import snapshot
+
+    assert host_texts.ARTIFACTS == snapshot.ARTIFACTS
+    assert set(host_texts.COMMENTED) <= set(host_texts.ARTIFACTS)
