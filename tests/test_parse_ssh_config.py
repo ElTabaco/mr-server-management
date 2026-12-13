@@ -246,3 +246,24 @@ def test_duplicate_group_block_names_its_header_line():
     with pytest.raises(ParseError) as exc:
         ssh_config.parse(text)
     assert exc.value.line_no == TEXT.count("\n") + 2
+
+
+@pytest.mark.parametrize(
+    ("pattern", "comment"),
+    [("abc-", "# abc- note"), ("abc.", "# abc. box"), ("abc-", "# abc-"), ("abc.", "# abc.: x")],
+)
+def test_a_host_comment_naming_a_pattern_that_ends_in_dash_or_dot_is_the_hosts(pattern, comment):
+    """I14:r11 (c): the split rule through the parser - a pattern ending in '-' or '.' followed by the end or
+    a non-word character starts the host's comment (a regex word boundary would say the opposite)."""
+    text = _replace("\nHost mr-gamma-nas\n", f"\n{comment}\nHost mr-gamma-nas {pattern}\n")
+    host = next(h for g in ssh_config.parse(text).groups for h in g.hosts if h.names[0] == "mr-gamma-nas")
+    assert host.names == ["mr-gamma-nas", pattern] and host.comment_before == [comment]
+
+
+@pytest.mark.parametrize(("pattern", "comment"), [("abc-", "# abc-x"), ("abc.", "# abc.x note")])
+def test_a_comment_where_the_dash_or_dot_pattern_runs_on_is_not_the_hosts(pattern, comment):
+    """I14:r11 (c): '# abc-x' does not name 'abc-' - after a host block it is unattributable (fail closed)."""
+    text = _replace("\nHost mr-gamma-nas\n", f"\n{comment}\nHost mr-gamma-nas {pattern}\n")
+    with pytest.raises(ParseError) as exc:
+        ssh_config.parse(text)
+    assert exc.value.line_no == _line_no(text, comment)

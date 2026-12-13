@@ -228,3 +228,29 @@ def test_the_invariants_refuse_any_directive_outside_the_guard(extra):
     gen._check_invariants([*SSH_GUARD_DIRECTIVES, "", "Host *", "    User svcuser"], 0)
     with pytest.raises(RenderError):  # the guard is not the first directive
         gen._check_invariants(["Host *", "    User svcuser", "", *SSH_GUARD_DIRECTIVES], 3)
+
+
+@pytest.mark.parametrize(
+    ("pattern", "comment", "renders"),
+    [
+        ("abc-", "# abc- note", True),
+        ("abc.", "# abc. box", True),
+        ("abc-", "# abc-x", False),
+        ("abc.", "# abc.x note", False),
+    ],
+)
+def test_a_dash_or_dot_pattern_comment_renders_only_when_it_names_the_pattern(pattern, comment, renders):
+    """I14:r11 (c): through the generator (render + re-parse): a first line naming a pattern that ends in '-'
+    or '.' renders; one where the pattern runs on into a word character does not re-parse -> RenderError."""
+    snap = _snap()
+    entry = _host(snap, "mr-gamma-nas")["artifacts"]["ssh_config"]
+    entry["names"] = ["mr-gamma-nas", pattern]
+    entry["comment_before"] = [comment]
+    if renders:
+        text = render_ssh_config(snap)
+        assert f"\n{comment}\nHost mr-gamma-nas {pattern}\n" in text
+        host = next(h for g in parser.parse(text).groups for h in g.hosts if h.names[0] == "mr-gamma-nas")
+        assert host.comment_before == [comment]
+    else:
+        with pytest.raises(RenderError):
+            render_ssh_config(snap)
