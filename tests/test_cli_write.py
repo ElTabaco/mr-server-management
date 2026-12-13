@@ -185,6 +185,99 @@ def test_set_from_a_file_and_failures_do_not_regenerate(api, tmp_path, calls):
     assert len(calls) == 1
 
 
+# ---------------------------------------------------------------- issue #14: vault_row cells / comment_before
+
+
+def _ex_host(tmp, url, name) -> dict:
+    return next(h for h in _export(tmp, url)["hosts"] if h["name"] == name)
+
+
+def test_set_writes_vault_cells_as_text_with_the_source(api, tmp_path, calls):
+    url, admin = api
+    args = [
+        "set",
+        "mr-beta-server",
+        "vault_row.cells.Role/Status=LLM inference, model B",
+        "vault_row.cells.Access=8080",
+        "--source",
+        "owner:2026-12-13",
+    ]
+    code, out, err = run(tmp_path, url, args)
+    assert code == 0, err
+    cells = _ex_host(tmp_path, url, "mr-beta-server")["vault_row"]["cells"]
+    assert cells == {"Role/Status": "LLM inference, model B", "Access": "8080"}  # text, not a JSON scalar
+    assert "vault_row.cells.Role/Status" in out
+    rows = admin.execute("SELECT source FROM event WHERE kind = 'host:text'").fetchall()
+    assert [r[0] for r in rows] == ["owner:2026-12-13", "owner:2026-12-13"]
+    assert len(calls) == 1
+    code, _out, err = run(
+        tmp_path, url, ["set", "mr-beta", "vault_row.cells.Access=null", "--source", "owner:2026-12-13"]
+    )
+    assert code == 0, err
+    assert _ex_host(tmp_path, url, "mr-beta-server")["vault_row"]["cells"] == {
+        "Role/Status": "LLM inference, model B"
+    }
+    assert len(calls) == 2
+
+
+def test_set_writes_an_artifact_comment(api, tmp_path, calls):
+    url, _ = api
+    src = ["--source", "owner:2026-12-13"]
+    key = "artifacts.ssh_config.comment_before"
+    code, _out, err = run(tmp_path, url, ["set", "mr-beta-server", f"{key}=# mr-beta-server: model B", *src])
+    assert code == 0, err
+    assert _ex_host(tmp_path, url, "mr-beta-server")["artifacts"]["ssh_config"]["comment_before"] == [
+        "# mr-beta-server: model B"
+    ]
+    lines = json.dumps(["# mr-beta-server: model B", "# key auth only"])
+    code, _out, err = run(tmp_path, url, ["set", "mr-beta-server", f"{key}={lines}", *src])
+    assert code == 0, err
+    assert _ex_host(tmp_path, url, "mr-beta-server")["artifacts"]["ssh_config"]["comment_before"] == [
+        "# mr-beta-server: model B",
+        "# key auth only",
+    ]
+    code, _out, err = run(tmp_path, url, ["set", "mr-beta-server", f"{key}=[]", *src])
+    assert code == 0, err
+    assert _ex_host(tmp_path, url, "mr-beta-server")["artifacts"]["ssh_config"]["comment_before"] == []
+    assert len(calls) == 3
+
+
+def test_set_text_keys_are_refused_when_mixed_or_bad(api, tmp_path, calls):
+    url, admin = api
+    src = ["--source", "owner:2026-12-13"]
+    before = _export(tmp_path, url)
+    mixed = ["set", "mr-beta-server", "role=x", "vault_row.cells.Access=y", *src]
+    assert run(tmp_path, url, mixed)[0] == 2
+    two = [
+        "set",
+        "mr-beta-server",
+        "artifacts.ssh_config.comment_before=# mr-beta x",
+        "artifacts.ssh_sudo.comment_before=# y",
+        *src,
+    ]
+    assert run(tmp_path, url, two)[0] == 2
+    cells_and_comment = [
+        "set",
+        "mr-beta-server",
+        "vault_row.cells.Access=y",
+        "artifacts.ssh_sudo.comment_before=# y",
+        *src,
+    ]
+    assert run(tmp_path, url, cells_and_comment)[0] == 2
+    for bad in ("vault_row.cells.=x", "vault_row.Access=x", "artifacts.ssh_config.names=x", "artifacts.=x"):
+        assert run(tmp_path, url, ["set", "mr-beta-server", bad, *src])[0] == 2, bad
+    code, _out, err = run(tmp_path, url, ["set", "mr-beta-server", "vault_row.cells.Bogus=x", *src])
+    assert code == 1 and "invalid-vault-row" in err
+    code, _out, err = run(
+        tmp_path, url, ["set", "mr-beta-server", "artifacts.ssh_config.comment_before=# not the host", *src]
+    )
+    assert code == 1 and "invalid-artifact-entry" in err
+    assert run(tmp_path, url, ["set", "mr-beta-server", "vault_row.cells.Access=y"])[0] == 2  # no --source
+    assert _export(tmp_path, url) == before
+    assert admin.execute("SELECT count(*) FROM event WHERE kind = 'host:text'").fetchone()[0] == 0
+    assert calls == []
+
+
 def test_create_a_host_from_a_file(api, tmp_path, calls):
     url, _ = api
     doc = tmp_path / "host.json"

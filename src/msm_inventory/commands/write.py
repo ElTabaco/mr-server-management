@@ -3,6 +3,11 @@
     create HOST --file doc.json                       POST /v1/hosts (the msm-snapshot/2 host wire form)
     set HOST [key=value ...] [--file doc.json] --source KIND:REF
                                                       PATCH /v1/hosts/HOST; every given key gets the source
+    set HOST vault_row.cells.<Column>=TEXT ... --source KIND:REF
+                                                      PATCH /v1/hosts/HOST/vault-row (TEXT as written;
+                                                      `null` removes the cell)
+    set HOST artifacts.<artifact>.comment_before=LINE|JSON-LIST|[] --source KIND:REF
+                                                      PUT /v1/hosts/HOST/artifacts/<artifact> (issue #14)
     service add NAME [key=value ...] [--file F] [--source KIND:REF]      POST /v1/services
     service set NAME [key=value ...] [--file F] --source KIND:REF        PUT /v1/services/NAME (merged)
     service delete NAME                               DELETE /v1/services/NAME
@@ -11,6 +16,10 @@
 
 key=value: KEY is a top-level field or `attributes.<k>`; VALUE is JSON when it parses as a JSON scalar
 (8080, true, null), else the text as written (quote it, '"007"', to force a string).
+vault_row.cells / artifacts.<artifact>.comment_before keys (issue #14) are generated-file text: a cell VALUE
+is always text (`null` removes the cell); a comment VALUE is one line, a JSON list of lines, or `[]` to clear.
+They go to their own endpoints, so one `set` writes host fields, the vault cells or ONE artifact's comment
+lines - never a mix (exit 2), and every write stays one transaction.
 --source PREFIX:REF follows msm_inventory.sources (vault:/skill:/notes: -> notes, survey:, import:, owner:,
 api:, derived:); the whole argument is the ref, `at` = now (UTC); it is attached to every given fact value
 (c2-e5); `set` and `service set` refuse to run without it (exit 2).
@@ -179,10 +188,66 @@ def cmd_create(ctx, args) -> int:
     return _write(ctx, go)
 
 
+VAULT_CELL_PREFIX = "vault_row.cells."
+ARTIFACT_COMMENT_RE = re.compile(r"artifacts\.([a-z_]{1,32})\.comment_before")
+
+
+def _comment_lines(value: str) -> list:
+    if value.startswith("["):
+        try:
+            lines = json.loads(value)
+        except ValueError:
+            raise _Usage("a comment_before value is one line or a JSON list of lines") from None
+        if not isinstance(lines, list) or not all(isinstance(x, str) for x in lines):
+            raise _Usage("a comment_before value is one line or a JSON list of lines")
+        return lines
+    return [value] if value else []
+
+
+def _text_pairs(pairs: list[str]) -> tuple[list[str], dict, dict]:
+    """Issue #14: split PAIRS into host-field pairs, vault cells {column: text | None} and artifact comments
+    {artifact: [lines]}; a malformed vault_row / artifacts key is a usage error."""
+    rest, cells, comments = [], {}, {}
+    for pair in pairs:
+        key, sep, value = pair.partition("=")
+        if sep and key.startswith("vault_row"):
+            column = key[len(VAULT_CELL_PREFIX) :] if key.startswith(VAULT_CELL_PREFIX) else ""
+            if not column:
+                raise _Usage("vault_row keys are vault_row.cells.<column>")
+            cells[column] = None if value == "null" else value
+        elif sep and key.startswith("artifacts"):
+            m = ARTIFACT_COMMENT_RE.fullmatch(key)
+            if not m:
+                raise _Usage("artifact keys are artifacts.<artifact>.comment_before")
+            comments[m.group(1)] = _comment_lines(value)
+        else:
+            rest.append(pair)
+    return rest, cells, comments
+
+
+def _set_texts(ctx, host: str, src: dict, cells: dict, comments: dict) -> int:
+    path = f"/hosts/{urllib.parse.quote(host, safe='')}"
+    if cells:
+        ctx.client().request("PATCH", f"{path}/vault-row", {"cells": cells, "source": src})
+        return _written(ctx, f"updated {host}: {', '.join(VAULT_CELL_PREFIX + c for c in cells)}")
+    [(artifact, lines)] = comments.items()
+    body = {"comment_before": lines, "source": src}
+    ctx.client().request("PUT", f"{path}/artifacts/{urllib.parse.quote(artifact, safe='')}", body)
+    return _written(ctx, f"updated {host}: artifacts.{artifact}.comment_before")
+
+
 def cmd_set(ctx, args) -> int:
     def go():
         src = _source(args.source)
-        fields = _fields(args.pairs, args.file)
+        pairs, cells, comments = _text_pairs(args.pairs)
+        if (bool(pairs or args.file) + bool(cells) + len(comments)) > 1:
+            raise _Usage(
+                "set host fields, vault_row.cells.* and one artifacts.<artifact>.comment_before"
+                " in separate calls"
+            )
+        if cells or comments:
+            return _set_texts(ctx, args.host, src, cells, comments)
+        fields = _fields(pairs, args.file)
         keys = _source_keys(fields, sources.HOST_FACTS)
         path = f"/hosts/{urllib.parse.quote(args.host, safe='')}"
         if "attributes" in fields:  # PATCH replaces a top-level field: merge the attribute keys
