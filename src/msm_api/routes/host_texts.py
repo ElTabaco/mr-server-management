@@ -8,8 +8,8 @@ with a required source and journaled.
   names none) except the derived ones (DERIVED_COLUMNS: Host, RAM, Disk - rendered from other facts, never
   from the cells); a stored cell outside them can only be removed.
   A value is a markdown cell (validate.check_api_markdown_cell: single line, <= 2000 characters, no HTML
-  comment marker; SEC-3: plain text and links - no raw HTML tag, image or non-http(s) link, the target judged
-  after decoding character references and case-insensitively), not blank and
+  comment marker; I14 cycle 6: plain text and links written exactly as [text](https://...), [text](http://...)
+  or [text](mailto:...) - validate.refuse_active_markdown, an allow-list), not blank and
   without leading/trailing whitespace (the Server-Groups parser strips cells, so such a value could not
   round-trip), never secret-shaped. At most MAX_CELLS cells per request.
 - PUT /v1/hosts/{name}/artifacts/{artifact} {"comment_before": [line, ...], "source": ...} replaces the
@@ -175,7 +175,7 @@ def _cell_issues(cells: dict, writable: set[str]) -> list[dict]:
             issues.append(_issue(path, "structure", "text or null"))
             continue
         try:
-            v.check_api_markdown_cell(value)  # SEC-3: plain text and links only
+            v.check_api_markdown_cell(value)  # SEC-3 / I14 cycle 6: plain text and exact links only
         except v.ValidationError as exc:
             issues.append(_issue(path, exc.kind, exc.reason))
             continue

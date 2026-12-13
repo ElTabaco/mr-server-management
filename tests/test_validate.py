@@ -523,227 +523,200 @@ def test_every_validate_name_used_by_another_module_is_in_all():
     assert sorted(public - set(validate.__all__)) == []
 
 
-@pytest.mark.parametrize(
-    ("value", "ok"),
-    [
-        ("ssh key, sudo via vault", True),
-        ("see [notes](Server-Groups.md#media) and [docs](https://example.org/x)", True),
-        ("RAM > 16 GB, disk < 2 TB", True),
-        ("a | b \\ c", True),
-        ("[mail](mailto:owner@example.org)", True),
-        ("<img src=x onerror=alert(1)>", False),
-        ("text </td> more", False),
-        ("a <b>bold</b>", False),
-        ("<!DOCTYPE x>", False),
-        ("<?xml x?>", False),
-        ("<https://example.org>", False),  # an autolink is a raw tag shape too
-        ("![tracker](https://example.org/p.png)", False),
-        ("![local](img.png)", False),
-        ("[x](javascript:alert(1))", False),
-        ("[x]( data:text/html,x)", False),
-        ("a <!-- b", False),
-        # I14:r14: '<' is refused only where it starts a tag ('<' + letter, '/', '!' or '?')
-        ("a < b", True),
-        ("a<b", False),
-        ("temp <warn", False),
-    ],
-)
-def test_sec3_an_api_written_vault_cell_is_plain_text_and_links(value, ok):
-    """SEC-3 (issue #14 audit): a cell written through the API (PATCH .../vault-row) holds plain text and
-    links only - no raw HTML tag, no image (a remote image is a tracker in the owner's vault note), no link
-    with a scheme other than http(s) / mailto. Owner-written cells (import) keep check_markdown_cell."""
-    if ok:
-        assert validate.check_api_markdown_cell(value) == value
-    else:
-        with pytest.raises(validate.ValidationError) as exc:
-            validate.check_api_markdown_cell(value)
-        assert exc.value.kind == "markdown_cell" and value not in str(exc.value)
+# ---------------------------------------------------------------- I14 cycle 6: strict allow-list
+# Text the API writes into the owner's Server-Groups.md (vault cells, a group's vault heading / intro /
+# columns) is plain text plus links written exactly as [text](https://...), [text](http://...) or
+# [text](mailto:...). Anything else holding '[', ']', '`', '<', '{', a character reference (&name; &#n;
+# &#xh;), a control or a format character is refused (owner decision, cycle 6). Imports keep their own rule.
 
-
-SEC3_ENCODED_SCHEMES = [
-    # audit SEC-3 (cycle 3) and I14:r14: a character reference in the scheme - CommonMark decodes it
+ALLOW_LIST_REFUSED = [
+    # raw HTML, autolinks, images (cycles 1-3)
+    "<img src=x onerror=alert(1)>",
+    "text </td> more",
+    "a <b>bold</b>",
+    "<!DOCTYPE x>",
+    "<?xml x?>",
+    "<https://example.org>",
+    "a < b",
+    "a<b",
+    "RAM > 16 GB, disk < 2 TB",
+    "![tracker](https://example.org/p.png)",
+    "see ![t](http://evil.example/p.png)",
+    "\\![x](https://example.org)",
+    "![local](img.png)",
+    # schemes other than http(s) / mailto, also encoded (cycles 2-3, I14:r14)
+    "[x](javascript:alert(1))",
+    "[x]( data:text/html,x)",
     "[x](javascript&colon;alert(1))",
     "[x](javascript&#58;alert(1))",
     "[x](&#106;avascript:alert(1))",
     "[x](&#x6A;avascript:alert(1))",
     "[x](<&#106;avascript:alert(1)>)",
-    "[x](data&colon;text/html,x)",
     "[x](data&#x3a;text/html,x)",
     "[x](file&colon;///etc/hosts)",
     "[x](obsidian&colon;//open?vault=v)",
     "[x](smb&colon;//evil.example/share)",
-    # the scheme compared case-insensitively, other schemes and obfuscations
     "[x](JavaScript:alert(1))",
     "[x](JAVASCRIPT&COLON;alert(1))",
     "[x](vbscript:x)",
     "[x](javascript&amp;colon;alert(1))",
     "[x](java&#9;script:alert(1))",
-    "[x](java&#x200B;script:alert(1))",
     "[x](javascript\\:alert(1))",
     "[x](< javascript:alert(1)>)",
-    "[x](  javascript:alert(1))",
     "see [a](https://example.org) and [b](obsidian:open)",
-    # nested references beyond the decode bound: refused, not decoded forever
     "[x](javascript&" + "amp;" * 12 + "colon;alert(1))",
-]
-
-
-@pytest.mark.parametrize("value", SEC3_ENCODED_SCHEMES)
-def test_sec3_a_link_target_is_judged_after_decoding_character_references(value):
-    """SEC-3 / I14:r14: the link target is judged after html.unescape (repeated until stable, bounded) and
-    case-insensitively - only http(s) / mailto or a target without a scheme pass."""
-    with pytest.raises(validate.ValidationError) as exc:
-        validate.check_api_markdown_cell(value)
-    assert exc.value.kind == "markdown_cell" and value not in str(exc.value)
-
-
-SEC3_WHITESPACE_BEFORE_SCHEME = [
-    # audit SEC-3 (cycle 4): Unicode white space in front of the scheme - literal or as a character
-    # reference - is dropped by renderers and browsers like an ASCII space, so the scheme behind it is judged
+    "[t](tel:+1)",
+    "[x](ftp://example.org/x)",
+    # Unicode white space / zero-width characters before the scheme (cycle 4)
     "[x](\u00a0javascript:alert(1))",
     "[x](&nbsp;obsidian://x)",
     "[x](\u3000smb://x)",
-    "[x](\u3000obsidian://open?vault=v)",
-    "[x](&nbsp;javascript:alert(1))",
     "[x](&#x2028;obsidian://open)",
     "[x](&emsp;smb://evil.example/share)",
     "[x](\u1680javascript:alert(1))",
-    "[x](\u2000javascript:alert(1))",
     "[x](\u2003javascript:alert(1))",
-    "[x](\u2009javascript:alert(1))",
-    "[x](\u202fjavascript:alert(1))",
-    "[x](\u205fjavascript:alert(1))",
-    # zero-width characters in front of the scheme (only as a character reference: the literal characters are
-    # refused by the single-line check before the link rule)
     "[x](&#x200B;javascript:alert(1))",
     "[x](&zwnj;obsidian://x)",
-    "[x](&zwj;smb://x)",
-    "[x](&NoBreak;javascript:alert(1))",
-    "[x](&#xFEFF;javascript:alert(1))",
     "[x](&#xFEFF;&nbsp;javascript:alert(1))",
-    "[x](&#xFEFF;\u00a0 &nbsp;javascript:alert(1))",
-    "[x](<\u00a0javascript:alert(1)>)",
-]
-
-
-@pytest.mark.parametrize("value", SEC3_WHITESPACE_BEFORE_SCHEME)
-def test_sec3_unicode_white_space_before_the_scheme_does_not_hide_it(value):
-    """audit SEC-3 (cycle 4): the skipped prefix of a link target holds all Unicode white space (also from a
-    character reference such as '&nbsp;') and the zero-width characters, so the scheme behind it is judged."""
-    with pytest.raises(validate.ValidationError) as exc:
-        validate.check_api_markdown_cell(value)
-    assert exc.value.kind == "markdown_cell" and value not in str(exc.value)
-
-
-@pytest.mark.parametrize(
-    "value",
-    [
-        "[x](\u00a0https://example.org)",
-        "[x](\u3000HTTPS://example.org)",
-        "[x](&nbsp;Server-Groups.md#media)",
-        "[x](&#x200B;#media)",
-        "[x](&#x200B;https://example.org)",
-        "[x](&zwnj;&nbsp;mailto:owner@example.org)",
-    ],
-)
-def test_sec3_http_and_relative_targets_after_unicode_white_space_stay(value):
-    assert validate.check_api_markdown_cell(value) == value
-
-
-@pytest.mark.parametrize(
-    "value",
-    [
-        "[x](HTTPS://example.org)",
-        "[x](Https://example.org)",
-        "[m](MAILTO:owner@example.org)",
-        "[x](https://example.org/?a=1&amp;b=2)",
-        "[x](https://example.org/a:b)",
-        "[x](#media)",
-        "[x](docs/page.md?x=1)",
-        '[x]( https://example.org "title")',
-        "R&amp;D, a &amp; b, 5 &lt; 6",
-        "a &colon; b",
-    ],
-)
-def test_sec3_http_links_in_any_case_and_plain_entities_stay(value):
-    """I14:r14: 'HTTPS://' is an http(s) link (schemes are case-insensitive); entities in plain text and an
-    encoded '&' inside an http(s) target stay."""
-    assert validate.check_api_markdown_cell(value) == value
-
-
-@pytest.mark.parametrize(
-    "value",
-    ["[x](R&D.md)", "[x](R&amp;D.md)", "[x](a_b:c.md)", "[x](1x:y)", "see [x](notes&more)"],
-)
-def test_r20_a_refused_target_without_a_scheme_names_the_rule(value):
-    """I14:r20: a relative target with ':' or '&' before its first '/', '?' or '#' is refused with a reason
-    that says what to change (fixed text, the value is not echoed)."""
-    with pytest.raises(validate.ValidationError) as exc:
-        validate.check_api_markdown_cell(value)
-    reason = exc.value.reason
-    assert "without a scheme" in reason and "':'" in reason and "'&'" in reason and "'./'" in reason
-    assert value not in reason and "R&D" not in reason and "notes" not in reason
-
-
-@pytest.mark.parametrize("value", ["[x](javascript:alert(1))", "[x](obsidian&colon;//open)", "[t](tel:+1)"])
-def test_r20_a_refused_scheme_names_the_allowed_schemes(value):
-    with pytest.raises(validate.ValidationError) as exc:
-        validate.check_api_markdown_cell(value)
-    assert "http, https or mailto" in exc.value.reason and "without a scheme" not in exc.value.reason
-    assert value not in exc.value.reason
-
-
-@pytest.mark.parametrize("value", ["[x](./R&D.md)", "[x](a/R&D.md)", "[x](page?a=1&b=2)", "[x](#a:b)"])
-def test_r20_the_way_out_the_reason_names_is_accepted(value):
-    assert validate.check_api_markdown_cell(value) == value
-
-
-SEC4_DEFINITIONS = [
-    # audit SEC-4 / I14:r18 (cycle 4): a link reference definition gives any '[label]' in the note a target
-    # with any scheme, so no API-written line may hold one - whatever its target
+    "[x](\u00a0https://example.org)",
+    "[x]( https://example.org)",
+    # code spans hide a scheme from a deny rule; python-markdown drops them (audit cycle 5, SEC-3)
+    "[x](` `javascript:alert(1))",
+    "[docs](`\u00a0`obsidian://open?vault=v)",
+    "[x](java` `script:alert(1))",
+    "use `ssh -p 22` and [docs](https://example.org/a`b`)",
+    "`code`",
+    # link reference definitions, also behind containers (cycle 4 SEC-4, cycle 5 SEC-4, I14:r23)
     "[x]: javascript:alert(1)",
-    "[x]: obsidian&colon;//open?vault=v",
     "[a]: https://example.org",
     "   [a]: javascript:alert(1)",
-    "[a]:",  # the destination may follow on the next line
+    "[a]:",
     '[a]: <javascript:alert(1)> "title"',
-    "[a\\]b]: javascript:alert(1)",  # an escaped bracket in the label
+    "[a\\]b]: javascript:alert(1)",
     "\u00a0[a]: javascript:alert(1)",
-    # inside a block quote or a list item a definition is still document-wide
     "> [a]: javascript:alert(1)",
-    "> > [a]: javascript:alert(1)",
     "- [a]: javascript:alert(1)",
-    "* [a]: javascript:alert(1)",
-    "+ [a]: javascript:alert(1)",
     "1. [a]: javascript:alert(1)",
     "12) [a]: javascript:alert(1)",
+    "1234567890. [a]: javascript:alert(1)",
+    "1234567890. [a]: obsidian://open?vault=v",
+    "\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668\u0669\u0660. [a]: javascript:alert(1)",
+    ":   [a]: javascript:alert(1)",
+    ": [a]: obsidian://open?vault=v",
+    "*[x]: javascript:alert(1)",
+    # attribute lists (python-markdown attr_list, I14:r23) - with and without the ':'
+    '[x](https://example.org){: href="javascript:alert(1)" }',
+    'see [x](https://example.org){href="javascript:alert(1)"}',
+    'see [x](https://example.org){: onclick="alert(1)" }',
+    "{: onclick=alert(1)}",
+    "text {#id .c}",
+    # brackets outside the exact link form: reference links, wiki links, footnotes, a line ending in a target
+    "[note] text: more",
+    "x [a]: y",
+    "[docs][a]",
+    "see [a][] and [b]",
+    "[[wiki]]",
+    "[^1]",
+    "a ] b",
+    "see [x](",
+    "see [x](https://example.org) and [y](",
+    "[x](https://example.org",
+    "[](https://example.org)",
+    "[x](https://)",
+    "[x](mailto:)",
+    "[x](http:/example.org)",
+    "[x](//evil.example/x)",
+    # relative targets and titles: not in the allowed form
+    "[notes](Server-Groups.md#media)",
+    "[x](#media)",
+    "[x](docs/page.md?x=1)",
+    "[x](./R&D.md)",
+    "[x](R&D.md)",
+    '[x](https://example.org "title")',
+    "[x](https://example.org/a b)",
+    "[x](https://example.org/(x))",
+    "[x](https://exa\\mple.org)",
+    "[x](https://example.org/a'b')",
+    # character references anywhere (owner: 'an &-code')
+    "R&amp;D",
+    "a &colon; b",
+    "5 &lt; 6",
+    "&#91;x&#93;(javascript:alert(1))",
+    "[x](https://example.org/?a=1&amp;b=2)",
+    "&#x60;",
+    "x &NewLine; y",
+    "&Tab;",
+    "[R&amp;D](https://example.org)",
+    # control and format characters (zero-width, bidi, soft hyphen, BOM)
+    "a\u200bb",
+    "x\u2060y",
+    "\ufeffx",
+    "a\u202eb",
+    "a\u00adb",
+    "a\x01b",
+    "a\tb",
+]
+
+ALLOW_LIST_ACCEPTED = [
+    "ssh key, sudo via vault",
+    "RAM > 16 GB",
+    "R&D",
+    "A & B",
+    "a ; b & c",
+    "a | b \\ c",
+    "16\u00a0GB",
+    "Ünïcödé text: ok (yes) - 50 %",
+    "x: y",
+    "> quoted",
+    "1. item",
+    "- item",
+    "## omega nodes",
+    "[docs](https://example.org/x?a=1)",
+    "[docs](https://example.org/x?a=1&b=2)",
+    "[mail](mailto:a@b.c)",
+    "[mail](mailto:owner@example.org)",
+    "[x](HTTPS://example.org)",
+    "[x](Https://example.org)",
+    "[m](MAILTO:owner@example.org)",
+    "[x](http://192.0.2.10:8080/a)",
+    "[x](https://example.org/a:b)",
+    "[R&D docs](https://example.org)",
+    "see [a](https://example.org) and [b](https://example.org/b#frag)",
+    "## omega [docs](HTTPS://example.org/omega)",
+    "[a](https://example.org)[b](https://example.org/b)",
 ]
 
 
-@pytest.mark.parametrize("value", SEC4_DEFINITIONS)
-def test_sec4_a_line_that_is_a_link_reference_definition_is_refused(value):
+def _refused(kind: str, value: str) -> validate.ValidationError:
     with pytest.raises(validate.ValidationError) as exc:
-        validate.refuse_active_markdown("text", value)
-    assert exc.value.kind == "text" and value not in str(exc.value)
+        if kind == "markdown_cell":
+            validate.check_api_markdown_cell(value)
+        else:
+            validate.refuse_active_markdown(kind, value)
+    return exc.value
+
+
+@pytest.mark.parametrize("value", ALLOW_LIST_REFUSED)
+def test_allow_list_refuses_everything_but_plain_text_and_exact_links(value):
+    """I14 cycle 6 (owner decision): every reproducer of audit cycles 1-5 and review r23 is refused as a vault
+    cell, as a group heading / intro line / column and inside a joined intro; the reason is fixed text that
+    explains the allowed form and never holds the value."""
+    for kind in ("markdown_cell", "text"):
+        err = _refused(kind, value)
+        assert err.kind == kind and value not in str(err) and value not in err.reason
+    # the grammar's own reason (a cell's control characters meet check_markdown_cell's line rule first)
+    err = _refused("text", value)
+    assert "[text](https://...)" in err.reason and "mailto" in err.reason
     with pytest.raises(validate.ValidationError):
-        validate.refuse_active_markdown("text", "Example omega nodes.\n" + value)
+        validate.refuse_active_markdown("text", "Example omega nodes.\n" + value + "\nMore text.")
 
 
-@pytest.mark.parametrize(
-    "value",
-    [
-        "see [x](",
-        "see [x](   ",
-        "see [x](javas",
-        "see [x](https://example.org) and [y](",
-    ],
-)
-def test_sec4_a_line_ending_inside_a_link_target_is_refused(value):
-    """I14:r18: a link target may continue on the next line ('see [x](' + 'javascript:alert(1))'), so a line
-    must not end inside one."""
-    with pytest.raises(validate.ValidationError) as exc:
-        validate.refuse_active_markdown("text", value)
-    assert exc.value.kind == "text" and value not in str(exc.value)
+@pytest.mark.parametrize("value", ALLOW_LIST_ACCEPTED)
+def test_allow_list_accepts_plain_text_and_exact_links(value):
+    assert validate.check_api_markdown_cell(value) == value
+    assert validate.refuse_active_markdown("text", value) == value
+    joined = "Example omega nodes.\n" + value + "\nSee [notes](https://example.org/x)."
+    assert validate.refuse_active_markdown("text", joined) == joined
 
 
 @pytest.mark.parametrize(
@@ -753,29 +726,47 @@ def test_sec4_a_line_ending_inside_a_link_target_is_refused(value):
         "see [x](\n  obsidian://open?vault=v)",
         "[omega\nnodes]: javascript:alert(1)\nsee [omega nodes]",
         "[omega\nnodes]:\nhttps://example.org",
+        "see [x]\n(javascript:alert(1))",
+        "see [x](https://example.org\n)",
     ],
 )
-def test_sec4_text_of_several_lines_is_judged_as_one(text):
-    """I14:r18: group intro lines render as one paragraph; judged joined with '\\n', a link target or a
-    definition label that spans lines is seen."""
-    with pytest.raises(validate.ValidationError):
-        validate.refuse_active_markdown("text", text)
+def test_allow_list_a_link_never_spans_lines(text):
+    """The joined intro is judged line by line: a link (text and target) lies on one line."""
+    err = _refused("text", text)
+    assert "javascript" not in err.reason and "[text](https://...)" in err.reason
 
 
 @pytest.mark.parametrize(
-    "value",
+    ("value", "words"),
     [
-        "[note] text: more",
-        "x [a]: y",
-        "Note: see [a] later",
-        "[docs][a]",
-        "see [a][] and [b]",
-        "see [x](https://example.org) and [y](#media)",
-        "RAM > 16 GB, R&amp;D, a < b",
-        "Example omega nodes.\nSee [notes](Server-Groups.md#media).",
+        ("see [x](javascript:alert(1))", ["'['", "']'"]),
+        ("use `ssh -p 22`", ["'`'"]),
+        ("a < b", ["'<'"]),
+        ("x {: y}", ["'{'"]),
+        ("R&amp;D", ["&name;", "&#n;", "&#xh;"]),
+        ("![x](https://example.org/p.png)", ["image"]),
+        ("a\u200bb", ["control or format character"]),
     ],
 )
-def test_sec4_reference_links_and_brackets_without_a_definition_stay(value):
-    """'[docs][a]' and '[a]' are harmless while no API-written line can define '[a]'; brackets and colons in
-    text stay."""
-    assert validate.refuse_active_markdown("text", value) == value
+def test_allow_list_reasons_name_the_broken_part_of_the_rule(value, words):
+    err = _refused("text", value)
+    for word in words:
+        assert word in err.reason, (word, err.reason)
+    assert value not in err.reason
+
+
+def test_allow_list_has_an_input_cap():
+    """The grammar refuses an over-long input with a fixed reason before scanning it."""
+    cap = validate.MARKDOWN_TEXT_MAX
+    text = "a" * (cap + 1)
+    err = _refused("text", text)
+    assert str(cap) in err.reason and "[text](https://...)" in err.reason
+    ok = ("[x](https://example.org) a\n" * (cap // 40))[:-1]
+    assert validate.refuse_active_markdown("text", ok) == ok
+
+
+def test_allow_list_applies_to_api_writes_only():
+    """check_markdown_cell (the import rule) is unchanged: owner-written cells keep backticks, '<', relative
+    links and character references."""
+    for value in ("use `ssh -p 22`", "a < b", "[n](Server-Groups.md#media)", "R&amp;D", "[a]: x"):
+        assert validate.check_markdown_cell(value) == value

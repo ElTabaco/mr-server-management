@@ -708,6 +708,17 @@ def test_a_host_without_a_server_groups_entry_can_still_remove_stale_cells(env):
         "[a]: javascript:alert(1)",
         "[a]: https://example.org",
         "see [x](",
+        # audit cycle 5 SEC-3 / review r23 (I14 cycle 6 allow-list)
+        "[x](` `javascript:alert(1))",
+        "[docs](`\u00a0`obsidian://open?vault=v)",
+        "[x](java` `script:alert(1))",
+        '[x](https://example.org){: href="javascript:alert(1)" }',
+        '[x](https://example.org){href="javascript:alert(1)"}',
+        "{: onclick=alert(1)}",
+        "R&amp;D",
+        "[notes](Server-Groups.md#media)",
+        "use `ssh -p 22`",
+        "a < b",
     ],
 )
 def test_sec3_active_markdown_in_a_cell_is_refused(env, value):
@@ -720,26 +731,27 @@ def test_sec3_active_markdown_in_a_cell_is_refused(env, value):
     assert _export(client) == before and _events(admin) == []
 
 
-def test_r20_a_relative_target_with_an_ampersand_gets_a_reason_that_names_the_rule(env):
-    """I14:r20: '[x](R&D.md)' is refused (a '&' before the first '/' could end a scheme after decoding); the
-    422 reason says what to change, without the value."""
+def test_r20_a_refused_cell_gets_a_reason_that_explains_the_allowed_form(env):
+    """I14:r20 / I14 cycle 6: a relative target is refused; the 422 reason names the allowed form (fixed
+    text, without the value), and the value written in that form is accepted."""
     client, admin = env
     r = _vault(client, "mr-beta-server", {"cells": {"Access": "[x](R&D.md)"}, "source": OWNER})
     assert r.status_code == 422 and r.json()["error"] == "invalid-vault-row", r.text
     [issue] = r.json()["issues"]
-    assert issue["path"] == "$.cells.Access" and "without a scheme" in issue["reason"]
-    assert "'./'" in issue["reason"] and "R&D" not in r.text and _events(admin) == []
-    r = _vault(client, "mr-beta-server", {"cells": {"Access": "[x](./R&D.md)"}, "source": OWNER})
+    assert issue["path"] == "$.cells.Access" and "[text](https://...)" in issue["reason"]
+    assert "R&D" not in r.text and _events(admin) == []
+    value = "[x](https://example.org/R&D.md)"
+    r = _vault(client, "mr-beta-server", {"cells": {"Access": value}, "source": OWNER})
     assert r.status_code == 200, r.text
 
 
 @pytest.mark.parametrize(
     "value",
     [
-        "see [notes](Server-Groups.md#media), RAM > 16 GB",
-        "[docs](HTTPS://example.org/x), R&amp;D, a < b",
-        # a reference link is harmless while no API-written text can define its label (I14:r18)
-        "see [docs][a], [a] and x [b]: y",
+        "see [notes](https://example.org/notes#media), RAM > 16 GB",
+        "[docs](HTTPS://example.org/x), R&D, A & B",
+        "[mail](mailto:a@b.c)",
+        "[docs](https://example.org/x?a=1)",
     ],
 )
 def test_sec3_plain_text_and_links_are_still_written(env, value):

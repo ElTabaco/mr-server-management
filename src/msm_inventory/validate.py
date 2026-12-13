@@ -6,16 +6,17 @@ the broken rule, never the value (values may be secret-shaped or real host data)
 
 from __future__ import annotations
 
-import html
 import ipaddress
 import json
 import math
 import re
+import unicodedata
 from collections.abc import Callable, Iterable
 
 __all__ = [
     "ATTRIBUTE_KEY_RE",
     "KINDS",
+    "MARKDOWN_TEXT_MAX",
     "NAME_RE",
     "RESERVED_EXCEPTION_KEYS",
     "RESERVED_EXTRA_KEYS",
@@ -388,114 +389,83 @@ def check_markdown_cell(value: object) -> str:
     return s
 
 
-# SEC-3: active Markdown / HTML in text written through the API - a raw tag, comment, declaration or
-# autolink ('<' + letter, '/', '!' or '?'; 'a < b' stays) and an image ('![' - a remote image is a tracker in
-# the owner's vault note). Link targets are judged by _link_target_refused.
-_ACTIVE_MARKDOWN_RE = re.compile(r"<[A-Za-z/!?]|!\[")
-_LINK_TARGET_RE = re.compile(r"\]\(")
-# after '](': what a renderer or browser drops in front of a URL - C0 controls, all Unicode white space (\s on
-# str patterns: U+00A0, U+1680, U+2000-U+200A, U+2028, U+202F, U+205F, U+3000, ...; also from '&nbsp;' after
-# decoding) and the zero-width characters U+200B-U+200D, U+2060, U+FEFF (audit SEC-3, cycle 4) - and
-# CommonMark's pointy '<', then the target's head up to the first character that ends a scheme candidate;
-# group 2 is ':' / '&' when one ends it. The prefix is greedy and everything after it always matches, so the
-# zero-width characters both classes hold never cause backtracking (a zero-width character inside a head still
-# makes it no scheme name: refused).
-_TARGET_HEAD_RE = re.compile(
-    r"[\x00-\x20<\s\u200b-\u200d\u2060\ufeff]*([^\x00-\x20/?#:&()\[\]<>\s\"']*)([:&]?)"
+# I14 cycle 6 (owner decision): text the API writes into the owner's Server-Groups.md - vault cells (PATCH
+# .../vault-row) and a group's vault heading / intro lines / columns - is judged by a strict allow-list, not
+# by deny rules. Each line is a sequence of
+#   (a) plain text: none of '[', ']', '`', '<', '{', no character reference (&name; &#n; &#xh; - a bare '&'
+#       as in 'R&D' or 'A & B' stays), no control or format character (Unicode Cc, Cf, Cs, Zl, Zp); '>'
+#       stays ('RAM > 16 GB');
+#   (b) a link written exactly as [text](http://...), [text](https://...) or [text](mailto:...): text of
+#       1-200 characters without '[', ']', '`', '<', '{', '\'; a target of the scheme (any letter case) and
+#       1-500 (mailto: 1-300) characters without white space, '(', ')', '<', '>', '`', '[', ']', '\', '{',
+#       '}', '|', quotes; not preceded by '!' (an image).
+# Everything else is refused: other schemes, relative targets, titles, reference links and definitions, code
+# spans, attribute lists, raw HTML. Several lines joined with '\n' (a group's intro) are judged line by line,
+# so no link spans lines. Linear: one pass per character class, a link is matched with bounded quantifiers at
+# a '[' and the scan continues after it. Imports keep their rules (check_markdown_cell, snapshot.validate).
+MARKDOWN_TEXT_MAX = 1 << 16  # input cap of the grammar (a joined intro); cells and lines stay at TEXT_MAX
+_MD_FORM = (
+    "plain text and links written exactly as [text](https://...), [text](http://...) or [text](mailto:...)"
 )
-# I14:r18 / audit SEC-4: a link reference definition '[label]: target' at the start of a line - also behind
-# indentation, block-quote '>' and list markers, where it still defines the label for the whole note. The
-# label holds no unescaped bracket (CommonMark, markdown-it, python-markdown, marked) and may span lines (text
-# is judged joined). Linear: the prefix alternatives are disjoint and stay on the line, a label stops at the
-# next bracket.
-_LINK_DEFINITION_RE = re.compile(
-    r"^(?:[^\S\n]|>|[-*+]|\d{1,9}[.)])*\[(?:[^\[\]\\]|\\[\s\S])*\]:", re.MULTILINE
+_MD_REASON_LONG = f"{_MD_FORM}: at most {MARKDOWN_TEXT_MAX} characters"
+_MD_REASON_CHAR = f"{_MD_FORM}: no control or format character"
+_MD_REASON_TOKEN = f"{_MD_FORM}: no '`', '<' or '{{' anywhere"
+_MD_REASON_REFERENCE = f"{_MD_FORM}: no character reference (&name; &#n; &#xh;)"
+_MD_REASON_BRACKET = (
+    f"{_MD_FORM}: '[' and ']' only in such a link (no other target, title, reference link or definition)"
 )
-_SCHEME_NAME_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*")
-_ALLOWED_SCHEMES = frozenset({"http", "https", "mailto"})
-_UNESCAPE_ROUNDS = 8
-# what a browser's URL parser drops anywhere: ASCII tab / LF / CR; a backslash is a CommonMark escape
-_URL_IGNORED_RE = re.compile(r"[\t\n\r\\]")
-
-
-def _decoded(s: str) -> str | None:
-    """S with character references decoded (html.unescape - a superset of what CommonMark decodes in a link
-    destination) until stable; None when still changing after _UNESCAPE_ROUNDS rounds (fail closed)."""
-    for _ in range(_UNESCAPE_ROUNDS):
-        decoded = html.unescape(s)
-        if decoded == s:
-            return s
-        s = decoded
-    return None
-
-
-# I14:r20: refusal reasons of the link rule - fixed text that names the rule, never the value
-_LINK_REASON_SCHEME = "a link target may only use the http, https or mailto scheme"
-_LINK_REASON_NO_SCHEME = (
-    "a link target without a scheme must have no ':' or '&' before its first '/', '?' or '#'"
-    " (start a relative path with './')"
+_MD_REASON_IMAGE = f"{_MD_FORM}: no image ('!' right before a link)"
+_MD_REFUSED_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Zl", "Zp"})
+_MD_TOKEN_RE = re.compile(r"[`<{]")
+_MD_REFERENCE_RE = re.compile(r"&[#A-Za-z0-9]+;")
+_MD_BRACKET_RE = re.compile(r"[\[\]]")
+_MD_URL_CHARS = r"""[^\s()<>`\[\]\\{}|"']"""
+_MD_LINK_RE = re.compile(
+    r"\[[^\[\]`<{\\\n]{1,200}\]\((?:(?i:https?://)" + _MD_URL_CHARS + r"{1,500}"
+    r"|(?i:mailto:)" + _MD_URL_CHARS + r"{1,300})\)"
 )
-_LINK_REASON_NESTED = f"character references nested more than {_UNESCAPE_ROUNDS} levels deep"
 
 
-def _link_target_refused(s: str) -> str | None:
-    """I14:r14 / SEC-3: the reason when a link target of S has a scheme other than http / https / mailto,
-    else None. Judged after decoding character references ('javascript&colon;', '&#106;avascript:'), dropping
-    backslashes (a CommonMark escape) and what a browser's URL parser ignores, case-insensitively ('HTTPS://'
-    passes). A target without a scheme passes only when no ':' and no '&' (a reference left after decoding,
-    e.g. 'javascript&COLON;') comes before its first '/', '?' or '#' (a relative path or an anchor); anything
-    else that looks like a scheme is refused - with _LINK_REASON_NO_SCHEME when the head is no scheme name
-    (I14:r20: '[x](R&D.md)' -> './R&D.md'), _LINK_REASON_SCHEME when it is one. Linear: each head stops at the
-    next bracket or parenthesis."""
-    decoded = _decoded(s)
-    if decoded is None:
-        return _LINK_REASON_NESTED
-    decoded = _URL_IGNORED_RE.sub("", decoded)
-    for m in _LINK_TARGET_RE.finditer(decoded):
-        head = _TARGET_HEAD_RE.match(decoded, m.end())
-        if head is None or head.group(2) == "":
-            continue
-        if head.group(2) == "&" or not _SCHEME_NAME_RE.fullmatch(head.group(1)):
-            return _LINK_REASON_NO_SCHEME
-        if head.group(1).lower() not in _ALLOWED_SCHEMES:
-            return _LINK_REASON_SCHEME
-    return None
-
-
-def _ends_inside_link_target(s: str) -> bool:
-    """I14:r18: True when a line of S ends inside an inline link target - its last '](' has no ')' after it.
-    CommonMark lets the target continue on the next line ('see [x](' + 'javascript:alert(1))')."""
-    for line in s.split("\n"):
-        start = line.rfind("](")
-        if start >= 0 and ")" not in line[start + 2 :]:
-            return True
-    return False
+def _markdown_line_refused(line: str) -> str | None:
+    """The reason when LINE (no '\\n') is not a sequence of plain text and exact links, else None."""
+    if any(unicodedata.category(c) in _MD_REFUSED_CATEGORIES for c in line):
+        return _MD_REASON_CHAR
+    if _MD_TOKEN_RE.search(line):
+        return _MD_REASON_TOKEN
+    if _MD_REFERENCE_RE.search(line):
+        return _MD_REASON_REFERENCE
+    pos = 0
+    while True:
+        bracket = _MD_BRACKET_RE.search(line, pos)
+        if bracket is None:
+            return None
+        link = _MD_LINK_RE.match(line, bracket.start())
+        if bracket.group() == "]" or link is None:
+            return _MD_REASON_BRACKET
+        if bracket.start() > 0 and line[bracket.start() - 1] == "!":
+            return _MD_REASON_IMAGE
+        pos = link.end()
 
 
 def refuse_active_markdown(kind: str, s: str) -> str:
-    """SEC-3 / SEC-4: plain text and links only - no raw HTML tag, no image, no link with a scheme other than
-    http(s) / mailto (judged after decoding character references), no link reference definition and no line
-    that ends inside a link target (I14:r18). Applied to text the API writes into the owner's
-    Server-Groups.md: vault cells and a group's vault heading / intro / columns (imports keep their rules).
-    S may hold several lines joined with '\\n' (a group's intro, one Markdown paragraph): a link target or a
-    definition label that spans lines is judged as a whole. KIND names the rule in the error; the value is
-    never echoed."""
-    if _ACTIVE_MARKDOWN_RE.search(s):
-        raise ValidationError(kind, "plain text and links only (no HTML tag, no image, no non-http(s) link)")
-    reason = _link_target_refused(s)
-    if reason is not None:
-        raise ValidationError(kind, reason)
-    if _LINK_DEFINITION_RE.search(s):
-        raise ValidationError(kind, "no link reference definition ('[label]: ...' at the start of a line)")
-    if _ends_inside_link_target(s):
-        raise ValidationError(kind, "a link target must end on the line it starts on")
+    """I14 cycle 6: S is plain text and links written exactly as [text](http(s)://...) / [text](mailto:...)
+    (the grammar above), judged line by line when S holds several lines joined with '\\n' (a group's intro,
+    one Markdown paragraph). Applied to text the API writes into the owner's Server-Groups.md (vault cells, a
+    group's vault heading / intro / columns); imports keep their rules. KIND names the rule in the error; the
+    reason is fixed text that explains the allowed form, the value is never echoed."""
+    if len(s) > MARKDOWN_TEXT_MAX:
+        raise ValidationError(kind, _MD_REASON_LONG)
+    for line in s.split("\n"):
+        reason = _markdown_line_refused(line)
+        if reason is not None:
+            raise ValidationError(kind, reason)
     return s
 
 
 def check_api_markdown_cell(value: object) -> str:
     """A vault cell written through the API (PATCH .../vault-row, SEC-3): check_markdown_cell, and plain
-    text and links only (refuse_active_markdown). Owner-written cells (the import) keep
-    check_markdown_cell."""
+    text and exact http(s) / mailto links only (refuse_active_markdown, I14 cycle 6). Owner-written cells (the
+    import) keep check_markdown_cell."""
     return refuse_active_markdown("markdown_cell", check_markdown_cell(value))
 
 
