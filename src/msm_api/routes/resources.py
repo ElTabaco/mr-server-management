@@ -14,8 +14,9 @@ links, events, lock exceptions, settings, artifact texts and POST /v1/migration/
   attributes.<k>) that are new or changed get the client's `sources` entry, else the api stamp (c2-e5; a
   re-sent stored source of a changed value is stale and replaced). `kind` must be a service entity type.
 - Events: POST/GET/DELETE; kinds `migration` (written by the database functions), `llm-history` (part of
-  an LLM record, T17), `llm-authorization` (T17) and `rename` (B8) are reserved: POST -> 422 reserved-kind,
-  DELETE -> 409 reserved-kind.
+  an LLM record, T17), `llm-authorization` (T17), `rename` (B8) and `host:text` (#14) are reserved: POST ->
+  422 reserved-kind, DELETE -> 409 reserved-kind. A POSTed kind is a-z, 0-9, '-', '_' (CLIENT_EVENT_KIND_RE,
+  SEC-2), else 422 invalid-kind; stored kinds outside it stay readable.
 - Exceptions: create / update `fields` (+ field_order = a permutation of the field keys, default: body order;
   sort_order default max + 10); lanes are recomputed by msm_inventory.lanes over every host's tokens and
   stored in lock_exception_lane in the same transaction. B9-D1 (the owner's server-lock journal): create,
@@ -42,7 +43,6 @@ import datetime as dt
 import ipaddress
 import logging
 import re
-import unicodedata
 from typing import Any
 
 import psycopg
@@ -65,18 +65,20 @@ from msm_inventory.sources import SERVICE_FACTS  # noqa: E402 - one fact list (B
 
 # B8: written by endpoints; host:text = the journal of PATCH .../vault-row and PUT .../artifacts/{a} (#14)
 RESERVED_EVENT_KINDS = ("migration", "llm-history", "llm-authorization", "rename", "host:text")
-_LOOK_ALIKE_SCRIPTS = ("CYRILLIC", "GREEK")
+# SEC-2 / I14:r9: the kinds a client may POST - an allow-list (ASCII lower-case letters, digits, '-', '_';
+# first a letter or digit; at most 64), so no look-alike of a reserved kind (other scripts, invisible
+# characters, colon / hyphen look-alikes, upper case) can be posted. Stored kinds outside it (an import,
+# older data) stay readable; only POST /v1/events applies it.
+CLIENT_EVENT_KIND_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 
 
-def is_reserved_event_kind(kind: str) -> bool:
-    """SEC-2 (issue #14 audit): a client-posted kind that reads like a reserved one. Compared normalised
-    (NFKC, casefold, strip); a ':' marks the endpoint vocabulary (host:text, vault_row:cell) and is never a
-    client kind; a kind mixing Latin with Cyrillic/Greek letters is a homoglyph look-alike."""
-    norm = unicodedata.normalize("NFKC", kind).casefold().strip()
-    if norm in RESERVED_EVENT_KINDS or ":" in norm:
-        return True
-    scripts = {unicodedata.name(ch, "").split(" ")[0] for ch in norm if ch.isalpha()}
-    return "LATIN" in scripts and any(s in scripts for s in _LOOK_ALIKE_SCRIPTS)
+def check_client_event_kind(kind: str) -> str | None:
+    """The refusal for a client-posted event kind, or None: 'reserved-kind' for an exact reserved kind
+    (written by the database / LLM / host-text endpoints only), 'invalid-kind' for any kind outside the
+    allow-list."""
+    if kind in RESERVED_EVENT_KINDS:
+        return "reserved-kind"
+    return None if CLIENT_EVENT_KIND_RE.fullmatch(kind) else "invalid-kind"
 
 
 SETTING_KEY_RE = re.compile(r"[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+")
@@ -768,8 +770,13 @@ def create_event(request: Request, body: dict = Body(...)):  # noqa: B008
     def write():
         data = _parse(EventCreate, body, "invalid-event")
         _texts(data, ("kind", "action", "at_text", "task", "source"), "invalid-event")
-        if is_reserved_event_kind(data["kind"]):
-            raise _Refused(422, "reserved-kind", detail="written by the database / LLM endpoints only")
+        refused = check_client_event_kind(data["kind"])
+        if refused == "reserved-kind":
+            raise _Refused(422, refused, detail="written by the database / LLM endpoints only")
+        if refused:
+            raise _Refused(
+                422, refused, detail="a kind is a-z, 0-9, '-' and '_' (first a letter or digit, at most 64)"
+            )
         _secrets(
             {k: data[k] for k in ("kind", "action", "at_text", "task", "source", "detail")}, "invalid-event"
         )
