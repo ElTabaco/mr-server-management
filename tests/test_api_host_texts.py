@@ -576,17 +576,17 @@ def test_rename_and_delete_of_a_host_with_host_text_events(env):
     _with_host_text_events(client)
     r = client.post(
         "/v1/hosts/mr-zeta-device/rename",
-        json={"new_name": "mr-kappa-device", "secret_refs": "keep"},
+        json={"new_name": "mr-omega-server", "secret_refs": "keep"},
         headers=bearer(RW),
     )
     assert r.status_code == 200, r.text
-    assert [h for h, _a, _d, _s in _events(admin)].count("mr-kappa-device") == 1
-    host = _host(_export(client), "mr-kappa-device")
+    assert [h for h, _a, _d, _s in _events(admin)].count("mr-omega-server") == 1
+    host = _host(_export(client), "mr-omega-server")
     assert sorted(e["kind"] for e in host["events"]) == ["host:text", "rename"]
     render_ssh_config(_export(client))
     sg_gen.render_server_groups(_export(client), SG_GENERATED)
-    r = client.delete("/v1/hosts/mr-kappa-device", headers=bearer(RW))
+    r = client.delete("/v1/hosts/mr-omega-server", headers=bearer(RW))
     assert r.status_code in (200, 204), r.text
-    assert all(h != "mr-kappa-device" for h, _a, _d, _s in _events(admin))
+    assert all(h != "mr-omega-server" for h, _a, _d, _s in _events(admin))
     assert len(_events(admin)) == 2
     render_ssh_config(_export(client))
