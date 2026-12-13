@@ -13,9 +13,13 @@ import re
 from collections.abc import Callable, Iterable
 
 __all__ = [
+    "ATTRIBUTE_KEY_RE",
     "KINDS",
     "NAME_RE",
+    "RESERVED_EXCEPTION_KEYS",
+    "RESERVED_EXTRA_KEYS",
     "SSH_OPTION_KEYWORDS",
+    "SSH_SUDO_COMMENT_RE",
     "NOTE_MAX",
     "TEXT_MAX",
     "ValidationError",
@@ -30,6 +34,7 @@ __all__ = [
     "check_host_name",
     "check_markdown_cell",
     "check_record_name",
+    "check_registry_key",
     "check_registry_value",
     "check_secret_name",
     "check_ssh_keyword",
@@ -40,6 +45,7 @@ __all__ = [
     "check_text",
     "escape_markdown_cell",
     "is_ssh_host_comment_start",
+    "rename_ssh_host_comment",
 ]
 
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,62}")

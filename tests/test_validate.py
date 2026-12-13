@@ -417,3 +417,20 @@ def test_issue14_rename_rewrites_only_a_lead_that_is_itself_a_renamed_name(line,
     assert validate.rename_ssh_host_comment(line, tokens, names) == renamed
     new_names = [tokens.get(n, n) for n in names]
     assert validate.is_ssh_host_comment_start(renamed, new_names)
+
+
+def test_every_validate_name_used_by_another_module_is_in_all():
+    """I14:r12: the shared rules other modules import (rename_ssh_host_comment, SSH_SUDO_COMMENT_RE, ...) are
+    part of validate's public surface (__all__)."""
+    import re
+    from pathlib import Path
+
+    used = set()
+    for path in (Path(__file__).resolve().parents[1] / "src").rglob("*.py"):
+        text = path.read_text(encoding="utf-8")
+        prefixes = ["validate"] + (["v"] if re.search(r"import validate as v\b", text) else [])
+        for prefix in prefixes:
+            used |= set(re.findall(r"(?<![\w.])" + prefix + r"\.([A-Za-z]\w*)", text))
+    public = {name for name in used if hasattr(validate, name)}
+    assert {"rename_ssh_host_comment", "SSH_SUDO_COMMENT_RE"} <= public
+    assert sorted(public - set(validate.__all__)) == []
