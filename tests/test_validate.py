@@ -247,3 +247,22 @@ def test_b17_j2_journal_text_cap_counts_line_feeds():
     assert validate.check_journal_text(at_cap) == at_cap
     with pytest.raises(validate.ValidationError):
         validate.check_journal_text("x" * 1000 + "\n" + "y" * 999 + "\n")
+
+
+@pytest.mark.parametrize(
+    ("line", "names", "starts"),
+    [
+        ("# mr-beta-server: LLM node", ["mr-beta-server", "mr-beta"], True),
+        ("# mr-beta node", ["mr-beta-server", "mr-beta"], True),
+        ("# mr-beta-serverX", ["mr-beta-server"], False),
+        ("#mr-beta-server", ["mr-beta-server"], False),
+        ("# LLM node mr-beta-server", ["mr-beta-server"], False),
+        ("# 192.0.2.10 box", ["mr-alpha", "192.0.2.10"], True),
+        ("# 192x0x2x10 box", ["192.0.2.10"], False),
+        ("# anything", [], False),
+    ],
+)
+def test_issue14_ssh_host_comment_start_is_the_parser_split_rule(line, names, starts):
+    """The ssh_config split rule (a host's comment starts at `# <one of its Host patterns>` + word boundary),
+    shared by parsers/ssh_config and the API's comment_before write (issue #14)."""
+    assert validate.is_ssh_host_comment_start(line, names) is starts

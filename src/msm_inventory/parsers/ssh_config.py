@@ -119,9 +119,8 @@ def _paragraphs(lines: list[str], first_no: int) -> list[list[tuple[int, str]]]:
 
 
 def _host_comment_start(comments: list[tuple[int, str]], names: list[str]) -> int:
-    rx = re.compile(r"# (" + "|".join(re.escape(n) for n in names) + r")\b")
     for i, (_, line) in enumerate(comments):
-        if rx.match(line):
+        if validate.is_ssh_host_comment_start(line, names):
             return i
     return len(comments)
 

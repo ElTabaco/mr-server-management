@@ -38,6 +38,7 @@ __all__ = [
     "check_note",
     "check_text",
     "escape_markdown_cell",
+    "is_ssh_host_comment_start",
 ]
 
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,62}")
@@ -281,6 +282,16 @@ def check_comment(value: object) -> str:
     if not s.startswith("#"):
         raise ValidationError("comment", "a comment line must start with '#'")
     return s
+
+
+def is_ssh_host_comment_start(line: str, names: list[str]) -> bool:
+    """The SSH config comment split rule (parsers/ssh_config): a host's comment run starts at the first line
+    `# <one of its Host patterns>` followed by a word boundary. Shared with the API's comment_before write
+    (issue #14) so a stored comment always re-parses to its host. The patterns are escaped literals (no
+    backtracking beyond the alternation); no names -> False."""
+    if not names:
+        return False
+    return re.match(r"# (" + "|".join(re.escape(n) for n in names) + r")\b", line) is not None
 
 
 SSH_DEFAULTS_LINE_RE = re.compile(r"    ([A-Za-z]+) ([^ ]+)")
