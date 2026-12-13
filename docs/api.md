@@ -127,6 +127,11 @@ lines above the host in the SSH config and in ssh-sudo). `PUT`/`PATCH /v1/hosts/
   `invalid-artifact-entry`, path `$`, a fixed reason, nothing echoed) before the secret scan and the lock-field
   check run. The host routes (`POST/PUT/PATCH /v1/hosts...`, `PUT .../facts`) do the same with limits far above
   a host body (16 levels, 10000 items, keys 1024 / strings 65536 characters, 2 MiB of text; 422 `invalid-host`).
+- Known limits (PERF-1, PERF-2 of the issue #14 audit; not changed, an owner decision is open): every write of
+  these routes answers with the host as `GET /v1/hosts/{name}` and builds it from a whole-database export inside
+  the transaction that holds the host's row locks, so a write costs one export (fine at tens of hosts, slower as
+  the inventory grows); and each changed path writes a `host:text` event with the full old and new value (a
+  comment change stores both line lists), so the journal grows with every edit and nothing prunes it.
 - Like the other host writes there is no revision / `If-Match`: the host row is locked for the transaction and
   the last write wins. Refusals write nothing; the answer is the host as `GET /v1/hosts/{name}`.
 - Afterwards `inventory generate` (or the next `inventory lock sync`) renders the new text; the events and the
