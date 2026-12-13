@@ -341,11 +341,15 @@ Same steps 1-9 (no migration: step 4 recreates the API pod only); what is specif
   fixed 422 reason ([API](api.md#generated-file-text-of-a-host-issue-14)); `PUT .../facts` checks them on its
   whole body (a `storage` list of more than 10000 volumes was written before), 422 `invalid-facts`.
 - A vault cell written through the API is plain text and links (no raw HTML tag, image or non-http(s) link,
-  422; a link target is judged after decoding character references and case-insensitively, so
-  `javascript&colon;` is refused and `HTTPS://` accepted); imported cells are unchanged. The same rule applies
+  422; a link target is judged after decoding character references, after skipping Unicode white space and
+  zero-width characters in front of it and case-insensitively, so `javascript&colon;` and
+  `&nbsp;obsidian://` are refused and `HTTPS://` accepted; a relative target needs no `:` / `&` before its
+  first `/`, `?`, `#` - write `./R&D.md`, the 422 reason says so). No API-written line may be a link reference
+  definition (`[label]: ...`) or end inside a link target; imported cells are unchanged. The same rule applies
   to a group's vault heading, intro lines and columns written through `POST /v1/groups` / `PUT /v1/groups/{name}`
-  (422 `invalid-group`); a client that re-PUTs a group whose imported vault text holds a raw HTML tag, an image
-  or a non-http(s) link must clean that text first. A request of `null`s alone removes stale cells of a host
+  (422 `invalid-group`; the intro lines are judged one by one and joined, [API](api.md#generated-file-text-of-a-host-issue-14));
+  a client that re-PUTs a group whose imported vault text holds a raw HTML tag, an image, a non-http(s) link or
+  a link reference definition must clean that text first. A request of `null`s alone removes stale cells of a host
   without a `server_groups` entry.
 - `GET /v1/hosts/{name}` and every host write (`POST/PUT/PATCH /v1/hosts...`, `PATCH .../vault-row`,
   `PUT .../artifacts/{a}`, `PUT .../facts`) answer from the host's own rows (`snapshot_io.export_host`, the same

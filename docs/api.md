@@ -96,17 +96,29 @@ lines above the host in the SSH config and in ssh-sudo). `PUT`/`PATCH /v1/hosts/
   it would not round-trip), never secret-shaped. Plain text and links only (SEC-3): no raw HTML tag, comment,
   declaration or autolink (`<` followed by a letter, `/`, `!` or `?` - so `a<b` is refused, `a < b` stays), no
   image (`![` - a remote image would be a tracker in the vault note) and no link target with a scheme other than
-  `http:` / `https:` / `mailto:` (`[x](javascript:...)`). The target is judged the way a Markdown renderer and
-  a browser read it: after decoding character references (repeated until stable, at most 8 rounds - deeper
-  nesting is refused), without backslashes, tabs and line breaks and leading spaces or `<`, with the scheme
-  compared case-insensitively. So `[x](javascript&colon;...)`, `[x](&#106;avascript:...)` and
-  `[x](obsidian&colon;//...)` are refused, `[x](HTTPS://example.org)` stays; a target without a scheme
-  (`Server-Groups.md#media`, `#media`) must have no `:` and no `&` before its first `/`, `?` or `#`. `<` / `>`
-  as comparison signs (`RAM > 16 GB`), entities in plain text (`R&amp;D`) and `[text](url)` links stay. Cells
-  written by the owner and imported keep the import rule. The same rule (SEC-4) applies to a group's
-  `vault.heading`, `vault.intro` lines and `vault.columns` written through `POST /v1/groups` and
-  `PUT /v1/groups/{name}` (422 `invalid-group`, the issue path names the line; `POST /v1/import/initial` keeps
-  the import rule).
+  `http:` / `https:` / `mailto:` (`[x](javascript:...)`). What is judged is the head of each inline link target,
+  the text after a `](`: after decoding character references (repeated until stable, at most 8 rounds - deeper
+  nesting is refused), without backslashes, tabs and line breaks, after skipping what renderers and browsers
+  drop in front of a URL - ASCII control characters and spaces, all Unicode white space (`U+00A0` / `&nbsp;`,
+  `U+3000`, `U+2000`-`U+200A`, ...), the zero-width characters `U+200B`-`U+200D`, `U+2060`, `U+FEFF` and `<` -
+  with the scheme compared case-insensitively. So `[x](javascript&colon;...)`, `[x](&#106;avascript:...)`,
+  `[x](obsidian&colon;//...)`, `[x](&nbsp;obsidian://...)` and `[x](<U+00A0>javascript:...)` are refused (422
+  reason `a link target may only use the http, https or mailto scheme`), `[x](HTTPS://example.org)` stays. A
+  target without a scheme (`Server-Groups.md#media`, `#media`, `./R&D.md`) must have no `:` and no `&` before
+  its first `/`, `?` or `#` - `[x](R&D.md)` is refused with the reason `a link target without a scheme must have
+  no ':' or '&' before its first '/', '?' or '#' (start a relative path with './')`. Also refused (I14:r18): a
+  link reference definition - `[label]:` at the start of a line, also after indentation, `>` or a list marker
+  (`- `, `1. `), whatever its target, since a definition gives every `[label]` in the note its target - and a
+  line that ends inside a link target (its last `](` has no `)` after it). A reference link such as `[docs][a]`
+  or `[a]` stays: API-written text cannot define the label. `<` / `>` as comparison signs (`RAM > 16 GB`),
+  entities in plain text (`R&amp;D`) and `[text](url)` links stay. The rule does not judge bare text a viewer
+  may auto-link (`obsidian://...` without `[..](..)`), protocol-relative targets (`//host/x`) or wiki links
+  (`[[Note]]`). Cells written by the owner and imported keep the import rule. The same rule (SEC-4) applies to
+  a group's `vault.heading`, each `vault.intro` line and each of `vault.columns` written through
+  `POST /v1/groups` and `PUT /v1/groups/{name}` (422 `invalid-group`, the issue path names the line); the intro
+  lines render as one Markdown paragraph, so they are judged once more joined with line breaks, which catches a
+  link target or a definition label that continues on the next line (issue path `$.vault.intro`).
+  `POST /v1/import/initial` keeps the import rule.
 - `PUT /v1/hosts/{name}/artifacts/{artifact}` `{"comment_before": ["# ...", ...], "source": ...}` replaces the
   comment lines of the host's EXISTING entry (`ssh_config`, `ssh_sudo`, `lock_registry`, `server_groups`;
   another name -> 422 `unknown-artifact`, no entry -> 404 `artifact-entry-not-found` - entries follow the access
