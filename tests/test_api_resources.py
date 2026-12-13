@@ -230,6 +230,41 @@ def test_reserved_event_kinds_cannot_be_posted_or_deleted(env, kind):
     assert admin.execute("SELECT count(*) FROM event WHERE id = %s", (eid,)).fetchone()[0] == 1
 
 
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "Host:Text",
+        "host:text ",
+        " host:text",
+        "host:text\u00a0",
+        "host:t\u0435xt",  # Cyrillic e
+        "host\uff1atext",  # fullwidth colon (NFKC -> ':')
+        "host:other",
+        "x:y",
+        "Rename",
+        "rename ",
+        "MIGRATION",
+        "\uff52\uff45\uff4e\uff41\uff4d\uff45",  # fullwidth 'rename' (NFKC -> 'rename')
+        "r\u0435name",  # Cyrillic e: a mixed-script look-alike
+        "llm-hi\u0455tory",  # Cyrillic dze
+    ],
+)
+def test_reserved_event_kind_look_alikes_cannot_be_posted(env, kind):
+    """SEC-2 (issue #14 audit): the reserved check compares a normalised kind (NFKC, casefold, strip), a
+    kind holding ':' is never client vocabulary (host:text and its actions), and a kind mixing Latin with
+    Cyrillic/Greek letters (a homoglyph look-alike) is refused."""
+    client, admin = env
+    r = _post(client, "/events", {"kind": kind, "action": "vault_row:cell", "detail": {"path": "x"}})
+    assert r.status_code == 422 and r.json()["error"] == "reserved-kind", r.text
+    assert admin.execute("SELECT count(*) FROM event WHERE action = 'vault_row:cell'").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("kind", ["maintenance", "Wartung", "\u00c4nderung", "note-2", "renamed"])
+def test_ordinary_event_kinds_are_still_accepted(env, kind):
+    client, _ = env
+    assert _post(client, "/events", {"kind": kind, "detail": {}}).status_code == 201
+
+
 # ---------------------------------------------------------------- lock exceptions
 
 

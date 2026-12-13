@@ -42,6 +42,7 @@ import datetime as dt
 import ipaddress
 import logging
 import re
+import unicodedata
 from typing import Any
 
 import psycopg
@@ -64,6 +65,20 @@ from msm_inventory.sources import SERVICE_FACTS  # noqa: E402 - one fact list (B
 
 # B8: written by endpoints; host:text = the journal of PATCH .../vault-row and PUT .../artifacts/{a} (#14)
 RESERVED_EVENT_KINDS = ("migration", "llm-history", "llm-authorization", "rename", "host:text")
+_LOOK_ALIKE_SCRIPTS = ("CYRILLIC", "GREEK")
+
+
+def is_reserved_event_kind(kind: str) -> bool:
+    """SEC-2 (issue #14 audit): a client-posted kind that reads like a reserved one. Compared normalised
+    (NFKC, casefold, strip); a ':' marks the endpoint vocabulary (host:text, vault_row:cell) and is never a
+    client kind; a kind mixing Latin with Cyrillic/Greek letters is a homoglyph look-alike."""
+    norm = unicodedata.normalize("NFKC", kind).casefold().strip()
+    if norm in RESERVED_EVENT_KINDS or ":" in norm:
+        return True
+    scripts = {unicodedata.name(ch, "").split(" ")[0] for ch in norm if ch.isalpha()}
+    return "LATIN" in scripts and any(s in scripts for s in _LOOK_ALIKE_SCRIPTS)
+
+
 SETTING_KEY_RE = re.compile(r"[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+")
 READERS = {
     "groups": snapshot_io._groups,  # noqa: SLF001 - the export readers ARE the wire form
@@ -753,7 +768,7 @@ def create_event(request: Request, body: dict = Body(...)):  # noqa: B008
     def write():
         data = _parse(EventCreate, body, "invalid-event")
         _texts(data, ("kind", "action", "at_text", "task", "source"), "invalid-event")
-        if data["kind"] in RESERVED_EVENT_KINDS:
+        if is_reserved_event_kind(data["kind"]):
             raise _Refused(422, "reserved-kind", detail="written by the database / LLM endpoints only")
         _secrets(
             {k: data[k] for k in ("kind", "action", "at_text", "task", "source", "detail")}, "invalid-event"

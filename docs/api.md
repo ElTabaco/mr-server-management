@@ -106,6 +106,9 @@ lines above the host in the SSH config and in ssh-sudo). `PUT`/`PATCH /v1/hosts/
   `artifact:comment_before`, `detail {path, old, new, source, by: <api request ref>, at}`, `source` = the ref);
   an unchanged value writes nothing. `host:text` is reserved: `POST /v1/events` refuses it (422 `reserved-kind`),
   `DELETE /v1/events/{id}` keeps it (409). The words contain `:`, so they can never be a host name.
+  `POST /v1/events` compares a kind normalised (NFKC, casefold, stripped) with the reserved kinds (`migration`,
+  `llm-history`, `llm-authorization`, `rename`, `host:text`) and also refuses any kind holding `:` and any kind
+  mixing Latin with Cyrillic or Greek letters (look-alikes), all with 422 `reserved-kind`.
 - Like the other host writes there is no revision / `If-Match`: the host row is locked for the transaction and
   the last write wins. Refusals write nothing; the answer is the host as `GET /v1/hosts/{name}`.
 - Afterwards `inventory generate` (or the next `inventory lock sync`) renders the new text; the events and the
