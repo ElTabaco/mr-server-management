@@ -36,7 +36,7 @@ from fastapi import APIRouter, Body, Request
 from psycopg.types.json import Jsonb
 from pydantic import ValidationError
 
-from msm_api import mentions, snapshot_io
+from msm_api import mentions, shape, snapshot_io
 from msm_api.models import Source, lock_key_paths
 from msm_api.routes.resources import _db, _issue, _Refused, _run, _secrets, _stamp
 from msm_inventory import snapshot, sources
@@ -56,6 +56,10 @@ ARTIFACTS = snapshot.ARTIFACTS  # I14:r5: one list (the snapshot contract)
 COMMENTED = ("ssh_config", "ssh_sudo")  # the artifacts whose generator renders comment_before
 MAX_CELLS = 64
 MAX_COMMENT_LINES = 50
+# PERF-3: what a body of these routes can use - {cells|comment_before, source} with a source object at most
+# 3 levels deep; items, keys and strings with room above MAX_CELLS / MAX_COMMENT_LINES / TEXT_MAX so the
+# specific rules still answer for a body near them. Checked before the secret scan and lock_key_paths.
+LIMITS = shape.Limits(depth=3, items=256, key=4 * v.TEXT_MAX, string=4 * v.TEXT_MAX, chars=1 << 18)
 VAULT_ERROR = "invalid-vault-row"
 ENTRY_ERROR = "invalid-artifact-entry"
 
@@ -63,7 +67,10 @@ ENTRY_ERROR = "invalid-artifact-entry"
 def _body(body: object, keys: tuple, error: str) -> dict:
     if not isinstance(body, dict):
         raise _Refused(422, error, issues=[_issue("$", "structure", "an object")])
-    _secrets(body, error)  # SEC-1: first, so no later answer (lock-fields paths included) echoes a secret key
+    too_big = shape.refusal(body, LIMITS)  # PERF-3: cheap limits first, fixed text, nothing echoed
+    if too_big:
+        raise _Refused(422, error, issues=[_issue("$", "structure", too_big)])
+    _secrets(body, error)  # SEC-1: before lock_key_paths, so no lock-fields answer echoes a secret key
     paths = lock_key_paths(body)
     if paths:
         raise _Refused(

@@ -118,6 +118,11 @@ lines above the host in the SSH config and in ssh-sudo). `PUT`/`PATCH /v1/hosts/
   kind not echoed. The reserved kinds (`migration`, `llm-history`, `llm-authorization`, `rename`, `host:text`)
   are 422 `reserved-kind`. Kinds already stored outside the allow-list (an import, older data such as
   `Wartung`) stay readable through `GET /v1/events?kind=...`; only the POST applies the rule.
+- Shape limits first (PERF-3): a body nested deeper than 3 levels, with more than 256 keys and list items, a key
+  or string longer than 8000 characters, or more than 256 KiB of text is 422 (`invalid-vault-row` /
+  `invalid-artifact-entry`, path `$`, a fixed reason, nothing echoed) before the secret scan and the lock-field
+  check run. The host routes (`POST/PUT/PATCH /v1/hosts...`, `PUT .../facts`) do the same with limits far above
+  a host body (16 levels, 10000 items, keys 1024 / strings 65536 characters, 2 MiB of text; 422 `invalid-host`).
 - Like the other host writes there is no revision / `If-Match`: the host row is locked for the transaction and
   the last write wins. Refusals write nothing; the answer is the host as `GET /v1/hosts/{name}`.
 - Afterwards `inventory generate` (or the next `inventory lock sync`) renders the new text; the events and the

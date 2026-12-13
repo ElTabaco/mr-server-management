@@ -530,3 +530,55 @@ def test_an_unrelated_patch_keeps_a_non_conforming_artifact_entry_set(env):
     assert r.status_code == 200, r.text
     after = next(h for h in _export(client)["hosts"] if h["name"] == "mr-gamma-nas")
     assert after["artifacts"] == next(h for h in before["hosts"] if h["name"] == "mr-gamma-nas")["artifacts"]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"group": "media", "attributes": {"k" * 9312: {"lock_seq": 1}}},
+        {"group": "media", "attributes": {"x": "a" * (1 << 20)}},
+    ],
+    ids=["long-key", "long-value"],
+)
+def test_a_lock_field_body_with_huge_strings_is_refused_by_shape(body):
+    """PERF-3: a host body beyond the shape limits is refused by fixed text before the lock-field paths and
+    the secret scan run, nothing echoed."""
+    from msm_api.models import HostWrite
+    from msm_api.routes import hosts
+
+    with pytest.raises(hosts._Refused) as exc:
+        hosts._parse(HostWrite, body)
+    answer = json.loads(exc.value.response.body)
+    assert exc.value.response.status_code == 422 and answer["error"] == "invalid-host"
+    assert answer["issues"][0]["path"] == "$" and answer["issues"][0]["kind"] == "structure"
+    assert "kkkk" not in exc.value.response.body.decode()
+
+
+def test_a_900_level_host_body_is_refused_fast():
+    """PERF-3: nesting deeper than a host body can use is refused before lock_key_paths walks it."""
+    import time
+
+    from msm_api.models import HostWrite
+    from msm_api.routes import hosts
+
+    node: dict = {"lock_seq": 1}
+    for _ in range(900):
+        node = {"k" * 9312: node}
+    started = time.perf_counter()
+    with pytest.raises(hosts._Refused) as exc:
+        hosts._parse(HostWrite, {"group": "media", "attributes": node})
+    assert time.perf_counter() - started < 0.25
+    answer = json.loads(exc.value.response.body)
+    assert answer["error"] == "invalid-host" and answer["issues"][0]["kind"] == "structure"
+
+
+def test_every_fixture_host_is_inside_the_shape_limits():
+    """PERF-3: the limits are far above real bodies - every host of the synthetic export passes them."""
+    from msm_api import shape
+    from msm_api.routes import hosts
+
+    assert EXPECTED["hosts"]
+    for host in EXPECTED["hosts"]:
+        assert shape.refusal(host, hosts.LIMITS) is None, host["name"]
+    tight = shape.Limits(depth=2, items=10_000, key=64, string=64, chars=1)
+    assert shape.refusal(EXPECTED["hosts"], tight) is not None

@@ -39,7 +39,7 @@ from fastapi.responses import JSONResponse
 from psycopg.types.json import Jsonb
 from pydantic import ValidationError
 
-from msm_api import secret_guard, snapshot_io
+from msm_api import secret_guard, shape, snapshot_io
 from msm_api.errors import db_error
 from msm_api.models import WRITABLE, HostCreate, HostWrite, lock_key_paths
 from msm_inventory import snapshot
@@ -53,6 +53,9 @@ PER_GROUP = ("ssh_config", "server_groups")
 NAME_CONSTRAINTS = ("host_name_key", "host_alias_alias_key")
 NAME_MESSAGES = ("alias equals an existing host name", "host name equals an existing alias")
 RENAME = "name and aliases change only through POST /v1/hosts/{name}/rename"
+# PERF-3: far above what a host body uses (the exported host is 7 levels / ~430 items deep); checked before
+# the lock-field paths and the secret scan walk the body; keys are field / attribute names
+LIMITS = shape.Limits(depth=16, items=10_000, key=1024, string=65_536, chars=1 << 21)
 
 
 class _Refused(Exception):
@@ -127,7 +130,11 @@ def _model_issues(exc: ValidationError) -> list[dict]:
 def _refuse_lock_fields(body: dict) -> None:
     """a2: a `lock` key or `lock_seq` anywhere -> 422 lock-fields. The answer lists key paths, so a body with
     a lock field is first scanned by secret_guard: a secret-shaped key is refused as a secret (path redacted)
-    and never echoed (SEC-1 of the issue #14 audit)."""
+    and never echoed (SEC-1 of the issue #14 audit). PERF-3: the cheap shape limits (LIMITS) come before
+    both walks."""
+    too_big = shape.refusal(body, LIMITS)
+    if too_big:
+        raise _Refused(422, "invalid-host", issues=[{"path": "$", "kind": "structure", "reason": too_big}])
     paths = lock_key_paths(body)
     if not paths:
         return

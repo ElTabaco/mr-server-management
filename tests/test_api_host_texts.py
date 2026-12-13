@@ -590,3 +590,58 @@ def test_rename_and_delete_of_a_host_with_host_text_events(env):
     assert all(h != "mr-omega-server" for h, _a, _d, _s in _events(admin))
     assert len(_events(admin)) == 2
     render_ssh_config(_export(client))
+
+
+# ---------------------------------------------------------------- PERF-3: shape limits before the scan
+
+
+def _deep_body(levels: int, key: str) -> dict:
+    node: dict = {"lock_seq": 1}
+    for _ in range(levels):
+        node = {key: node}
+    return node
+
+
+def _wide_cells(n: int) -> dict:
+    return {f"Column-{i:05d}-" + "x" * 80: "value" for i in range(n)}
+
+
+VAULT_KEYS, ENTRY_KEYS = ("cells", "source"), ("comment_before", "source")
+TOO_BIG = {
+    "900-levels": (VAULT_KEYS, {"cells": _deep_body(900, "k" * 9312), "source": OWNER}),
+    "80000-keys": (VAULT_KEYS, {"cells": _wide_cells(80000), "source": OWNER}),
+    "1-MiB-value": (VAULT_KEYS, {"cells": {"Access": "a" * (1 << 20)}, "source": OWNER}),
+    "50-long-lines": (ENTRY_KEYS, {"comment_before": ["# " + "x" * 9000] * 50, "source": OWNER}),
+    "nested-lines": (ENTRY_KEYS, {"comment_before": [[[["# x"]]]], "source": OWNER}),
+}
+
+
+@pytest.mark.parametrize("case", list(TOO_BIG))
+def test_a_body_beyond_the_shape_limits_is_refused_before_the_secret_scan(case):
+    """PERF-3: depth, item count and string length are checked first (cheap, fixed text, nothing echoed),
+    then the secret scan, then the lock-field paths - so one request cannot hold a worker for seconds."""
+    import time
+
+    from msm_api.routes.resources import _Refused
+
+    keys, body = TOO_BIG[case]
+    error = host_texts.VAULT_ERROR if keys == VAULT_KEYS else host_texts.ENTRY_ERROR
+    started = time.perf_counter()
+    with pytest.raises(_Refused) as exc:
+        host_texts._body(body, keys, error)
+    elapsed = time.perf_counter() - started
+    assert elapsed < 0.25, elapsed
+    answer = json.loads(exc.value.response.body)
+    assert exc.value.response.status_code == 422 and answer["error"] == error
+    assert answer["issues"] == [answer["issues"][0]] and answer["issues"][0]["path"] == "$"
+    assert answer["issues"][0]["kind"] == "structure"
+    assert (
+        "k" * 20 not in exc.value.response.body.decode() and "Column-" not in exc.value.response.body.decode()
+    )
+
+
+def test_a_deeply_nested_vault_body_is_422_through_the_route(env):
+    client, admin = env
+    r = _vault(client, "mr-beta-server", {"cells": _deep_body(900, "k"), "source": OWNER})
+    assert r.status_code == 422 and r.json()["error"] == host_texts.VAULT_ERROR, r.text
+    assert _events(admin) == []
