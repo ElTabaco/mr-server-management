@@ -1,0 +1,411 @@
+"""Issue #14: per-host generated-text fields written through the API with a required source.
+
+- PATCH /v1/hosts/{name}/vault-row {cells: {<column>: text | null}, source}: merges the cells of the host's
+  vault_row (null removes a cell). A column is one of the host group's vault columns (default
+  server_groups.DEFAULT_COLUMNS) except the derived ones (Host, RAM, Disk); a stored cell outside them may
+  only be removed. A value is a markdown cell (single line, no HTML comment marker), not blank, without
+  leading/trailing whitespace (the parser strips cells), not secret-shaped.
+- PUT /v1/hosts/{name}/artifacts/{artifact} {comment_before: [lines], source}: replaces the comment lines of
+  the host's existing artifact entry. Lines are comments ('#' first, single line, at most MAX lines);
+  ssh_config: the first line names one of the entry's Host patterns (`# <pattern>`, the parser's split
+  rule); server_groups and lock_registry render no host comment, so only an empty list is accepted.
+- source: an msm-snapshot/2 source object or a PREFIX:REF string (msm_inventory.sources). Required.
+- Every changed path is journaled as an event (kind host:text, action vault_row:cell or
+  artifact:comment_before, detail {path, old, new, source, by}, source = the source ref); host:text is a
+  reserved event kind (POST/DELETE /v1/events refuse). Both words hold a ':' and so can never be a host name
+  (B12:d2 without a migration).
+- Refusals write nothing. Generated files render from the result (cross-checked with the real generators).
+"""
+
+import copy
+import json
+from pathlib import Path
+
+import dbseed
+import factories as f
+import pytest
+from test_api_core import RO, RW, bearer, make_client
+
+from msm_api.routes import host_texts
+from msm_inventory.generators import RenderError
+from msm_inventory.generators import server_groups as sg_gen
+from msm_inventory.generators.ssh_config import render_ssh_config
+from msm_inventory.generators.ssh_sudo import render_ssh_sudo
+from msm_inventory.parsers import server_groups as sg_parser
+
+FIX = Path(__file__).resolve().parent / "fixtures" / "synthetic"
+EXPECTED = json.loads((FIX / "expected_snapshot.json").read_text(encoding="utf-8"))
+SUDO_TEMPLATE = (FIX / "ssh-sudo").read_text(encoding="utf-8")
+SG_GENERATED = (FIX / "Server-Groups.generated.md").read_text(encoding="utf-8")
+APP_ROLE = {"kwargs": {"options": "-c role=msm_app"}}
+OWNER = {"kind": "owner", "ref": "owner:2026-12-13", "at": "2026-12-13T10:00:00Z"}
+
+
+@pytest.fixture
+def env(fresh_db):
+    with f.migrated(fresh_db) as admin:
+        dbseed.seed(admin, EXPECTED)
+        client = make_client(fresh_db, **APP_ROLE)
+        try:
+            yield client, admin
+        finally:
+            client.app.state.db.close()
+
+
+def _export(client) -> dict:
+    return client.get("/v1/export", headers=bearer(RO)).json()
+
+
+def _host(doc: dict, name: str) -> dict:
+    return next(h for h in doc["hosts"] if h["name"] == name)
+
+
+def _cells(client, name: str) -> dict:
+    return (_host(_export(client), name)["vault_row"] or {}).get("cells")
+
+
+def _vault(client, name: str, body: dict, token: str = RW):
+    return client.patch(f"/v1/hosts/{name}/vault-row", json=body, headers=bearer(token))
+
+
+def _comment(client, name: str, artifact: str, body: dict, token: str = RW):
+    return client.put(f"/v1/hosts/{name}/artifacts/{artifact}", json=body, headers=bearer(token))
+
+
+def _events(admin, kind: str = "host:text") -> list[tuple]:
+    return admin.execute(
+        "SELECT h.name, e.action, e.detail, e.source FROM event e JOIN host h ON h.id = e.host_id"
+        " WHERE e.kind = %s ORDER BY e.id",
+        (kind,),
+    ).fetchall()
+
+
+def _sg_row(text: str, host: str) -> dict:
+    for section in sg_parser.parse(text).groups:
+        assert section.block is not None
+        for row in section.rows:
+            if row.cells.get("Host") == host:
+                return row.cells
+    raise AssertionError(host)
+
+
+# ---------------------------------------------------------------- vault_row cells
+
+
+def test_a_vault_cell_is_written_with_its_source_and_journaled(env):
+    client, admin = env
+    r = _vault(
+        client, "mr-beta-server", {"cells": {"Role/Status": "LLM inference, model B"}, "source": OWNER}
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["vault_row"]["cells"] == {
+        "Access": "ssh key, sudo",
+        "Role/Status": "LLM inference, model B",
+    }
+    assert _cells(client, "mr-beta-server")["Role/Status"] == "LLM inference, model B"
+    [(host, action, detail, source)] = _events(admin)
+    assert (host, action, source) == ("mr-beta-server", "vault_row:cell", "owner:2026-12-13")
+    assert detail["path"] == "vault_row.cells.Role/Status"
+    assert (detail["old"], detail["new"]) == ("LLM inference, active", "LLM inference, model B")
+    assert detail["source"] == OWNER
+    assert detail["by"].startswith("api:PATCH /v1/hosts/{name}/vault-row:")
+
+
+def test_the_generated_server_groups_row_shows_the_new_cell(env):
+    client, _ = env
+    assert (
+        _vault(client, "mr-beta", {"cells": {"Role/Status": "LLM, new model"}, "source": OWNER}).status_code
+        == 200
+    )
+    text = sg_gen.render_server_groups(_export(client), SG_GENERATED).text
+    assert _sg_row(text, "mr-beta-server")["Role/Status"] == "LLM, new model"
+    assert sg_gen.render_server_groups(_export(client), text).text == text  # a fixed point again
+
+
+def test_the_source_may_be_a_prefix_ref_string(env):
+    client, admin = env
+    r = _vault(client, "mr-beta-server", {"cells": {"Access": "ssh key"}, "source": "vault:Projects/x.md#L1"})
+    assert r.status_code == 200, r.text
+    [(_h, _a, detail, source)] = _events(admin)
+    assert source == "vault:Projects/x.md#L1"
+    assert detail["source"]["kind"] == "notes"
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        None,
+        "",
+        "nope",
+        "owner:",
+        "vault:no-anchor",
+        {"kind": "owner"},
+        {"kind": "bogus", "ref": "x", "at": "y"},
+        7,
+    ],
+)
+def test_a_write_without_a_valid_source_is_refused(env, source):
+    client, admin = env
+    body = {"cells": {"Access": "ssh key"}}
+    if source is not None:
+        body["source"] = source
+    before = _export(client)
+    r = _vault(client, "mr-beta-server", body)
+    assert r.status_code == 422, r.text
+    assert r.json()["error"] == "invalid-vault-row"
+    assert _export(client) == before and _events(admin) == []
+
+
+@pytest.mark.parametrize(
+    ("cells", "path"),
+    [
+        ({"Bogus": "x"}, "$.cells.Bogus"),
+        ({"Host": "x"}, "$.cells.Host"),
+        ({"RAM": "64 GB"}, "$.cells.RAM"),
+        ({"Disk": "1 TB"}, "$.cells.Disk"),
+        ({"Access": "two\nlines"}, "$.cells.Access"),
+        ({"Access": "tab\there"}, "$.cells.Access"),
+        ({"Access": "a <!-- b"}, "$.cells.Access"),
+        ({"Access": " padded"}, "$.cells.Access"),
+        ({"Access": "padded "}, "$.cells.Access"),
+        ({"Access": ""}, "$.cells.Access"),
+        ({"Access": 8080}, "$.cells.Access"),
+        ({"Access": "x" * 2001}, "$.cells.Access"),
+        ({"Access": "key ghp_" + "h" * 36}, "$.cells.Access"),
+        ({}, "$.cells"),
+    ],
+)
+def test_bad_cells_are_refused_and_nothing_is_written(env, cells, path):
+    client, admin = env
+    before = _export(client)
+    r = _vault(client, "mr-beta-server", {"cells": cells, "source": OWNER})
+    assert r.status_code == 422, r.text
+    body = r.json()
+    assert body["error"] == "invalid-vault-row"
+    assert path in [i["path"] for i in body["issues"]]
+    assert "ghp_" not in r.text and "\\n" not in json.dumps(body["issues"])
+    assert _export(client) == before and _events(admin) == []
+
+
+def test_unknown_body_keys_are_refused(env):
+    client, _ = env
+    r = _vault(client, "mr-beta-server", {"cells": {"Access": "x"}, "source": OWNER, "sort_order": 5})
+    assert r.status_code == 422 and r.json()["error"] == "invalid-vault-row"
+
+
+def test_null_removes_a_cell_and_a_stale_non_column_cell_may_only_be_removed(env):
+    client, admin = env
+    hid = admin.execute("SELECT id FROM host WHERE name = 'mr-beta-server'").fetchone()[0]
+    admin.execute('UPDATE vault_row SET cells = cells || \'{"Note": "old"}\' WHERE host_id = %s', (hid,))
+    assert _vault(client, "mr-beta-server", {"cells": {"Note": "new"}, "source": OWNER}).status_code == 422
+    r = _vault(client, "mr-beta-server", {"cells": {"Note": None, "Access": None}, "source": OWNER})
+    assert r.status_code == 200, r.text
+    assert _cells(client, "mr-beta-server") == {"Role/Status": "LLM inference, active"}
+    assert sorted(d["path"] for _h, _a, d, _s in _events(admin)) == [
+        "vault_row.cells.Access",
+        "vault_row.cells.Note",
+    ]
+    assert all(d["new"] is None for _h, _a, d, _s in _events(admin))
+
+
+def test_an_unchanged_value_writes_no_event(env):
+    client, admin = env
+    r = _vault(
+        client, "mr-beta-server", {"cells": {"Access": "ssh key, sudo", "Bogus": None}, "source": OWNER}
+    )
+    assert r.status_code == 200, r.text
+    assert _events(admin) == []
+
+
+def test_the_group_vault_columns_decide_the_known_columns(env):
+    client, admin = env
+    admin.execute(
+        "UPDATE host_group SET vault_columns = ARRAY['Host', 'IP', 'Role', 'RAM'] WHERE name = 'compute'"
+    )
+    assert (
+        _vault(client, "mr-beta-server", {"cells": {"Role": "LLM server"}, "source": OWNER}).status_code
+        == 200
+    )
+    r = _vault(client, "mr-beta-server", {"cells": {"Access": "x"}, "source": OWNER})
+    assert r.status_code == 422
+    assert _vault(client, "mr-beta-server", {"cells": {"RAM": "1 GB"}, "source": OWNER}).status_code == 422
+
+
+def test_the_ip_note_column_is_writable(env):
+    client, _ = env
+    r = _vault(client, "mr-alpha-server", {"cells": {"IP": "(eth1, static)"}, "source": OWNER})
+    assert r.status_code == 200, r.text
+    text = sg_gen.render_server_groups(_export(client), SG_GENERATED).text
+    assert _sg_row(text, "mr-alpha-server")["IP"] == "192.0.2.10 (eth1, static)"
+
+
+def test_a_host_without_a_vault_row_gets_one(env):
+    client, admin = env
+    new = {
+        "name": "mr-omega-server",
+        "group": "media",
+        "interfaces": [{"ip": "192.0.2.60", "is_primary": True}],
+        "access": [{"protocol": "ssh", "port": 22}],
+        "ssh_options": [["HostName", "192.0.2.60"]],
+    }
+    assert client.post("/v1/hosts", json=new, headers=bearer(RW)).status_code == 201
+    assert _host(_export(client), "mr-omega-server")["vault_row"] is None
+    r = _vault(client, "mr-omega-server", {"cells": {"Role/Status": "spare"}, "source": OWNER})
+    assert r.status_code == 200, r.text
+    assert _cells(client, "mr-omega-server") == {"Role/Status": "spare"}
+    text = sg_gen.render_server_groups(_export(client), SG_GENERATED).text
+    assert _sg_row(text, "mr-omega-server")["Role/Status"] == "spare"
+
+
+def test_unknown_host_is_404_and_the_read_token_is_refused(env):
+    client, admin = env
+    r = _vault(client, "mr-nope", {"cells": {"Access": "x"}, "source": OWNER})
+    assert (r.status_code, r.json()["error"]) == (404, "host-not-found")
+    r = _vault(client, "mr-beta-server", {"cells": {"Access": "x"}, "source": OWNER}, token=RO)
+    assert r.status_code == 403
+    assert _events(admin) == []
+
+
+def test_lock_fields_are_refused(env):
+    client, _ = env
+    r = _vault(
+        client, "mr-beta-server", {"cells": {"Access": "x"}, "source": OWNER, "lock": {"state": "UNLOCKED"}}
+    )
+    assert r.status_code == 422
+
+
+# ---------------------------------------------------------------- artifacts.<artifact>.comment_before
+
+
+def test_an_ssh_config_comment_is_written_journaled_and_rendered(env):
+    client, admin = env
+    lines = ["# mr-beta-server: LLM node, model B", "# key auth only"]
+    r = _comment(client, "mr-beta-server", "ssh_config", {"comment_before": lines, "source": OWNER})
+    assert r.status_code == 200, r.text
+    assert r.json()["artifacts"]["ssh_config"]["comment_before"] == lines
+    [(host, action, detail, source)] = _events(admin)
+    assert (host, action, source) == ("mr-beta-server", "artifact:comment_before", OWNER["ref"])
+    assert detail["path"] == "artifacts.ssh_config.comment_before"
+    assert (detail["old"], detail["new"]) == (["# mr-beta-server: example LLM node"], lines)
+    text = render_ssh_config(_export(client))
+    assert "\n".join(lines) + "\nHost mr-beta-server mr-beta\n" in text
+
+
+def test_the_comment_may_name_an_alias_and_may_be_cleared(env):
+    client, _ = env
+    r = _comment(
+        client, "mr-beta-server", "ssh_config", {"comment_before": ["# mr-beta node"], "source": OWNER}
+    )
+    assert r.status_code == 200, r.text
+    render_ssh_config(_export(client))
+    r = _comment(client, "mr-beta-server", "ssh_config", {"comment_before": [], "source": OWNER})
+    assert r.status_code == 200, r.text
+    assert _host(_export(client), "mr-beta-server")["artifacts"]["ssh_config"]["comment_before"] == []
+    render_ssh_config(_export(client))
+
+
+def test_an_ssh_config_comment_the_parser_cannot_attribute_is_refused(env):
+    """The cross-check: the same comment stored directly makes the real generator refuse the file."""
+    client, admin = env
+    bad = ["# LLM node, no host name first"]
+    r = _comment(client, "mr-beta-server", "ssh_config", {"comment_before": bad, "source": OWNER})
+    assert r.status_code == 422, r.text
+    assert r.json()["issues"][0]["path"] == "$.comment_before[0]"
+    snap = copy.deepcopy(_export(client))
+    _host(snap, "mr-beta-server")["artifacts"]["ssh_config"]["comment_before"] = bad
+    with pytest.raises(RenderError):
+        render_ssh_config(snap)
+    assert _events(admin) == []
+
+
+def test_an_ssh_sudo_comment_is_written_and_rendered(env):
+    client, _ = env
+    r = _comment(client, "mr-beta", "ssh_sudo", {"comment_before": ["# compute, model B"], "source": OWNER})
+    assert r.status_code == 200, r.text
+    assert "    # compute, model B\n" in render_ssh_sudo(SUDO_TEMPLATE, _export(client))
+
+
+@pytest.mark.parametrize(
+    ("artifact", "lines", "path"),
+    [
+        ("ssh_config", ["mr-beta-server no hash"], "$.comment_before[0]"),
+        ("ssh_config", ["# mr-beta-server ok", "# two\nlines"], "$.comment_before[1]"),
+        ("ssh_config", ["# mr-beta-server ok", "# \u2028sep"], "$.comment_before[1]"),
+        ("ssh_config", ["# mr-beta-server " + "x" * 2000], "$.comment_before[0]"),
+        ("ssh_config", ["# mr-beta-server token=ghp_" + "a" * 36], "$.comment_before[0]"),
+        ("ssh_config", ["# mr-beta-server"] * (host_texts.MAX_COMMENT_LINES + 1), "$.comment_before"),
+        ("ssh_config", "# mr-beta-server", "$.comment_before"),
+        ("ssh_config", [7], "$.comment_before[0]"),
+        ("ssh_sudo", ["no hash"], "$.comment_before[0]"),
+        ("server_groups", ["# heading"], "$.comment_before"),
+        ("lock_registry", ["# not rendered"], "$.comment_before"),
+    ],
+)
+def test_bad_comments_are_refused_and_nothing_is_written(env, artifact, lines, path):
+    client, admin = env
+    before = _export(client)
+    r = _comment(client, "mr-beta-server", artifact, {"comment_before": lines, "source": OWNER})
+    assert r.status_code == 422, r.text
+    body = r.json()
+    assert body["error"] == "invalid-artifact-entry"
+    assert path in [i["path"] for i in body["issues"]]
+    assert "ghp_" not in r.text
+    assert _export(client) == before and _events(admin) == []
+
+
+def test_an_empty_comment_list_for_server_groups_is_accepted_as_a_no_op(env):
+    client, admin = env
+    r = _comment(client, "mr-beta-server", "server_groups", {"comment_before": [], "source": OWNER})
+    assert r.status_code == 200, r.text
+    assert _events(admin) == []
+
+
+def test_comment_refusals_for_source_artifact_and_entry(env):
+    client, admin = env
+    r = _comment(client, "mr-beta-server", "ssh_config", {"comment_before": ["# mr-beta x"]})
+    assert (r.status_code, r.json()["error"]) == (422, "invalid-artifact-entry")
+    r = _comment(client, "mr-beta-server", "llm_registry", {"comment_before": [], "source": OWNER})
+    assert (r.status_code, r.json()["error"]) == (422, "unknown-artifact")
+    r = _comment(
+        client, "mr-zeta-device", "ssh_config", {"comment_before": ["# mr-zeta-device"], "source": OWNER}
+    )
+    assert (r.status_code, r.json()["error"]) == (404, "artifact-entry-not-found")
+    r = _comment(client, "mr-nope", "ssh_config", {"comment_before": [], "source": OWNER})
+    assert (r.status_code, r.json()["error"]) == (404, "host-not-found")
+    body = {"comment_before": ["# mr-beta x"], "source": OWNER, "names": ["mr-beta-server"]}
+    assert _comment(client, "mr-beta-server", "ssh_config", body).status_code == 422
+    r = _comment(client, "mr-beta-server", "ssh_config", {"comment_before": [], "source": OWNER}, token=RO)
+    assert r.status_code == 403
+    assert _events(admin) == []
+
+
+# ---------------------------------------------------------------- the journal
+
+
+def test_host_text_events_cannot_be_forged_or_deleted(env):
+    client, admin = env
+    r = client.post(
+        "/v1/events", json={"host": "mr-beta-server", "kind": "host:text", "detail": {}}, headers=bearer(RW)
+    )
+    assert r.status_code == 422 and r.json()["error"] == "reserved-kind"
+    assert (
+        _vault(client, "mr-beta-server", {"cells": {"Access": "ssh key"}, "source": OWNER}).status_code == 200
+    )
+    event_id = admin.execute("SELECT id FROM event WHERE kind = 'host:text'").fetchone()[0]
+    r = client.delete(f"/v1/events/{event_id}", headers=bearer(RW))
+    assert r.status_code == 409 and r.json()["error"] == "reserved-kind"
+
+
+def test_the_event_kind_and_actions_can_never_name_a_host():
+    """B12:d2 without a migration: ':' is outside the host-name rule, so the new vocabulary words can never
+    be a host name or alias (msm_reserved_word stays as it is)."""
+    from msm_inventory import validate
+
+    for word in (host_texts.EVENT_KIND, *host_texts.EVENT_ACTIONS):
+        with pytest.raises(validate.ValidationError):
+            validate.check_host_name(word)
+
+
+def test_derived_columns_match_the_generator():
+    assert tuple(sg_gen.DEFAULT_COLUMNS) == host_texts.DEFAULT_COLUMNS
+    assert set(host_texts.DERIVED_COLUMNS) == {"Host", *sg_gen.SIZE_COLUMNS}

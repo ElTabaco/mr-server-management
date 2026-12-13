@@ -62,7 +62,8 @@ log = logging.getLogger("msm.resources")
 
 from msm_inventory.sources import SERVICE_FACTS  # noqa: E402 - one fact list (B12-F2 (4))
 
-RESERVED_EVENT_KINDS = ("migration", "llm-history", "llm-authorization", "rename")  # B8: written by endpoints
+# B8: written by endpoints; host:text = the journal of PATCH .../vault-row and PUT .../artifacts/{a} (#14)
+RESERVED_EVENT_KINDS = ("migration", "llm-history", "llm-authorization", "rename", "host:text")
 SETTING_KEY_RE = re.compile(r"[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+")
 READERS = {
     "groups": snapshot_io._groups,  # noqa: SLF001 - the export readers ARE the wire form
