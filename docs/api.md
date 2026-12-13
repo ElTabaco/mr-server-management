@@ -93,7 +93,11 @@ lines above the host in the SSH config and in ssh-sudo). `PUT`/`PATCH /v1/hosts/
   except the derived `Host`, `RAM` and `Disk`; `IP` / `User` hold the note after the derived value (P2-D5). A
   stored cell outside the columns can only be removed. A value is single-line markdown cell text (at most 2000
   characters, no `<!--` / `-->`), not blank, without leading or trailing whitespace (the parser strips cells, so
-  it would not round-trip), never secret-shaped.
+  it would not round-trip), never secret-shaped. Plain text and links only (SEC-3): no raw HTML tag, comment,
+  declaration or autolink (`<` followed by a letter, `/`, `!` or `?`), no image (`![` - a remote image would be
+  a tracker in the vault note) and no link target with a scheme other than `http(s):` / `mailto:`
+  (`[x](javascript:...)`); `<` / `>` as comparison signs (`RAM > 16 GB`) and `[text](url)` links stay. Cells
+  written by the owner and imported keep the import rule.
 - `PUT /v1/hosts/{name}/artifacts/{artifact}` `{"comment_before": ["# ...", ...], "source": ...}` replaces the
   comment lines of the host's EXISTING entry (`ssh_config`, `ssh_sudo`, `lock_registry`, `server_groups`;
   another name -> 422 `unknown-artifact`, no entry -> 404 `artifact-entry-not-found` - entries follow the access

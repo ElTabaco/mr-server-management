@@ -434,3 +434,36 @@ def test_every_validate_name_used_by_another_module_is_in_all():
     public = {name for name in used if hasattr(validate, name)}
     assert {"rename_ssh_host_comment", "SSH_SUDO_COMMENT_RE"} <= public
     assert sorted(public - set(validate.__all__)) == []
+
+
+@pytest.mark.parametrize(
+    ("value", "ok"),
+    [
+        ("ssh key, sudo via vault", True),
+        ("see [notes](Server-Groups.md#media) and [docs](https://example.org/x)", True),
+        ("RAM > 16 GB, disk < 2 TB", True),
+        ("a | b \\ c", True),
+        ("[mail](mailto:owner@example.org)", True),
+        ("<img src=x onerror=alert(1)>", False),
+        ("text </td> more", False),
+        ("a <b>bold</b>", False),
+        ("<!DOCTYPE x>", False),
+        ("<?xml x?>", False),
+        ("<https://example.org>", False),  # an autolink is a raw tag shape too
+        ("![tracker](https://example.org/p.png)", False),
+        ("![local](img.png)", False),
+        ("[x](javascript:alert(1))", False),
+        ("[x]( data:text/html,x)", False),
+        ("a <!-- b", False),
+    ],
+)
+def test_sec3_an_api_written_vault_cell_is_plain_text_and_links(value, ok):
+    """SEC-3 (issue #14 audit): a cell written through the API (PATCH .../vault-row) holds plain text and
+    links only - no raw HTML tag, no image (a remote image is a tracker in the owner's vault note), no link
+    with a scheme other than http(s) / mailto. Owner-written cells (import) keep check_markdown_cell."""
+    if ok:
+        assert validate.check_api_markdown_cell(value) == value
+    else:
+        with pytest.raises(validate.ValidationError) as exc:
+            validate.check_api_markdown_cell(value)
+        assert exc.value.kind == "markdown_cell" and value not in str(exc.value)

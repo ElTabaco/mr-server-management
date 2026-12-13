@@ -672,3 +672,30 @@ def test_a_host_without_a_server_groups_entry_can_still_remove_stale_cells(env):
     r = _vault(client, "mr-beta-server", {"cells": {col: None}, "source": OWNER})
     assert r.status_code == 200, r.text
     assert admin.execute("SELECT count(*) FROM vault_row WHERE host_id = %s", (hid,)).fetchone()[0] == 0
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "<img src=x onerror=alert(1)>",
+        "![t](https://example.org/p.png)",
+        "[x](javascript:alert(1))",
+        "a <b>c</b>",
+    ],
+)
+def test_sec3_active_markdown_in_a_cell_is_refused(env, value):
+    """SEC-3: an API-written vault cell is plain text and links (validate.check_api_markdown_cell)."""
+    client, admin = env
+    before = _export(client)
+    r = _vault(client, "mr-beta-server", {"cells": {"Access": value}, "source": OWNER})
+    assert r.status_code == 422 and r.json()["error"] == "invalid-vault-row", r.text
+    assert r.json()["issues"][0]["path"] == "$.cells.Access" and value not in r.text
+    assert _export(client) == before and _events(admin) == []
+
+
+def test_sec3_plain_text_and_links_are_still_written(env):
+    client, _ = env
+    value = "see [notes](Server-Groups.md#media), RAM > 16 GB"
+    r = _vault(client, "mr-beta-server", {"cells": {"Access": value}, "source": OWNER})
+    assert r.status_code == 200, r.text
+    assert _cells(client, "mr-beta-server")["Access"] == value

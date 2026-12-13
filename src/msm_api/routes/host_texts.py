@@ -4,12 +4,13 @@ with a required source and journaled.
 - PATCH /v1/hosts/{name}/vault-row {"cells": {<column>: text | null}, "source": ...} merges the cells of the
   host's vault_row (created when missing; null removes a cell). Setting a value needs a server_groups artifact
   entry (the generator renders only those rows; none -> 422, I14:r2); nulls alone remove stale cells of a host
-  without one (I14:r10). A column is one of the host group's vault
-  columns (DEFAULT_COLUMNS when the group names none) except the derived ones (DERIVED_COLUMNS: Host, RAM,
-  Disk - rendered from other facts, never from the cells); a stored cell outside them can only be removed.
-  A value is a markdown cell (validate.check_markdown_cell: single line, <= 2000 characters, no HTML comment
-  marker), not blank and without leading/trailing whitespace (the Server-Groups parser strips cells, so such a
-  value could not round-trip), never secret-shaped. At most MAX_CELLS cells per request.
+  without one (I14:r10). A column is one of the host group's vault columns (DEFAULT_COLUMNS when the group
+  names none) except the derived ones (DERIVED_COLUMNS: Host, RAM, Disk - rendered from other facts, never
+  from the cells); a stored cell outside them can only be removed.
+  A value is a markdown cell (validate.check_api_markdown_cell: single line, <= 2000 characters, no HTML
+  comment marker; SEC-3: plain text and links - no raw HTML tag, image or non-http(s) link), not blank and
+  without leading/trailing whitespace (the Server-Groups parser strips cells, so such a value could not
+  round-trip), never secret-shaped. At most MAX_CELLS cells per request.
 - PUT /v1/hosts/{name}/artifacts/{artifact} {"comment_before": [line, ...], "source": ...} replaces the
   comment lines of the host's EXISTING artifact entry (entries follow the access rule of the host routes;
   none is created here). Each line is a comment (validate.check_comment: '#' first, single line, <= 2000
@@ -159,7 +160,7 @@ def _cell_issues(cells: dict, writable: set[str]) -> list[dict]:
             issues.append(_issue(path, "structure", "text or null"))
             continue
         try:
-            v.check_markdown_cell(value)
+            v.check_api_markdown_cell(value)  # SEC-3: plain text and links only
         except v.ValidationError as exc:
             issues.append(_issue(path, exc.kind, exc.reason))
             continue

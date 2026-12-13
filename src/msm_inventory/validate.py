@@ -25,6 +25,7 @@ __all__ = [
     "ValidationError",
     "check",
     "check_alias",
+    "check_api_markdown_cell",
     "check_artifact_text",
     "check_attribute_key",
     "check_comment",
@@ -381,6 +382,24 @@ def check_markdown_cell(value: object) -> str:
     s = _single_line("markdown_cell", value)
     if "<!--" in s or "-->" in s:
         raise ValidationError("markdown_cell", "must not contain an HTML comment marker")
+    return s
+
+
+# SEC-3: active Markdown / HTML in a cell written through the API - a raw tag, comment, declaration or
+# autolink ('<' + letter, '/', '!' or '?'), an image ('![' - a remote image is a tracker in the owner's vault
+# note), a link target with a scheme other than http(s) / mailto ('](javascript:', '](data:').
+_ACTIVE_MARKDOWN_RE = re.compile(r"<[A-Za-z/!?]|!\[|\]\(\s*(?!https?:|mailto:)[A-Za-z][A-Za-z0-9+.-]*:")
+
+
+def check_api_markdown_cell(value: object) -> str:
+    """A vault cell written through the API (PATCH .../vault-row, SEC-3): check_markdown_cell, and plain
+    text and links only - no raw HTML tag, no image, no link with a scheme other than http(s) / mailto.
+    Owner-written cells (the import) keep check_markdown_cell."""
+    s = check_markdown_cell(value)
+    if _ACTIVE_MARKDOWN_RE.search(s):
+        raise ValidationError(
+            "markdown_cell", "plain text and links only (no HTML tag, no image, no non-http(s) link)"
+        )
     return s
 
 
