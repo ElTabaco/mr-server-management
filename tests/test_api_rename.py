@@ -315,3 +315,26 @@ def test_the_leading_name_of_the_hosts_own_ssh_comment_follows_the_rename(env):
         "SELECT comment_before FROM artifact_entry WHERE host_id = %s AND artifact = 'ssh_config'", (eid,)
     ).fetchone()[0]
     assert row == ["# mr-omega-device: example container host", "# mr-eta is also the jump to mr-eta-device"]
+
+
+@pytest.mark.parametrize(
+    "first", ["# mr-gamma-nas.lan storage", "# mr-gamma-nas-2 note", "# mr-gamma-nas: storage"]
+)
+def test_a_comment_written_through_the_api_still_renders_after_a_rename(env, first):
+    """REL-2 (issue #14 audit): any first line PUT .../artifacts/ssh_config accepts is rewritten by the rename
+    so the generated ssh config still re-parses (the old look-ahead left '.lan' / '-2' lines behind)."""
+    from msm_inventory.generators.ssh_config import render_ssh_config
+
+    client, admin = env
+    body = {"comment_before": [first, "# second line"], "source": "owner:2026-12-13"}
+    r = client.put("/v1/hosts/mr-gamma-nas/artifacts/ssh_config", json=body, headers=bearer(RW))
+    assert r.status_code == 200, r.text
+    render_ssh_config(_export(client))
+    r = _rename(client, "mr-gamma-nas", {"new_name": "mr-omega-nas", "secret_refs": "keep"})
+    assert r.status_code == 200, r.text
+    host = next(h for h in _export(client)["hosts"] if h["name"] == "mr-omega-nas")
+    assert host["artifacts"]["ssh_config"]["comment_before"] == [
+        first.replace("mr-gamma-nas", "mr-omega-nas"),
+        "# second line",
+    ]
+    assert "Host mr-omega-nas\n" in render_ssh_config(_export(client))

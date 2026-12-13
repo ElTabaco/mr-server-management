@@ -309,3 +309,43 @@ def test_issue14_ssh_sudo_comment_rule_equals_the_parser_round_trip(line, ok):
     except ParseError:
         round_trips = False
     assert round_trips is ok
+
+
+@pytest.mark.parametrize(
+    ("line", "names", "starts"),
+    [
+        ("# abc- note", ["abc-"], True),
+        ("# abc-x", ["abc-"], False),
+        ("# abc.", ["abc."], True),
+        ("# mr-gamma-nas.lan storage", ["mr-gamma-nas"], True),
+        ("# mr-gamma-nas-2 note", ["mr-gamma-nas"], True),
+        ("# mr-gamma-nas_2 note", ["mr-gamma-nas"], False),
+    ],
+)
+def test_issue14_ssh_host_comment_start_a_name_is_followed_by_a_non_word_character(line, names, starts):
+    """REL-2: the name is followed by the end or a non-word character - for every name shape (a name may
+    end in '-' or '.', where a regex word boundary means the opposite)."""
+    assert validate.is_ssh_host_comment_start(line, names) is starts
+
+
+RENAME_LINES = [
+    ("# mr-gamma-nas.lan storage", ["mr-gamma-nas"]),
+    ("# mr-gamma-nas-2 note", ["mr-gamma-nas"]),
+    ("# mr-gamma-nas: storage", ["mr-gamma-nas"]),
+    ("# mr-gamma-nas", ["mr-gamma-nas"]),
+    ("# abc- note", ["abc-"]),
+    ("# gamma.x y", ["mr-gamma-nas", "gamma"]),
+]
+
+
+@pytest.mark.parametrize(("line", "names"), RENAME_LINES)
+@pytest.mark.parametrize("new", ["mr-omega", "mr-omega-", "mr-omega.", "o"])
+def test_issue14_a_host_comment_start_still_starts_the_comment_after_a_rename(line, names, new):
+    """REL-2: the rename rewrite (validate.rename_ssh_host_comment, used by POST .../rename) keeps every
+    accepted first line attributable to the renamed host, so `inventory generate` never refuses it."""
+    assert validate.is_ssh_host_comment_start(line, names)
+    for old in names:
+        tokens = {old: new}
+        renamed = validate.rename_ssh_host_comment(line, tokens)
+        assert validate.is_ssh_host_comment_start(renamed, [tokens.get(n, n) for n in names]), renamed
+    assert validate.rename_ssh_host_comment("# other text", {"mr-gamma-nas": new}) == "# other text"

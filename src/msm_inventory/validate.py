@@ -10,7 +10,7 @@ import ipaddress
 import json
 import math
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 
 __all__ = [
     "KINDS",
@@ -301,14 +301,32 @@ def check_ssh_sudo_comment(value: object) -> str:
     return s
 
 
+def _ssh_host_comment_lead(names: Iterable[str]) -> re.Pattern[str]:
+    """`# <one of NAMES>` + the end or a non-word character, at the start of a line (match()). Longest name
+    first, so a rename rewrites the whole name. Not `\\b`: a name may end in '-' or '.', where a word
+    boundary means the opposite (REL-2)."""
+    alternation = "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True))
+    return re.compile(r"# (" + alternation + r")(?!\w)")
+
+
 def is_ssh_host_comment_start(line: str, names: list[str]) -> bool:
     """The SSH config comment split rule (parsers/ssh_config): a host's comment run starts at the first line
-    `# <one of its Host patterns>` followed by a word boundary. Shared with the API's comment_before write
-    (issue #14) so a stored comment always re-parses to its host. The patterns are escaped literals (no
-    backtracking beyond the alternation); no names -> False."""
+    `# <one of its Host patterns>` followed by the end or a non-word character. Shared with the API's
+    comment_before write (issue #14) so a stored comment always re-parses to its host, and with the rename
+    (rename_ssh_host_comment), which keeps such a line a start for the new name. The patterns are escaped
+    literals (no backtracking beyond the alternation); no names -> False."""
     if not names:
         return False
-    return re.match(r"# (" + "|".join(re.escape(n) for n in names) + r")\b", line) is not None
+    return _ssh_host_comment_lead(names).match(line) is not None
+
+
+def rename_ssh_host_comment(line: str, tokens: dict[str, str]) -> str:
+    """T59B / REL-2: rewrite the leading `# <old>` of a host's ssh_config comment line to `# <new>` (TOKENS:
+    old -> new name/alias) by the split rule above; the rest of the line stays free text. A line that
+    starts the host's comment for an old name starts it for the new name: the character after the name is
+    unchanged and still a non-word character or the end."""
+    m = _ssh_host_comment_lead(tokens).match(line) if tokens else None
+    return line if m is None else "# " + tokens[m.group(1)] + line[m.end() :]
 
 
 SSH_DEFAULTS_LINE_RE = re.compile(r"    ([A-Za-z]+) ([^ ]+)")

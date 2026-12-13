@@ -19,7 +19,8 @@ Layout (blank line = exactly one empty line between blocks; two in a row -> Pars
     <blank> ...
 
 Comment split rule: in a comment run directly above a `Host` line, the host's comment starts at the first
-line matching `^# (<name>|<alias>)\\b` (any of the Host patterns); lines before it belong to the group comment
+line matching `^# (<name>|<alias>)(?!\\w)` (any of the Host patterns; validate.is_ssh_host_comment_start,
+also used by the API write and the rename); lines before it belong to the group comment
 when the run directly follows the group header, otherwise they cannot be attributed and the file is refused
 (they would be lost by a regeneration). Every message names the rule, never the value.
 """

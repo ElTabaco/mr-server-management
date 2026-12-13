@@ -191,15 +191,14 @@ def _rename(conn, name: str, new_name: str, aliases: dict, decision: str | None,
             )
             count("artifact_entry", 1)
     # T59B: the ssh_config parser attributes a host comment by its leading `# <name|alias>`; the leading old
-    # token of the host's OWN ssh_config comment lines follows the rename (the rest stays free text)
-    lead = re.compile(
-        r"^# (" + "|".join(map(re.escape, sorted(tokens, key=len, reverse=True))) + r")(?![A-Za-z0-9._-])"
-    )
+    # token of the host's OWN ssh_config comment lines follows the rename (the rest stays free text). REL-2:
+    # the rewrite uses the parser's split rule (validate.rename_ssh_host_comment), so every line the parser
+    # (and PUT .../artifacts/ssh_config) attributes to the host is rewritten.
     row = conn.execute(
         "SELECT comment_before FROM artifact_entry WHERE host_id = %s AND artifact = 'ssh_config'", (hid,)
     ).fetchone()
     if row is not None:
-        new_comment = [lead.sub(lambda m: "# " + tokens[m.group(1)], line, count=1) for line in row[0]]
+        new_comment = [v.rename_ssh_host_comment(line, tokens) for line in row[0]]
         if new_comment != row[0]:
             conn.execute(
                 "UPDATE artifact_entry SET comment_before = %s"
