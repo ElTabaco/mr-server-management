@@ -525,3 +525,68 @@ def test_the_artifacts_match_the_snapshot_contract():
 
     assert host_texts.ARTIFACTS == snapshot.ARTIFACTS
     assert set(host_texts.COMMENTED) <= set(host_texts.ARTIFACTS)
+
+
+# ---------------------------------------------------------------- I14:r3 round trips with host:text events
+
+
+def _with_host_text_events(client) -> None:
+    lines = ["# mr-beta-server: model B", "# key auth only"]
+    for r in (
+        _comment(client, "mr-beta-server", "ssh_config", {"comment_before": lines, "source": OWNER}),
+        _comment(client, "mr-beta", "ssh_sudo", {"comment_before": ["#", "# b"], "source": OWNER}),
+        _vault(client, "mr-zeta-device", {"cells": {"Access": "console"}, "source": OWNER}),
+    ):
+        assert r.status_code == 200, r.text
+
+
+def test_the_journal_event_carries_the_write_time(env):
+    client, admin = env
+    _with_host_text_events(client)
+    events = _events(admin)
+    assert len(events) == 3
+    for _h, _a, detail, _s in events:
+        assert detail["at"].endswith("Z") and detail["at"][:4].isdigit()
+        assert detail["at"] != OWNER["at"]  # the write time, not the source time
+
+
+def test_export_validate_and_replace_import_keep_host_text_events(env):
+    """I14:r3 (b): export -> snapshot.validate -> POST /v1/import/initial?replace=true -> equal export, and
+    the import diff of the export shows no drift."""
+    from msm_inventory import snapshot
+
+    client, _admin = env
+    _with_host_text_events(client)
+    doc = _export(client)
+    assert sum(e["kind"] == "host:text" for h in doc["hosts"] for e in h["events"]) == 3
+    assert snapshot.validate(doc) == []
+    r = client.post("/v1/import/initial?replace=true", json=doc, headers=bearer(RW))
+    assert r.status_code == 200, r.text
+    assert snapshot.normalize(_export(client)) == snapshot.normalize(doc)
+    r = client.post("/v1/import/diff", json=doc, headers=bearer(RW))
+    assert r.status_code == 200 and r.json() == {"drift": []}
+    render_ssh_config(_export(client))
+    render_ssh_sudo(SUDO_TEMPLATE, _export(client))
+
+
+def test_rename_and_delete_of_a_host_with_host_text_events(env):
+    """I14:r3 (d): the events follow the host through a rename; the generated files still render; a delete
+    removes the host with its events."""
+    client, admin = env
+    _with_host_text_events(client)
+    r = client.post(
+        "/v1/hosts/mr-zeta-device/rename",
+        json={"new_name": "mr-kappa-device", "secret_refs": "keep"},
+        headers=bearer(RW),
+    )
+    assert r.status_code == 200, r.text
+    assert [h for h, _a, _d, _s in _events(admin)].count("mr-kappa-device") == 1
+    host = _host(_export(client), "mr-kappa-device")
+    assert sorted(e["kind"] for e in host["events"]) == ["host:text", "rename"]
+    render_ssh_config(_export(client))
+    sg_gen.render_server_groups(_export(client), SG_GENERATED)
+    r = client.delete("/v1/hosts/mr-kappa-device", headers=bearer(RW))
+    assert r.status_code in (200, 204), r.text
+    assert all(h != "mr-kappa-device" for h, _a, _d, _s in _events(admin))
+    assert len(_events(admin)) == 2
+    render_ssh_config(_export(client))
