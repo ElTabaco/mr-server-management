@@ -102,8 +102,10 @@ def _lock_host(conn, name: str) -> tuple[int, str]:
     if found is None:
         raise _Refused(404, "host-not-found")
     hid = found[0]
-    current = conn.execute("SELECT name FROM host WHERE id = %s FOR UPDATE", (hid,)).fetchone()[0]
-    return hid, current
+    row = conn.execute("SELECT name FROM host WHERE id = %s FOR UPDATE", (hid,)).fetchone()
+    if row is None:  # REL-3: deleted between resolve and the row lock
+        raise _Refused(404, "host-not-found")
+    return hid, row[0]
 
 
 def _host(conn, name: str) -> dict:

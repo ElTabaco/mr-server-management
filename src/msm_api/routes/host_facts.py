@@ -157,7 +157,10 @@ def put_facts(request: Request, name: str, body: dict = Body(...)):  # noqa: B00
             if found is None:
                 raise _Refused(404, "host-not-found")
             hid = found[0]
-            current = conn.execute("SELECT name FROM host WHERE id = %s FOR UPDATE", (hid,)).fetchone()[0]
+            locked = conn.execute("SELECT name FROM host WHERE id = %s FOR UPDATE", (hid,)).fetchone()
+            if locked is None:  # REL-3: deleted between resolve and the row lock
+                raise _Refused(404, "host-not-found")
+            current = locked[0]
             old = _host(conn, current) or {}
             for key, (table, cols, ints) in TABLES.items():
                 if key in body:

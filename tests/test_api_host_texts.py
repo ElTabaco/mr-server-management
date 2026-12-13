@@ -480,3 +480,22 @@ def test_the_event_kind_and_actions_can_never_name_a_host():
 def test_derived_columns_match_the_generator():
     assert tuple(sg_gen.DEFAULT_COLUMNS) == host_texts.DEFAULT_COLUMNS
     assert set(host_texts.DERIVED_COLUMNS) == {"Host", *sg_gen.SIZE_COLUMNS}
+
+
+# ---------------------------------------------------------------- races, missing entries
+
+
+@pytest.mark.parametrize("route", ["vault", "comment"])
+def test_a_host_deleted_between_resolve_and_lock_is_404(env, monkeypatch, route):
+    """I14:r6 / REL-3: mentions.resolve found the host, the row lock finds none (deleted in between) ->
+    404 host-not-found, not a 500."""
+    from msm_api import mentions
+
+    client, admin = env
+    monkeypatch.setattr(mentions, "resolve", lambda conn, term: (987654321, term))
+    if route == "vault":
+        r = _vault(client, "mr-beta-server", {"cells": {"Access": "x"}, "source": OWNER})
+    else:
+        r = _comment(client, "mr-beta-server", "ssh_config", {"comment_before": [], "source": OWNER})
+    assert (r.status_code, r.json()["error"]) == (404, "host-not-found")
+    assert _events(admin) == []

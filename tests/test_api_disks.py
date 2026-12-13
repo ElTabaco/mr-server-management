@@ -247,3 +247,15 @@ def test_a_disk_model_naming_a_host_is_a_mention_and_a_rename_followup(env):
     )
     assert r.status_code == 200, r.text
     assert any(x.get("table") == "disk" and x.get("field") == "model" for x in r.json()["followups"])
+
+
+def test_a_host_deleted_between_resolve_and_lock_is_404(env, monkeypatch):
+    """REL-3 (issue #14 audit): the row lock finds no host (deleted after resolve) -> 404, not 500."""
+    from msm_api import mentions
+
+    client, _admin = env
+    before = _export(client)
+    monkeypatch.setattr(mentions, "resolve", lambda conn, term: (987654321, term))
+    r = _put(client, GAMMA, {"disks": []})
+    assert (r.status_code, r.json()["error"]) == (404, "host-not-found")
+    assert _export(client) == before
