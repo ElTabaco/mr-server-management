@@ -404,8 +404,9 @@ def test_an_alias_only_rename_keeps_a_comment_that_starts_with_the_unchanged_nam
 def test_a_comment_naming_an_unchanged_longer_pattern_is_kept_and_still_renders(
     env, aliases, names, rename, comment
 ):
-    """I14:r8 (b) / REL-5: the lead is matched over the entry's old names (longest first); a renamed name that
-    is only a prefix of the pattern the line starts with leaves the line alone, and generation still works."""
+    """I14:r8 (b) / REL-5: the lead is matched over the entry's old Host patterns (longest first); a renamed
+    name that is only a prefix of the pattern the line starts with leaves the line alone, and generation still
+    works."""
     from msm_inventory.generators.ssh_config import render_ssh_config
 
     client, admin = env
@@ -415,3 +416,107 @@ def test_a_comment_naming_an_unchanged_longer_pattern_is_kept_and_still_renders(
     assert r.status_code == 200, r.text
     assert _ssh_comment(admin, rename["new_name"]) == comment
     render_ssh_config(_export(client))
+
+
+@pytest.mark.parametrize(
+    ("aliases", "names", "rename", "comment", "after"),
+    [
+        # I14:r13 (E): mr-eta-device is no Host pattern of its imported entry; alias/pattern mr-eta -> eta
+        (
+            ["mr-eta"],
+            ["mr-eta", "192.0.2.50"],
+            {"new_name": "mr-eta-device", "aliases": {"mr-eta": "eta"}, "secret_refs": "keep"},
+            ["# mr-eta-device: example container host"],
+            ["# eta-device: example container host"],
+        ),
+        # I14:r13 (F): the host name (no pattern) is renamed, the pattern mr-eta is kept -> line unchanged
+        (
+            ["mr-eta"],
+            ["mr-eta", "192.0.2.50"],
+            {"new_name": "mr-zeta-box", "secret_refs": "keep"},
+            ["# mr-eta-device: example container host"],
+            ["# mr-eta-device: example container host"],
+        ),
+        # REL-7 reverse: a renamed alias mr-eta-box is no pattern and extends the kept pattern mr-eta
+        (
+            ["mr-eta", "mr-eta-box"],
+            ["mr-eta", "192.0.2.50"],
+            {"new_name": "mr-eta-device", "aliases": {"mr-eta-box": "store"}, "secret_refs": "keep"},
+            ["# mr-eta-box note"],
+            ["# mr-eta-box note"],
+        ),
+    ],
+)
+def test_the_comment_lead_follows_only_a_renamed_host_pattern_and_still_renders(
+    env, aliases, names, rename, comment, after
+):
+    """I14:r13 / REL-7: the rename matches the comment lead over the entry's OLD Host patterns only - the
+    parser's and PUT .../artifacts/ssh_config's own set - so a host name or alias that is no pattern never
+    decides, and `inventory generate` still renders the file."""
+    from msm_inventory.generators.ssh_config import render_ssh_config
+
+    client, admin = env
+    _set_ssh_entry(admin, "mr-eta-device", aliases, names, comment)
+    render_ssh_config(_export(client))
+    r = _rename(client, "mr-eta-device", rename)
+    assert r.status_code == 200, r.text
+    assert _ssh_comment(admin, rename["new_name"]) == after
+    render_ssh_config(_export(client))
+
+
+def _fresh_name(rnd, taken: set) -> str:
+    """A name not in TAKEN; half of them extend a taken name with '-', '.' or '_' (the shapes REL-7 needs)."""
+    pieces, seps = ["nas", "eta", "a", "b2", "x", "lan", "0"], ["-", ".", "_", ""]
+    while True:
+        if taken and rnd.random() < 0.5 and max(map(len, taken)) < 40:
+            name = rnd.choice(sorted(taken)).rstrip("-.") + rnd.choice(["-", ".", "_"]) + rnd.choice(pieces)
+        else:
+            name = "q" + rnd.choice(pieces)
+        for _ in range(rnd.randint(0, 2)):
+            name += rnd.choice(seps) + rnd.choice(pieces)
+        name += rnd.choice(["", "", "-", "."])
+        if name not in taken:
+            taken.add(name)
+            return name
+
+
+def test_property_an_accepted_and_rendering_comment_still_renders_after_any_rename(env):
+    """I14:r13 / REL-7 property through the real route (seeded, bounded): for a chain of renames of one host
+    with generated aliases, imported Host patterns that may omit or extend its names, and a first comment
+    line the API rule accepts and the generator renders, the file still renders after the rename."""
+    import random
+
+    from msm_inventory import validate
+    from msm_inventory.generators.ssh_config import render_ssh_config
+
+    client, admin = env
+    rnd = random.Random(1413)
+    name, steps = "mr-gamma-nas", 0
+    tails = ["", " x", ": note", ".lan y", "-2 z", "_x", "-", ".", "-box q", "2"]
+    while steps < 60:
+        taken = {name}
+        aliases = [_fresh_name(rnd, taken) for _ in range(rnd.randint(0, 3))]
+        own = [name, *aliases]
+        patterns = [n for n in own if rnd.random() < 0.6] or [rnd.choice(own)]
+        extra = [_fresh_name(rnd, taken) for _ in range(rnd.randint(0, 1))]
+        patterns = list(dict.fromkeys([*patterns, *extra]))
+        line = "# " + rnd.choice([*own, *patterns]) + rnd.choice(tails)
+        if not validate.is_ssh_host_comment_start(line, patterns):
+            continue
+        steps += 1
+        _set_ssh_entry(admin, name, aliases, patterns, [line])
+        render_ssh_config(_export(client))
+        renamed = [n for n in own if rnd.random() < 0.5] or [name]
+        tokens = {old: _fresh_name(rnd, taken) for old in renamed}
+        body = {
+            "new_name": tokens.get(name, name),
+            "aliases": {a: tokens[a] for a in aliases if a in tokens},
+            "secret_refs": "keep",
+        }
+        r = _rename(client, name, body)
+        assert r.status_code == 200, (body, r.text)
+        name = body["new_name"]
+        try:
+            render_ssh_config(_export(client))
+        except Exception as exc:  # pragma: no cover - the assertion message names the case
+            raise AssertionError((line, own, patterns, tokens, _ssh_comment(admin, name))) from exc

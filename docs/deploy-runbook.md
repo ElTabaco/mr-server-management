@@ -326,9 +326,10 @@ Same steps 1-9 (no migration: step 4 recreates the API pod only); what is specif
   kinds stay readable.
 - Shared rules in `validate`: `is_ssh_host_comment_start` / `rename_ssh_host_comment` (the SSH config comment
   split rule: `# <name>` followed by the end or a non-word character - for names ending in a letter or digit
-  the same as before; the rename rewrites a line's leading name when that name - matched over all of the entry's
-  old names, longest first - is itself renamed, e.g. `# host.lan ...` for a rename of `host`, but not
-  `# host.lan ...` while `host.lan` is a kept pattern)
+  the same as before; the rename rewrites a line's leading pattern when that pattern - matched over the entry's
+  old Host patterns only, longest first, the parser's own set - is itself renamed, e.g. `# host.lan ...` for a
+  rename of the pattern `host`, but not `# host.lan ...` while `host.lan` is a kept pattern, and never because
+  of a host name or alias that is no Host pattern of an imported entry)
   and `check_ssh_sudo_comment` (`#` or `# text` without trailing whitespace - what the ssh-sudo parser
   stores; the generator and `snapshot.validate` apply it too, so an import with another ssh_sudo comment line
   is refused instead of breaking `inventory generate`).

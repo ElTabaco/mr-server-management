@@ -352,9 +352,9 @@ def test_issue14_a_host_comment_start_still_starts_the_comment_after_a_rename(li
 
 
 @pytest.mark.parametrize(
-    ("line", "tokens", "names", "renamed"),
+    ("line", "tokens", "patterns", "renamed"),
     [
-        # the matching name itself is renamed -> rewritten (REL-2 cases)
+        # the matching pattern itself is renamed -> rewritten (REL-2 cases)
         (
             "# mr-gamma-nas.lan storage",
             {"mr-gamma-nas": "mr-omega-nas"},
@@ -374,14 +374,14 @@ def test_issue14_a_host_comment_start_still_starts_the_comment_after_a_rename(li
             "# mr-omega-nas: storage",
         ),
         ("# mr-eta x", {"mr-eta": "eta"}, ["mr-eta-device", "mr-eta"], "# eta x"),
-        # r8 (a): an alias-only rename; the line starts with the UNCHANGED longer name -> unchanged
+        # r8 (a): an alias-only rename; the line starts with the UNCHANGED longer pattern -> unchanged
         (
             "# mr-eta-device: example container host",
             {"mr-eta": "eta"},
             ["mr-eta-device", "mr-eta", "192.0.2.50"],
             "# mr-eta-device: example container host",
         ),
-        # r8 (b): a kept alias extends the renamed name -> unchanged
+        # r8 (b): a kept alias pattern extends the renamed name -> unchanged
         (
             "# mr-gamma-nas.lan storage",
             {"mr-gamma-nas": "mr-omega-nas"},
@@ -392,31 +392,118 @@ def test_issue14_a_host_comment_start_still_starts_the_comment_after_a_rename(li
         (
             "# mr-gamma-nas.lan storage",
             {"mr-gamma-nas": "mr-gamma-store"},
-            ["mr-gamma-nas.lan", "192.0.2.30", "mr-gamma-nas"],
+            ["mr-gamma-nas.lan", "192.0.2.30"],
             "# mr-gamma-nas.lan storage",
         ),
-        # REL-5 (2): alias 'nas' renamed, pattern 'nas.lan' kept -> unchanged
+        # REL-5 (2): alias 'nas' (no pattern) renamed, pattern 'nas.lan' kept -> unchanged
         (
             "# nas.lan storage box",
             {"nas": "store"},
-            ["nas.lan", "mr-gamma-nas", "nas"],
+            ["nas.lan", "mr-gamma-nas"],
             "# nas.lan storage box",
         ),
-        # both renamed: the longest matching name decides
+        # both renamed: the longest matching pattern decides
         (
             "# mr-eta-device: x",
             {"mr-eta": "eta", "mr-eta-device": "mr-omega"},
             ["mr-eta-device", "mr-eta"],
             "# mr-omega: x",
         ),
+        # I14:r13 (E): host mr-eta-device (no pattern), alias/pattern mr-eta -> eta: the pattern decides
+        (
+            "# mr-eta-device: example container host",
+            {"mr-eta": "eta"},
+            ["mr-eta", "192.0.2.50"],
+            "# eta-device: example container host",
+        ),
+        # I14:r13 (F): the host name mr-eta-device (no pattern) is renamed; the pattern mr-eta is kept
+        (
+            "# mr-eta-device: example container host",
+            {"mr-eta-device": "mr-zeta-box"},
+            ["mr-eta", "192.0.2.50"],
+            "# mr-eta-device: example container host",
+        ),
+        # REL-7 V1: host mr-gamma-nas.lan (no pattern), alias/pattern mr-gamma-nas renamed
+        (
+            "# mr-gamma-nas.lan storage",
+            {"mr-gamma-nas": "mr-gamma-store"},
+            ["mr-gamma-nas", "192.0.2.30"],
+            "# mr-gamma-store.lan storage",
+        ),
+        # REL-7 V2: aliases nas + nas.lan, patterns nas + IP, 'nas' renamed
+        ("# nas.lan storage box", {"nas": "store"}, ["nas", "192.0.2.30"], "# store.lan storage box"),
+        # REL-7 V3: kept alias mr-gamma-nas-2 is no pattern; the host name (a pattern) is renamed
+        (
+            "# mr-gamma-nas-2 second NIC note",
+            {"mr-gamma-nas": "mr-gamma-store"},
+            ["mr-gamma-nas", "192.0.2.30"],
+            "# mr-gamma-store-2 second NIC note",
+        ),
+        # REL-7 reverse: a renamed alias nas-box is no pattern and extends the kept pattern nas
+        ("# nas-box x", {"nas-box": "store"}, ["nas", "192.0.2.30"], "# nas-box x"),
     ],
 )
-def test_issue14_rename_rewrites_only_a_lead_that_is_itself_a_renamed_name(line, tokens, names, renamed):
-    """I14:r8 / REL-5: the lead is matched over ALL of the entry's old names (longest first, the parser's
-    split rule) and rewritten only when that name is itself renamed - never a prefix of an unchanged name."""
-    assert validate.rename_ssh_host_comment(line, tokens, names) == renamed
-    new_names = [tokens.get(n, n) for n in names]
-    assert validate.is_ssh_host_comment_start(renamed, new_names)
+def test_issue14_rename_rewrites_only_a_lead_that_is_itself_a_renamed_pattern(
+    line, tokens, patterns, renamed
+):
+    """I14:r8 / REL-5 / I14:r13 / REL-7: the lead is matched over the entry's OLD Host patterns only (longest
+    first, the parser's split rule) and rewritten only when that pattern is itself renamed - never by a host
+    name or alias that is no pattern, never a prefix of an unchanged pattern."""
+    assert validate.is_ssh_host_comment_start(line, patterns)
+    assert validate.rename_ssh_host_comment(line, tokens, patterns) == renamed
+    new_patterns = list(dict.fromkeys(tokens.get(p, p) for p in patterns))
+    assert validate.is_ssh_host_comment_start(renamed, new_patterns)
+
+
+_PIECES = ["nas", "mr", "eta", "a", "b2", "x", "lan", "0"]
+_SEPARATORS = ["-", ".", "_", ""]
+_TAILS = ["", " x", ": note", ".lan y", "-2 z", "_x", "x", "-", ".", "-box q", "/p", "2"]
+
+
+def _random_name(rnd) -> str:
+    parts = [rnd.choice(_PIECES) for _ in range(rnd.randint(1, 3))]
+    name = parts[0]
+    for part in parts[1:]:
+        name += rnd.choice(_SEPARATORS) + part
+    return name + rnd.choice(["", "", "", "-", "."])
+
+
+def _random_rename_case(rnd):
+    """Host name, aliases, the entry's Host patterns (an import may omit any name or add other patterns),
+    the rename tokens (old -> new, only the host name and aliases) and a first comment line."""
+    pool = list(dict.fromkeys(_random_name(rnd) for _ in range(rnd.randint(2, 6))))
+    name, aliases = pool[0], pool[1:]
+    patterns = [n for n in pool if rnd.random() < 0.6] or [rnd.choice(pool)]
+    patterns += [_random_name(rnd) for _ in range(rnd.randint(0, 2))]
+    patterns = list(dict.fromkeys(patterns))
+    renamed = [n for n in pool if rnd.random() < 0.5] or [name]
+    tokens = {old: _random_name(rnd) for old in renamed}
+    tokens = {o: n for o, n in tokens.items() if o != n}
+    lead = rnd.choice([*pool, *patterns, *tokens.values(), _random_name(rnd)])
+    return name, aliases, patterns, tokens, "# " + lead + rnd.choice(_TAILS)
+
+
+def test_issue14_property_an_accepted_first_line_is_still_accepted_after_any_rename():
+    """I14:r13 / REL-7 property (seeded, bounded): for generated name sets (host name and aliases that may or
+    may not be Host patterns, extra patterns, names ending in '-' or '.') and first lines, a line the API /
+    parser accepts before a rename is accepted after it for the renamed patterns, and it is rewritten only
+    when its matched pattern is itself renamed."""
+    import random
+
+    rnd = random.Random(1413)
+    accepted = 0
+    for _ in range(20000):
+        _name, _aliases, patterns, tokens, line = _random_rename_case(rnd)
+        if not validate.is_ssh_host_comment_start(line, patterns):
+            continue
+        accepted += 1
+        after = validate.rename_ssh_host_comment(line, tokens, patterns)
+        new_patterns = list(dict.fromkeys(tokens.get(p, p) for p in patterns))
+        assert validate.is_ssh_host_comment_start(after, new_patterns), (line, patterns, tokens, after)
+        longest_first = sorted(patterns, key=len, reverse=True)
+        lead = next(p for p in longest_first if validate.is_ssh_host_comment_start(line, [p]))
+        assert (after != line) == (lead in tokens and tokens[lead] != lead), (line, patterns, tokens, after)
+    assert accepted > 5000
 
 
 def test_every_validate_name_used_by_another_module_is_in_all():

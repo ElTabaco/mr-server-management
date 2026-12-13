@@ -104,9 +104,12 @@ lines above the host in the SSH config and in ssh-sudo). `PUT`/`PATCH /v1/hosts/
   rule of the host routes). At most 50 lines, each starting with `#`, single line, at most 2000 characters, never
   secret-shaped. `ssh_config`: the first line names one of the entry's Host patterns (`# <name-or-alias> ...` -
   the parser's split rule: the name is followed by the end or a non-word character; any other first line would
-  make `inventory generate` refuse the file; a rename rewrites that leading name when it is itself a renamed
-  name or alias - the lead is matched over all of the entry's old names, longest first, so `# mr-eta-device ...`
-  stays when only the alias `mr-eta` is renamed, and `# nas.lan ...` stays when only `nas` is renamed).
+  make `inventory generate` refuse the file; a rename rewrites that leading pattern when it is itself a renamed
+  name or alias - the lead is matched over the entry's old Host patterns only, longest first, the same set the
+  parser and this route use - so `# mr-eta-device ...` stays when only the alias `mr-eta` is renamed while
+  `mr-eta-device` is a pattern, `# nas.lan ...` stays when only `nas` is renamed while `nas.lan` is a pattern,
+  and a host name or alias that is no Host pattern never decides: a line that starts the host's comment before
+  a rename starts it after).
   `ssh_sudo`: every line is `#` alone or `# text` without trailing whitespace (`#x`, `##`, `# a ` are refused -
   the ssh-sudo parser stores the line stripped, so they would not round-trip). `server_groups` (a `#` line is a
   Markdown heading) and `lock_registry` (renders no host comment) take only `[]`. `[]` clears.
