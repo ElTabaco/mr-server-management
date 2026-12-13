@@ -699,6 +699,11 @@ def test_a_host_without_a_server_groups_entry_can_still_remove_stale_cells(env):
         "[x](file&colon;///etc/hosts)",
         "[x](obsidian&colon;//open?vault=v)",
         "[x](JavaScript:alert(1))",
+        # audit SEC-3 (cycle 4): Unicode white space / zero-width characters before the scheme
+        "[x](\u00a0javascript:alert(1))",
+        "[x](&nbsp;obsidian://x)",
+        "[x](\u3000smb://x)",
+        "[x](&#xFEFF;&nbsp;javascript:alert(1))",
     ],
 )
 def test_sec3_active_markdown_in_a_cell_is_refused(env, value):

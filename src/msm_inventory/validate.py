@@ -393,10 +393,16 @@ def check_markdown_cell(value: object) -> str:
 # the owner's vault note). Link targets are judged by _link_target_refused.
 _ACTIVE_MARKDOWN_RE = re.compile(r"<[A-Za-z/!?]|!\[")
 _LINK_TARGET_RE = re.compile(r"\]\(")
-# after '](': what a browser drops in front of a URL (C0 controls, spaces) and CommonMark's pointy '<',
-# then the target's head up to the first character that ends a scheme candidate; group 2 is ':' / '&' when
-# one ends it. The two classes are disjoint (no backtracking).
-_TARGET_HEAD_RE = re.compile(r"[\x00-\x20<]*([^\x00-\x20/?#:&()\[\]<>\s\"']*)([:&]?)")
+# after '](': what a renderer or browser drops in front of a URL - C0 controls, all Unicode white space (\s on
+# str patterns: U+00A0, U+1680, U+2000-U+200A, U+2028, U+202F, U+205F, U+3000, ...; also from '&nbsp;' after
+# decoding) and the zero-width characters U+200B-U+200D, U+2060, U+FEFF (audit SEC-3, cycle 4) - and
+# CommonMark's pointy '<', then the target's head up to the first character that ends a scheme candidate;
+# group 2 is ':' / '&' when one ends it. The prefix is greedy and everything after it always matches, so the
+# zero-width characters both classes hold never cause backtracking (a zero-width character inside a head still
+# makes it no scheme name: refused).
+_TARGET_HEAD_RE = re.compile(
+    r"[\x00-\x20<\s\u200b-\u200d\u2060\ufeff]*([^\x00-\x20/?#:&()\[\]<>\s\"']*)([:&]?)"
+)
 _SCHEME_NAME_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*")
 _ALLOWED_SCHEMES = frozenset({"http", "https", "mailto"})
 _UNESCAPE_ROUNDS = 8

@@ -597,6 +597,59 @@ def test_sec3_a_link_target_is_judged_after_decoding_character_references(value)
     assert exc.value.kind == "markdown_cell" and value not in str(exc.value)
 
 
+SEC3_WHITESPACE_BEFORE_SCHEME = [
+    # audit SEC-3 (cycle 4): Unicode white space in front of the scheme - literal or as a character
+    # reference - is dropped by renderers and browsers like an ASCII space, so the scheme behind it is judged
+    "[x](\u00a0javascript:alert(1))",
+    "[x](&nbsp;obsidian://x)",
+    "[x](\u3000smb://x)",
+    "[x](\u3000obsidian://open?vault=v)",
+    "[x](&nbsp;javascript:alert(1))",
+    "[x](&#x2028;obsidian://open)",
+    "[x](&emsp;smb://evil.example/share)",
+    "[x](\u1680javascript:alert(1))",
+    "[x](\u2000javascript:alert(1))",
+    "[x](\u2003javascript:alert(1))",
+    "[x](\u2009javascript:alert(1))",
+    "[x](\u202fjavascript:alert(1))",
+    "[x](\u205fjavascript:alert(1))",
+    # zero-width characters in front of the scheme (only as a character reference: the literal characters are
+    # refused by the single-line check before the link rule)
+    "[x](&#x200B;javascript:alert(1))",
+    "[x](&zwnj;obsidian://x)",
+    "[x](&zwj;smb://x)",
+    "[x](&NoBreak;javascript:alert(1))",
+    "[x](&#xFEFF;javascript:alert(1))",
+    "[x](&#xFEFF;&nbsp;javascript:alert(1))",
+    "[x](&#xFEFF;\u00a0 &nbsp;javascript:alert(1))",
+    "[x](<\u00a0javascript:alert(1)>)",
+]
+
+
+@pytest.mark.parametrize("value", SEC3_WHITESPACE_BEFORE_SCHEME)
+def test_sec3_unicode_white_space_before_the_scheme_does_not_hide_it(value):
+    """audit SEC-3 (cycle 4): the skipped prefix of a link target holds all Unicode white space (also from a
+    character reference such as '&nbsp;') and the zero-width characters, so the scheme behind it is judged."""
+    with pytest.raises(validate.ValidationError) as exc:
+        validate.check_api_markdown_cell(value)
+    assert exc.value.kind == "markdown_cell" and value not in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "[x](\u00a0https://example.org)",
+        "[x](\u3000HTTPS://example.org)",
+        "[x](&nbsp;Server-Groups.md#media)",
+        "[x](&#x200B;#media)",
+        "[x](&#x200B;https://example.org)",
+        "[x](&zwnj;&nbsp;mailto:owner@example.org)",
+    ],
+)
+def test_sec3_http_and_relative_targets_after_unicode_white_space_stay(value):
+    assert validate.check_api_markdown_cell(value) == value
+
+
 @pytest.mark.parametrize(
     "value",
     [
