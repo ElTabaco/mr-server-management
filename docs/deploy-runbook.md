@@ -339,7 +339,10 @@ Same steps 1-9 (no migration: step 4 recreates the API pod only); what is specif
   fixed 422 reason ([API](api.md#generated-file-text-of-a-host-issue-14)).
 - A vault cell written through the API is plain text and links (no raw HTML tag, image or non-http(s) link,
   422; a link target is judged after decoding character references and case-insensitively, so
-  `javascript&colon;` is refused and `HTTPS://` accepted); imported cells are unchanged. A request of `null`s alone removes stale cells of a host without a
+  `javascript&colon;` is refused and `HTTPS://` accepted); imported cells are unchanged. The same rule applies
+  to a group's vault heading, intro lines and columns written through `POST /v1/groups` / `PUT /v1/groups/{name}`
+  (422 `invalid-group`); a client that re-PUTs a group whose imported vault text holds a raw HTML tag, an image
+  or a non-http(s) link must clean that text first. A request of `null`s alone removes stale cells of a host without a
   `server_groups` entry.
 - Step 7: the new lib adds `inventory set HOST vault_row.cells.<Column>=... / artifacts.<a>.comment_before=...`
   (an empty comment value and a key given twice - also a pair plus the same key in `--file`, and for `inventory

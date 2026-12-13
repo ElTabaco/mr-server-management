@@ -309,6 +309,29 @@ def _deleted() -> Response:
 # ------------------------------------------------------------------------------------------- groups
 
 
+def _group_vault_text(data: dict) -> None:
+    """SEC-4: the vault heading / intro / columns of a group written through the API render into the owner's
+    Server-Groups.md - plain text and links only, the vault-cell rule (validate.refuse_active_markdown, link
+    targets judged after decoding character references). Runs after snapshot.validate (types and line rules
+    hold). Imports keep snapshot.validate's rule. The value is never echoed."""
+    vault = data.get("vault") or {}
+    values = [("$.vault.heading", "text", vault.get("heading"))]
+    values += [(f"$.vault.intro[{i}]", "text", s) for i, s in enumerate(vault.get("intro") or [])]
+    values += [
+        (f"$.vault.columns[{i}]", "markdown_cell", s) for i, s in enumerate(vault.get("columns") or [])
+    ]
+    issues = []
+    for path, kind, value in values:
+        if value is None:
+            continue
+        try:
+            v.refuse_active_markdown(kind, value)
+        except v.ValidationError as exc:
+            issues.append(_issue(path, exc.kind, exc.reason))
+    if issues:
+        raise _Refused(422, "invalid-group", issues=issues)
+
+
 def _group_row(data: dict) -> tuple:
     vault = data["vault"] or {}
     return (
@@ -344,6 +367,7 @@ def create_group(request: Request, body: dict = Body(...)):  # noqa: B008
     def write():
         data = _parse(GroupCreate, body, "invalid-group")
         _validated("groups", data, "invalid-group")
+        _group_vault_text(data)
         with _db(request) as conn:
             if conn.execute("SELECT 1 FROM host_group WHERE name = %s", (data["name"],)).fetchone():
                 raise _Refused(409, "group-exists")
@@ -365,6 +389,7 @@ def put_group(request: Request, name: str, body: dict = Body(...)):  # noqa: B00
     def write():
         data = _parse(GroupWrite, body, "invalid-group")
         _validated("groups", {"name": name, **data}, "invalid-group")
+        _group_vault_text(data)
         with _db(request) as conn:
             row = conn.execute(
                 "SELECT sort_order FROM host_group WHERE name = %s FOR UPDATE", (name,)

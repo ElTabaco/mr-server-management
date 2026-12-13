@@ -47,7 +47,7 @@ routes (unreleased 0.2.2) answer 422 `invalid-vault-row` / `invalid-artifact-ent
 | `POST /v1/hosts/{name}/rename` | rw | rename (below) |
 | `DELETE /v1/hosts/{name}[?force=true]` | rw | delete (below) |
 | `GET /v1/mentions?term=` | rw | every record naming a term: `[{table, row, field, kind: structured / free_text / history}]` |
-| `GET/POST /v1/groups`, `GET/PUT/DELETE /v1/groups/{name}` | ro / rw | host groups |
+| `GET/POST /v1/groups`, `GET/PUT/DELETE /v1/groups/{name}` | ro / rw | host groups (the vault heading / intro / columns written here are plain text and links, [SEC-4](#generated-file-text-of-a-host-issue-14)) |
 | `GET/POST /v1/entity-types`, `GET/PUT/DELETE /v1/entity-types/{name}` | ro / rw | entity types (extensibility) |
 | `GET/POST /v1/services`, `GET/PUT/DELETE /v1/services/{name}` | ro / rw | services (k8s apps, endpoints, MetalLB `lb_ip`) |
 | `GET/POST /v1/doc-links`, `GET/PUT/DELETE /v1/doc-links/{link_id}` | ro / rw | links to vault notes / repos |
@@ -103,7 +103,10 @@ lines above the host in the SSH config and in ssh-sudo). `PUT`/`PATCH /v1/hosts/
   `[x](obsidian&colon;//...)` are refused, `[x](HTTPS://example.org)` stays; a target without a scheme
   (`Server-Groups.md#media`, `#media`) must have no `:` and no `&` before its first `/`, `?` or `#`. `<` / `>`
   as comparison signs (`RAM > 16 GB`), entities in plain text (`R&amp;D`) and `[text](url)` links stay. Cells
-  written by the owner and imported keep the import rule.
+  written by the owner and imported keep the import rule. The same rule (SEC-4) applies to a group's
+  `vault.heading`, `vault.intro` lines and `vault.columns` written through `POST /v1/groups` and
+  `PUT /v1/groups/{name}` (422 `invalid-group`, the issue path names the line; `POST /v1/import/initial` keeps
+  the import rule).
 - `PUT /v1/hosts/{name}/artifacts/{artifact}` `{"comment_before": ["# ...", ...], "source": ...}` replaces the
   comment lines of the host's EXISTING entry (`ssh_config`, `ssh_sudo`, `lock_registry`, `server_groups`;
   another name -> 422 `unknown-artifact`, no entry -> 404 `artifact-entry-not-found` - entries follow the access

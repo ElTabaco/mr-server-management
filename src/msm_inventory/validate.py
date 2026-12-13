@@ -47,6 +47,7 @@ __all__ = [
     "check_text",
     "escape_markdown_cell",
     "is_ssh_host_comment_start",
+    "refuse_active_markdown",
     "rename_ssh_host_comment",
 ]
 
@@ -437,9 +438,10 @@ def _link_target_refused(s: str) -> bool:
 
 
 def refuse_active_markdown(kind: str, s: str) -> str:
-    """SEC-3: plain text and links only - no raw HTML tag, no image, no link with a scheme other than
-    http(s) / mailto (judged after decoding character references). KIND names the rule in the error; the
-    value is never echoed."""
+    """SEC-3 / SEC-4: plain text and links only - no raw HTML tag, no image, no link with a scheme other than
+    http(s) / mailto (judged after decoding character references). Applied to text the API writes into the
+    owner's Server-Groups.md: vault cells and a group's vault heading / intro / columns (imports keep their
+    rules). KIND names the rule in the error; the value is never echoed."""
     if _ACTIVE_MARKDOWN_RE.search(s) or _link_target_refused(s):
         raise ValidationError(kind, "plain text and links only (no HTML tag, no image, no non-http(s) link)")
     return s

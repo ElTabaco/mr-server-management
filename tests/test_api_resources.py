@@ -90,6 +90,66 @@ def test_group_refusals(env):
     assert _post(client, "/groups", {"name": "omega"}, token=RO).status_code == 403
 
 
+SEC4_ACTIVE = [
+    ("heading", "## media <img src=x onerror=alert(1)>", "$.vault.heading"),
+    ("heading", "## [x](javascript&colon;alert(1))", "$.vault.heading"),
+    ("intro", "<img src=x onerror=alert(1)>", "$.vault.intro[1]"),
+    ("intro", "![t](http://evil.example/p.png)", "$.vault.intro[1]"),
+    ("intro", "see [x](obsidian&colon;//open?vault=v)", "$.vault.intro[1]"),
+    ("columns", "<b>Host</b>", "$.vault.columns[1]"),
+    ("columns", "[IP](JavaScript:alert(1))", "$.vault.columns[1]"),
+]
+
+
+def _vault_body(where: str, value: str) -> dict:
+    vault = {"heading": "## omega", "intro": ["Example omega nodes."], "columns": ["Host", "IP"]}
+    if where == "heading":
+        vault["heading"] = value
+    else:
+        vault[where] = [vault[where][0], value]
+    return {"vault": vault}
+
+
+@pytest.mark.parametrize(("where", "value", "path"), SEC4_ACTIVE)
+def test_sec4_group_vault_text_written_through_the_api_is_plain_text_and_links(env, where, value, path):
+    """SEC-4: the group vault heading / intro / columns render into the owner's Server-Groups.md; through
+    the group routes they follow the vault-cell rule (plain text and links, link targets judged after
+    decoding). Nothing is written and the value is not echoed."""
+    client, _ = env
+    before = _get(client, "/groups").json()
+    r = _post(client, "/groups", {"name": "omega", **_vault_body(where, value)})
+    assert r.status_code == 422 and r.json()["error"] == "invalid-group", r.text
+    assert [i["path"] for i in r.json()["issues"]] == [path] and value not in r.text
+    r = _put(client, "/groups/media", _vault_body(where, value))
+    assert r.status_code == 422 and r.json()["error"] == "invalid-group", r.text
+    assert value not in r.text
+    assert _get(client, "/groups").json() == before
+
+
+def test_sec4_group_vault_plain_text_and_links_are_written(env):
+    client, _ = env
+    vault = {
+        "heading": "## omega [docs](HTTPS://example.org/omega)",
+        "intro": [
+            "Example omega nodes, RAM > 16 GB, a < b, R&amp;D.",
+            "See [notes](Server-Groups.md#media).",
+        ],
+        "columns": ["Host", "IP", "Role/Status"],
+    }
+    r = _post(client, "/groups", {"name": "omega", "vault": vault})
+    assert r.status_code == 201, r.text
+    assert r.json()["vault"] == vault
+
+
+def test_sec4_imports_keep_the_old_group_vault_rule():
+    """SEC-4 applies to API writes only: snapshot.validate (the import) keeps accepting owner-written text."""
+    from msm_inventory import snapshot
+
+    doc = json.loads(json.dumps(EXPECTED))
+    doc["groups"][0]["vault"]["intro"] = ["<b>owner text</b>", "![t](img.png)"]
+    assert [i for i in snapshot.validate(snapshot.normalize(doc)) if ".vault" in i.path] == []
+
+
 # ---------------------------------------------------------------- entity types
 
 
