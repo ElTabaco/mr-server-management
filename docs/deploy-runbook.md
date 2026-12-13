@@ -318,8 +318,9 @@ Same steps 1-9 (no migration: step 4 recreates the API pod only); what is specif
 
 - New routes `PATCH /v1/hosts/{name}/vault-row` and `PUT /v1/hosts/{name}/artifacts/{artifact}` (rules:
   [API](api.md#generated-file-text-of-a-host-issue-14)): a host's `Server-Groups.md` cells and its comment lines
-  in the SSH config / ssh-sudo change with a required source and a `host:text` event per changed path. Before
-  0.2.2 only an import could change them, so they went stale when a host's role changed.
+  in the SSH config / ssh-sudo change with a required source and a `host:text` event per changed path (the
+  newest 20 per host and path are kept; the API prunes older ones). Before 0.2.2 only an import could change
+  them, so they went stale when a host's role changed.
 - `host:text` joins the reserved event kinds (`POST /v1/events` 422, `DELETE` 409). `POST /v1/events` now takes
   only kinds of `a-z`, `0-9`, `-`, `_` (first a letter or digit, at most 64); any other kind is 422
   `invalid-kind` (a client posting `Wartung` or `Änderung` must switch to `wartung` / `aenderung`). Stored

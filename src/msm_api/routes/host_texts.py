@@ -25,6 +25,7 @@ with a required source and journaled.
   msm_inventory.sources (owner:<date>, vault:<file>#<anchor>, survey:<host>@<UTC>, ...; at = now).
 - Journal: every changed path gets one event row {kind: EVENT_KIND, action: CELL_ACTION | COMMENT_ACTION,
   detail: {path, old, new, source, by, at}, source: the source ref}; an unchanged value writes nothing.
+  PERF-2: the newest JOURNAL_KEEP events per (host, path) stay; the write of a newer one deletes older ones.
   EVENT_KIND is reserved (POST /v1/events refuses it, DELETE /v1/events/{id} keeps it). The kind and the
   actions hold a ':' and so can never be a host name or alias (B12:d2 without a new reserved word).
 - Host writes have no revision (no If-Match): the host row is locked FOR UPDATE for the transaction, like the
@@ -48,6 +49,9 @@ from msm_inventory import validate as v
 router = APIRouter(tags=["hosts"])
 
 EVENT_KIND = "host:text"
+JOURNAL_KEEP = (
+    20  # PERF-2: host:text events kept per (host, path); the write of a newer one prunes the oldest
+)
 CELL_ACTION = "vault_row:cell"
 COMMENT_ACTION = "artifact:comment_before"
 EVENT_ACTIONS = (CELL_ACTION, COMMENT_ACTION)
@@ -126,10 +130,18 @@ def _host(conn, hid: int) -> dict:
 
 
 def _journal(conn, hid: int, action: str, path: str, old, new, src: dict, stamp: dict) -> None:
+    """One host:text event for PATH, then PERF-2: only the newest JOURNAL_KEEP events of (host, path) stay -
+    older ones are deleted in the same transaction (server-side only; clients still cannot delete the kind).
+    The host row is locked FOR UPDATE by the caller, so writes of one host's paths are serialized."""
     detail = {"path": path, "old": old, "new": new, "source": src, "by": stamp["ref"], "at": stamp["at"]}
     conn.execute(
         "INSERT INTO event (host_id, kind, action, detail, source) VALUES (%s, %s, %s, %s, %s)",
         (hid, EVENT_KIND, action, Jsonb(detail), src["ref"]),
+    )
+    conn.execute(
+        "DELETE FROM event WHERE id IN (SELECT id FROM event WHERE host_id = %s AND kind = %s"
+        " AND detail->>'path' = %s ORDER BY id DESC OFFSET %s)",
+        (hid, EVENT_KIND, path, JOURNAL_KEEP),
     )
 
 

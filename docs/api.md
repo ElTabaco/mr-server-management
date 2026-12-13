@@ -149,9 +149,11 @@ lines above the host in the SSH config and in ssh-sudo). `PUT`/`PATCH /v1/hosts/
   (PERF-1: `snapshot_io.export_host`, byte-identical to the host of `GET /v1/export`); `GET /v1/hosts/{name}`,
   `POST/PUT/PATCH /v1/hosts...` and `PUT .../facts` do the same, so a host write no longer exports the whole
   database inside the transaction that holds the host's row locks.
-- Known limit (PERF-2 of the issue #14 audit; not changed, an owner decision is open): each changed path writes
-  a `host:text` event with the full old and new value (a comment change stores both line lists), so the journal
-  grows with every edit and nothing prunes it.
+- The journal is bounded (PERF-2): the server keeps the newest 20 `host:text` events per host and path; the
+  write that adds the 21st for a path deletes the oldest one of that path in the same transaction. Only
+  `host:text` events of that host and path are pruned (other paths, hosts and kinds stay); clients still cannot
+  delete `host:text` events (`DELETE /v1/events/{id}` 409). An import with more than 20 events for a path keeps
+  them until the next write of that path.
 - Like the other host writes there is no revision / `If-Match`: the host row is locked for the transaction and
   the last write wins. Refusals write nothing; the answer is the host as `GET /v1/hosts/{name}`.
 - Afterwards `inventory generate` (or the next `inventory lock sync`) renders the new text; the events and the

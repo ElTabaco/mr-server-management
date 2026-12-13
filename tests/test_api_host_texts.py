@@ -720,3 +720,79 @@ def test_sec3_plain_text_and_links_are_still_written(env, value):
     r = _vault(client, "mr-beta-server", {"cells": {"Access": value}, "source": OWNER})
     assert r.status_code == 200, r.text
     assert _cells(client, "mr-beta-server")["Access"] == value
+
+
+# ---------------------------------------------------------------- PERF-2: bounded host:text journal
+
+
+def _path_events(admin, host: str, path: str) -> list:
+    return [d for h, _a, d, _s in _events(admin) if h == host and d["path"] == path]
+
+
+def test_perf2_the_21st_write_of_a_path_prunes_its_oldest_journal_event(env):
+    """PERF-2: the server keeps the newest JOURNAL_KEEP (20) host:text events per (host, path); the write that
+    adds the 21st deletes the oldest in the same transaction."""
+    client, admin = env
+    assert host_texts.JOURNAL_KEEP == 20
+    for i in range(1, 21):
+        r = _vault(client, "mr-beta-server", {"cells": {"Access": f"value {i:02d}"}, "source": OWNER})
+        assert r.status_code == 200, r.text
+    kept = _path_events(admin, "mr-beta-server", "vault_row.cells.Access")
+    assert [d["new"] for d in kept] == [f"value {i:02d}" for i in range(1, 21)]
+    r = _vault(client, "mr-beta-server", {"cells": {"Access": "value 21"}, "source": OWNER})
+    assert r.status_code == 200, r.text
+    kept = _path_events(admin, "mr-beta-server", "vault_row.cells.Access")
+    assert [d["new"] for d in kept] == [f"value {i:02d}" for i in range(2, 22)]
+    lines = [[f"# mr-beta-server: v{i}"] for i in range(25)]
+    for body in lines:
+        r = _comment(client, "mr-beta-server", "ssh_config", {"comment_before": body, "source": OWNER})
+        assert r.status_code == 200, r.text
+    kept = _path_events(admin, "mr-beta-server", "artifacts.ssh_config.comment_before")
+    assert [d["new"] for d in kept] == lines[5:]
+    entry = _host(_export(client), "mr-beta-server")["artifacts"]["ssh_config"]
+    assert entry["comment_before"] == lines[-1]
+
+
+def test_perf2_pruning_leaves_other_paths_hosts_and_kinds_alone(env):
+    client, admin = env
+    r = client.post(
+        "/v1/events",
+        json={"host": "mr-beta-server", "kind": "note", "detail": {"path": "vault_row.cells.Access"}},
+        headers=bearer(RW),
+    )
+    assert r.status_code == 201, r.text
+    assert _vault(client, "mr-beta-server", {"cells": {"IP": "note"}, "source": OWNER}).status_code == 200
+    assert (
+        _vault(client, "mr-zeta-device", {"cells": {"Access": "console"}, "source": OWNER}).status_code == 200
+    )
+    others_before = admin.execute(
+        "SELECT id FROM event WHERE NOT (kind = 'host:text' AND detail->>'path' = 'vault_row.cells.Access'"
+        " AND host_id = (SELECT id FROM host WHERE name = 'mr-beta-server')) ORDER BY id"
+    ).fetchall()
+    assert len(others_before) >= 5  # the fixture's llm-history and rename-free events, note, IP, zeta
+    for i in range(30):
+        r = _vault(client, "mr-beta-server", {"cells": {"Access": f"v{i}"}, "source": OWNER})
+        assert r.status_code == 200, r.text
+    others_after = admin.execute(
+        "SELECT id FROM event WHERE NOT (kind = 'host:text' AND detail->>'path' = 'vault_row.cells.Access'"
+        " AND host_id = (SELECT id FROM host WHERE name = 'mr-beta-server')) ORDER BY id"
+    ).fetchall()
+    assert others_after == others_before
+    assert len(_path_events(admin, "mr-beta-server", "vault_row.cells.Access")) == 20
+
+
+def test_perf2_a_pruned_journal_round_trips_through_export_and_import(env):
+    from msm_inventory import snapshot
+
+    client, _admin = env
+    for i in range(23):
+        assert (
+            _vault(client, "mr-zeta-device", {"cells": {"Access": f"v{i}"}, "source": OWNER}).status_code
+            == 200
+        )
+    doc = _export(client)
+    assert sum(e["kind"] == "host:text" for e in _host(doc, "mr-zeta-device")["events"]) == 20
+    assert snapshot.validate(doc) == []
+    r = client.post("/v1/import/initial?replace=true", json=doc, headers=bearer(RW))
+    assert r.status_code == 200, r.text
+    assert snapshot.normalize(_export(client)) == snapshot.normalize(doc)
