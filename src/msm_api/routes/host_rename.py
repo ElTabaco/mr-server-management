@@ -182,6 +182,12 @@ def _rename(conn, name: str, new_name: str, aliases: dict, decision: str | None,
         if new_fields != fields:
             conn.execute("UPDATE lock_exception SET fields = %s WHERE id = %s", (Jsonb(new_fields), exc_id))
             count("lock_exception", 1)
+    # the host's own ssh_config entry BEFORE its names are rewritten (I14:r8 / REL-5: the comment lead is
+    # matched over the old names)
+    ssh_row = conn.execute(
+        "SELECT comment_before, names FROM artifact_entry WHERE host_id = %s AND artifact = 'ssh_config'",
+        (hid,),
+    ).fetchone()
     for art, host_id, names in conn.execute("SELECT artifact, host_id, names FROM artifact_entry").fetchall():
         new_names = list(dict.fromkeys(tokens.get(n, n) for n in names))
         if new_names != names:
@@ -193,13 +199,12 @@ def _rename(conn, name: str, new_name: str, aliases: dict, decision: str | None,
     # T59B: the ssh_config parser attributes a host comment by its leading `# <name|alias>`; the leading old
     # token of the host's OWN ssh_config comment lines follows the rename (the rest stays free text). REL-2:
     # the rewrite uses the parser's split rule (validate.rename_ssh_host_comment), so every line the parser
-    # (and PUT .../artifacts/ssh_config) attributes to the host is rewritten.
-    row = conn.execute(
-        "SELECT comment_before FROM artifact_entry WHERE host_id = %s AND artifact = 'ssh_config'", (hid,)
-    ).fetchone()
-    if row is not None:
-        new_comment = [v.rename_ssh_host_comment(line, tokens) for line in row[0]]
-        if new_comment != row[0]:
+    # (and PUT .../artifacts/ssh_config) attributes to the host is rewritten. I14:r8 / REL-5: matched over
+    # all OLD names (entry patterns, host name, aliases), rewritten only when the matched name is renamed.
+    if ssh_row is not None:
+        old_names = [name, *own, *ssh_row[1]]
+        new_comment = [v.rename_ssh_host_comment(line, tokens, old_names) for line in ssh_row[0]]
+        if new_comment != ssh_row[0]:
             conn.execute(
                 "UPDATE artifact_entry SET comment_before = %s"
                 " WHERE host_id = %s AND artifact = 'ssh_config'",

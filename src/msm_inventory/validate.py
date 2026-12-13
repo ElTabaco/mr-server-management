@@ -320,13 +320,20 @@ def is_ssh_host_comment_start(line: str, names: list[str]) -> bool:
     return _ssh_host_comment_lead(names).match(line) is not None
 
 
-def rename_ssh_host_comment(line: str, tokens: dict[str, str]) -> str:
+def rename_ssh_host_comment(line: str, tokens: dict[str, str], names: Iterable[str]) -> str:
     """T59B / REL-2: rewrite the leading `# <old>` of a host's ssh_config comment line to `# <new>` (TOKENS:
-    old -> new name/alias) by the split rule above; the rest of the line stays free text. A line that
-    starts the host's comment for an old name starts it for the new name: the character after the name is
-    unchanged and still a non-word character or the end."""
-    m = _ssh_host_comment_lead(tokens).match(line) if tokens else None
-    return line if m is None else "# " + tokens[m.group(1)] + line[m.end() :]
+    old -> new name/alias) by the split rule above; the rest of the line stays free text. I14:r8 / REL-5: the
+    lead is matched over ALL old names (NAMES: the entry's Host patterns and the host's name and aliases,
+    plus the tokens; longest first - the parser's own match) and rewritten only when the matched name is
+    itself renamed, so a renamed name that is only a prefix of an unchanged longer name ('mr-eta' in
+    '# mr-eta-device ...', 'nas' in '# nas.lan ...') leaves the line alone. A rewritten line starts the
+    host's comment for the new name: the character after the name is unchanged."""
+    if not tokens:
+        return line
+    m = _ssh_host_comment_lead({*names, *tokens}).match(line)
+    if m is None or m.group(1) not in tokens:
+        return line
+    return "# " + tokens[m.group(1)] + line[m.end() :]
 
 
 SSH_DEFAULTS_LINE_RE = re.compile(r"    ([A-Za-z]+) ([^ ]+)")

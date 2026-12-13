@@ -346,6 +346,74 @@ def test_issue14_a_host_comment_start_still_starts_the_comment_after_a_rename(li
     assert validate.is_ssh_host_comment_start(line, names)
     for old in names:
         tokens = {old: new}
-        renamed = validate.rename_ssh_host_comment(line, tokens)
+        renamed = validate.rename_ssh_host_comment(line, tokens, names)
         assert validate.is_ssh_host_comment_start(renamed, [tokens.get(n, n) for n in names]), renamed
-    assert validate.rename_ssh_host_comment("# other text", {"mr-gamma-nas": new}) == "# other text"
+    assert validate.rename_ssh_host_comment("# other text", {"mr-gamma-nas": new}, names) == "# other text"
+
+
+@pytest.mark.parametrize(
+    ("line", "tokens", "names", "renamed"),
+    [
+        # the matching name itself is renamed -> rewritten (REL-2 cases)
+        (
+            "# mr-gamma-nas.lan storage",
+            {"mr-gamma-nas": "mr-omega-nas"},
+            ["mr-gamma-nas"],
+            "# mr-omega-nas.lan storage",
+        ),
+        (
+            "# mr-gamma-nas-2 note",
+            {"mr-gamma-nas": "mr-omega-nas"},
+            ["mr-gamma-nas"],
+            "# mr-omega-nas-2 note",
+        ),
+        (
+            "# mr-gamma-nas: storage",
+            {"mr-gamma-nas": "mr-omega-nas"},
+            ["mr-gamma-nas"],
+            "# mr-omega-nas: storage",
+        ),
+        ("# mr-eta x", {"mr-eta": "eta"}, ["mr-eta-device", "mr-eta"], "# eta x"),
+        # r8 (a): an alias-only rename; the line starts with the UNCHANGED longer name -> unchanged
+        (
+            "# mr-eta-device: example container host",
+            {"mr-eta": "eta"},
+            ["mr-eta-device", "mr-eta", "192.0.2.50"],
+            "# mr-eta-device: example container host",
+        ),
+        # r8 (b): a kept alias extends the renamed name -> unchanged
+        (
+            "# mr-gamma-nas.lan storage",
+            {"mr-gamma-nas": "mr-omega-nas"},
+            ["mr-gamma-nas", "mr-gamma-nas.lan"],
+            "# mr-gamma-nas.lan storage",
+        ),
+        # REL-5 (1): the renamed host name is not a pattern, the line names a longer pattern -> unchanged
+        (
+            "# mr-gamma-nas.lan storage",
+            {"mr-gamma-nas": "mr-gamma-store"},
+            ["mr-gamma-nas.lan", "192.0.2.30", "mr-gamma-nas"],
+            "# mr-gamma-nas.lan storage",
+        ),
+        # REL-5 (2): alias 'nas' renamed, pattern 'nas.lan' kept -> unchanged
+        (
+            "# nas.lan storage box",
+            {"nas": "store"},
+            ["nas.lan", "mr-gamma-nas", "nas"],
+            "# nas.lan storage box",
+        ),
+        # both renamed: the longest matching name decides
+        (
+            "# mr-eta-device: x",
+            {"mr-eta": "eta", "mr-eta-device": "mr-omega"},
+            ["mr-eta-device", "mr-eta"],
+            "# mr-omega: x",
+        ),
+    ],
+)
+def test_issue14_rename_rewrites_only_a_lead_that_is_itself_a_renamed_name(line, tokens, names, renamed):
+    """I14:r8 / REL-5: the lead is matched over ALL of the entry's old names (longest first, the parser's
+    split rule) and rewritten only when that name is itself renamed - never a prefix of an unchanged name."""
+    assert validate.rename_ssh_host_comment(line, tokens, names) == renamed
+    new_names = [tokens.get(n, n) for n in names]
+    assert validate.is_ssh_host_comment_start(renamed, new_names)
