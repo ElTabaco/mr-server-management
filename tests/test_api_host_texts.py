@@ -645,3 +645,30 @@ def test_a_deeply_nested_vault_body_is_422_through_the_route(env):
     r = _vault(client, "mr-beta-server", {"cells": _deep_body(900, "k"), "source": OWNER})
     assert r.status_code == 422 and r.json()["error"] == host_texts.VAULT_ERROR, r.text
     assert _events(admin) == []
+
+
+def test_a_host_without_a_server_groups_entry_can_still_remove_stale_cells(env):
+    """I14:r10: only a value write needs the server_groups entry; null removes a stored (stale) cell of such
+    a host - journaled - and a mix of null and a value is still 422."""
+    client, admin = env
+    hid = admin.execute("SELECT id FROM host WHERE name = 'mr-beta-server'").fetchone()[0]
+    admin.execute("DELETE FROM artifact_entry WHERE host_id = %s AND artifact = 'server_groups'", (hid,))
+    stored = admin.execute("SELECT cells FROM vault_row WHERE host_id = %s", (hid,)).fetchone()[0]
+    col = sorted(stored)[0]
+    other = sorted(stored)[-1]
+    assert col != other
+    r = _vault(client, "mr-beta-server", {"cells": {col: None, other: "x"}, "source": OWNER})
+    assert r.status_code == 422 and r.json()["error"] == "invalid-vault-row", r.text
+    assert _events(admin) == []
+    r = _vault(client, "mr-beta-server", {"cells": {col: None}, "source": OWNER})
+    assert r.status_code == 200, r.text
+    cells = admin.execute("SELECT cells FROM vault_row WHERE host_id = %s", (hid,)).fetchone()[0]
+    assert col not in cells and cells == {k: val for k, val in stored.items() if k != col}
+    assert [(e[1], e[2]["path"], e[2]["new"]) for e in _events(admin)] == [
+        ("vault_row:cell", f"vault_row.cells.{col}", None)
+    ]
+    # no stored row and only nulls: nothing to remove, nothing written
+    admin.execute("DELETE FROM vault_row WHERE host_id = %s", (hid,))
+    r = _vault(client, "mr-beta-server", {"cells": {col: None}, "source": OWNER})
+    assert r.status_code == 200, r.text
+    assert admin.execute("SELECT count(*) FROM vault_row WHERE host_id = %s", (hid,)).fetchone()[0] == 0

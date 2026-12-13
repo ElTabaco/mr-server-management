@@ -374,7 +374,7 @@
           "hosts"
         ],
         "summary": "Change vault_row cells of a host (source required; journaled)",
-        "description": "Body: `{\"cells\": {<column>: text | null}, \"source\": <source object or PREFIX:REF>}`. A column is one of the host group's vault columns except Host, RAM and Disk; null removes a cell. Each changed cell is journaled as an event (kind host:text). The host needs a server_groups artifact entry (else 422). 422 invalid-vault-row / lock-fields; 404 host-not-found.",
+        "description": "Body: `{\"cells\": {<column>: text | null}, \"source\": <source object or PREFIX:REF>}`. A column is one of the host group's vault columns except Host, RAM and Disk; null removes a cell. Each changed cell is journaled as an event (kind host:text). Setting a value needs a server_groups artifact entry (else 422; nulls alone remove stale cells). 422 invalid-vault-row / lock-fields; 404 host-not-found.",
         "operationId": "patch_vault_row_v1_hosts__name__vault_row_patch",
         "parameters": [
           {

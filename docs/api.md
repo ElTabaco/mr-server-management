@@ -86,9 +86,9 @@ lines above the host in the SSH config and in ssh-sudo). `PUT`/`PATCH /v1/hosts/
 (422); they have their own routes (unreleased 0.2.2, no migration - the columns exist since `0001`):
 
 - `PATCH /v1/hosts/{name}/vault-row` `{"cells": {"<column>": "text" | null}, "source": ...}` merges the cells
-  (1-64 per request; the row is created when the host has none; `null` removes a cell). The host needs a
+  (1-64 per request; the row is created when the host has none; `null` removes a cell). Setting a value needs a
   `server_groups` artifact entry - the generator renders only those rows - else 422 `invalid-vault-row` (path
-  `$`). A column must be one of
+  `$`); a request of `null`s only removes (stale) cells of a host without one. A column must be one of
   the host group's vault columns (the default `Host, IP, User, Access, Role/Status` when the group names none),
   except the derived `Host`, `RAM` and `Disk`; `IP` / `User` hold the note after the derived value (P2-D5). A
   stored cell outside the columns can only be removed. A value is single-line markdown cell text (at most 2000
