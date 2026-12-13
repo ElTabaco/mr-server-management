@@ -335,6 +335,45 @@ def test_an_ssh_sudo_comment_is_written_and_rendered(env):
 
 
 @pytest.mark.parametrize(
+    "lines",
+    [
+        ["#nospace"],
+        ["#!x"],
+        ["##"],
+        ["# trailing "],
+        ["#\u00a0nbsp"],
+        ["# nbsp\u00a0"],
+        ["# "],
+        ["# a", "#b"],
+    ],
+)
+def test_an_ssh_sudo_comment_the_parser_cannot_round_trip_is_refused(env, lines):
+    """I14:r1 / REL-1, the cross-check: the API refuses exactly the lines that make the real ssh-sudo
+    generator refuse the file when stored directly."""
+    client, admin = env
+    before = _export(client)
+    r = _comment(client, "mr-beta", "ssh_sudo", {"comment_before": lines, "source": OWNER})
+    assert r.status_code == 422, r.text
+    bad = next(i for i, line in enumerate(lines) if line not in ("# a",))
+    assert r.json()["error"] == "invalid-artifact-entry"
+    assert f"$.comment_before[{bad}]" in [i["path"] for i in r.json()["issues"]]
+    assert _export(client) == before and _events(admin) == []
+    snap = copy.deepcopy(before)
+    _host(snap, "mr-beta-server")["artifacts"]["ssh_sudo"]["comment_before"] = lines
+    with pytest.raises(RenderError):
+        render_ssh_sudo(SUDO_TEMPLATE, snap)
+
+
+@pytest.mark.parametrize("lines", [["#"], ["# x"], ["#  two spaces", "#", "# end"]])
+def test_well_formed_ssh_sudo_comments_are_written_and_render(env, lines):
+    client, _ = env
+    r = _comment(client, "mr-beta", "ssh_sudo", {"comment_before": lines, "source": OWNER})
+    assert r.status_code == 200, r.text
+    out = render_ssh_sudo(SUDO_TEMPLATE, _export(client))
+    assert "".join(f"    {line}\n" for line in lines) in out
+
+
+@pytest.mark.parametrize(
     ("artifact", "lines", "path"),
     [
         ("ssh_config", ["mr-beta-server no hash"], "$.comment_before[0]"),

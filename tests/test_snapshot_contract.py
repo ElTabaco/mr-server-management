@@ -376,6 +376,19 @@ def test_groups_carry_the_ssh_blank_line_layout():
     assert [i.path for i in snapshot.validate(doc)] == ["$.groups[0].ssh_blank_after_comment"]
 
 
+@pytest.mark.parametrize("line", ["#nospace", "##", "# trailing ", "# "])
+def test_ssh_sudo_comments_follow_the_ssh_sudo_parser_rule(line):
+    """Issue #14 (I14:r1): an ssh_sudo comment line the ssh-sudo parser cannot round-trip ('#' alone or
+    '# ...' without trailing whitespace) is refused on import too, not only by the API write."""
+    doc = snapshot.normalize(minimal())
+    entry = {"sort_order": 1, "names": [], "comment_before": ["# ok", line]}
+    doc["hosts"][0]["artifacts"]["ssh_sudo"] = entry
+    issues = snapshot.validate(doc)
+    assert [i.path for i in issues] == ["$.hosts[0].artifacts.ssh_sudo.comment_before[1]"]
+    doc["hosts"][0]["artifacts"]["ssh_sudo"]["comment_before"] = ["# ok", "#"]
+    assert snapshot.validate(doc) == []
+
+
 def test_server_groups_artifact_comments_must_be_empty():
     """B6:c1b - a '#' line in Markdown is a heading, not an inert comment: never stored for the vault."""
     doc = snapshot.normalize(minimal())

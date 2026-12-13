@@ -13,8 +13,10 @@ with a required source and journaled.
   none is created here). Each line is a comment (validate.check_comment: '#' first, single line, <= 2000
   characters), never secret-shaped, at most MAX_COMMENT_LINES lines. ssh_config: the first line names one of
   the entry's Host patterns (validate.is_ssh_host_comment_start - the parser's split rule; any other first
-  line would make `inventory generate` refuse the file). server_groups (a '#' line is a Markdown heading,
-  B6:c1b) and lock_registry (renders no host comment) take only an empty list.
+  line would make `inventory generate` refuse the file). ssh_sudo: every line is '#' or '# text' without
+  trailing whitespace (validate.check_ssh_sudo_comment - the ssh-sudo parser's line rule, I14:r1).
+  server_groups (a '#' line is a Markdown heading, B6:c1b) and lock_registry (renders no host comment) take
+  only an empty list.
 - source (required): an msm-snapshot/2 source object {kind, ref, at} or a PREFIX:REF string parsed by
   msm_inventory.sources (owner:<date>, vault:<file>#<anchor>, survey:<host>@<UTC>, ...; at = now).
 - Journal: every changed path gets one event row {kind: EVENT_KIND, action: CELL_ACTION | COMMENT_ACTION,
@@ -217,10 +219,11 @@ def _comment_issues(artifact: str, lines: object) -> list[dict]:
         return [_issue("$.comment_before", "structure", f"a list of at most {MAX_COMMENT_LINES} lines")]
     if artifact not in COMMENTED and lines:
         return [_issue("$.comment_before", "comment", f"must be empty for the {artifact} artifact")]
+    check = v.check_ssh_sudo_comment if artifact == "ssh_sudo" else v.check_comment
     issues = []
     for i, line in enumerate(lines):
         try:
-            v.check_comment(line)
+            check(line)
         except v.ValidationError as exc:
             issues.append(_issue(f"$.comment_before[{i}]", exc.kind, exc.reason))
     return issues
@@ -232,7 +235,8 @@ def _comment_issues(artifact: str, lines: object) -> list[dict]:
     description=(
         'Body: `{"comment_before": [line, ...], "source": <source object or PREFIX:REF>}`. Lines start with'
         " '#' (single line); for ssh_config the first line names one of the entry's Host patterns"
-        " (`# <pattern>`); server_groups and lock_registry take only an empty list. The change is journaled"
+        " (`# <pattern>`); for ssh_sudo every line is `#` or `# text` without trailing whitespace;"
+        " server_groups and lock_registry take only an empty list. The change is journaled"
         " as an event (kind host:text). 422 unknown-artifact / invalid-artifact-entry / lock-fields;"
         " 404 host-not-found / artifact-entry-not-found."
     ),

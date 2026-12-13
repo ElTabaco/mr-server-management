@@ -28,7 +28,8 @@ __all__ = ["SshSudo", "SudoEntry", "parse"]
 _HOSTS_RE = re.compile(r"HOSTS\s*=")
 _LOGIN_RE = re.compile(r"PASSWORD_LOGIN\s*=")
 _ENTRY_RE = re.compile(r'    "[^"\n]*": \(.*\),')
-_COMMENT_RE = re.compile(r"    #(?: .*)?")
+# the line rule is validate.SSH_SUDO_COMMENT_RE (stored stripped, checked by check_ssh_sudo_comment)
+_COMMENT_RE = re.compile("    " + validate.SSH_SUDO_COMMENT_RE.pattern)
 
 
 @dataclass
@@ -152,7 +153,7 @@ def parse(text: str) -> SshSudo:
             break
         if _COMMENT_RE.fullmatch(line):
             try:
-                validate.check_comment(line.strip())
+                validate.check_ssh_sudo_comment(line.strip())
             except validate.ValidationError as exc:
                 raise ParseError(line_no, f"comment: {exc.reason}") from None
             if not pending:

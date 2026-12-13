@@ -35,6 +35,7 @@ __all__ = [
     "check_ssh_keyword",
     "check_ssh_option",
     "check_ssh_pattern",
+    "check_ssh_sudo_comment",
     "check_note",
     "check_text",
     "escape_markdown_cell",
@@ -281,6 +282,22 @@ def check_comment(value: object) -> str:
     s = _single_line("comment", value)
     if not s.startswith("#"):
         raise ValidationError("comment", "a comment line must start with '#'")
+    return s
+
+
+SSH_SUDO_COMMENT_RE = re.compile(r"#(?: .*)?")
+
+
+def check_ssh_sudo_comment(value: object) -> str:
+    """An ssh-sudo HOSTS comment line (issue #14, I14:r1): a comment that is '#' alone or '# ' + text, without
+    trailing whitespace. parsers/ssh_sudo reads `    #` + (nothing | ' ...') and stores the line stripped, so
+    any other line does not round-trip and the generator refuses the file. Shared by the parser, the
+    generator, snapshot.validate and the API's comment_before write."""
+    s = check_comment(value)
+    if not SSH_SUDO_COMMENT_RE.fullmatch(s) or s != s.strip():
+        raise ValidationError(
+            "comment", "an ssh_sudo comment line is '#' or '# text' without trailing whitespace"
+        )
     return s
 
 

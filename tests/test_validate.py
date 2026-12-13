@@ -266,3 +266,46 @@ def test_issue14_ssh_host_comment_start_is_the_parser_split_rule(line, names, st
     """The ssh_config split rule (a host's comment starts at `# <one of its Host patterns>` + word boundary),
     shared by parsers/ssh_config and the API's comment_before write (issue #14)."""
     assert validate.is_ssh_host_comment_start(line, names) is starts
+
+
+SUDO_COMMENT_LINES = [
+    ("#", True),
+    ("# x", True),
+    ("#  two spaces inside", True),
+    ("# compute, model B", True),
+    ("#nospace", False),
+    ("#!x", False),
+    ("##", False),
+    ("#\u00a0nbsp", False),
+    ("# ", False),
+    ("# trailing ", False),
+    ("# trailing nbsp\u00a0", False),
+    ("# two\nlines", False),
+    ("no hash", False),
+]
+
+
+@pytest.mark.parametrize(("line", "ok"), SUDO_COMMENT_LINES)
+def test_issue14_ssh_sudo_comment_rule(line, ok):
+    """The ssh-sudo comment line rule (the parser stores `#` alone or `# ...` stripped): shared by
+    parsers/ssh_sudo, the generator, snapshot.validate and the API's comment_before write."""
+    if ok:
+        assert validate.check_ssh_sudo_comment(line) == line
+    else:
+        with pytest.raises(validate.ValidationError) as exc:
+            validate.check_ssh_sudo_comment(line)
+        assert exc.value.kind == "comment"
+        assert len(line) < 4 or line not in str(exc.value)  # never the value
+
+
+@pytest.mark.parametrize(("line", "ok"), SUDO_COMMENT_LINES)
+def test_issue14_ssh_sudo_comment_rule_equals_the_parser_round_trip(line, ok):
+    """ok <=> the line rendered 4-space indented before an entry parses back to exactly that line."""
+    from msm_inventory.parsers import ParseError, ssh_sudo
+
+    text = f'HOSTS = {{\n    {line}\n    "MR_X_SUDO": ("mr-x", "x"),\n}}\nPASSWORD_LOGIN = set()\n'
+    try:
+        round_trips = ssh_sudo.parse(text).entries[0].comment_before == [line]
+    except ParseError:
+        round_trips = False
+    assert round_trips is ok

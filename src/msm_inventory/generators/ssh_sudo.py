@@ -65,7 +65,8 @@ def _entries(snapshot: dict) -> list[tuple[str, list[str], list[str], bool]]:
         for n in names:
             _checked("ssh_sudo name", v.check_ssh_pattern, n)
         comment = [
-            _checked("ssh_sudo comment", v.check_comment, c) for c in entry.get("comment_before") or []
+            _checked("ssh_sudo comment", v.check_ssh_sudo_comment, c)
+            for c in entry.get("comment_before") or []
         ]
         rows.append(
             (entry.get("sort_order", 0), h["name"], secret, names, comment, bool(ref.get("password_login")))

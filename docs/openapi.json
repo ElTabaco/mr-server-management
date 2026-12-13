@@ -427,7 +427,7 @@
           "hosts"
         ],
         "summary": "Replace the comment_before lines of a host's artifact entry (source required; journaled)",
-        "description": "Body: `{\"comment_before\": [line, ...], \"source\": <source object or PREFIX:REF>}`. Lines start with '#' (single line); for ssh_config the first line names one of the entry's Host patterns (`# <pattern>`); server_groups and lock_registry take only an empty list. The change is journaled as an event (kind host:text). 422 unknown-artifact / invalid-artifact-entry / lock-fields; 404 host-not-found / artifact-entry-not-found.",
+        "description": "Body: `{\"comment_before\": [line, ...], \"source\": <source object or PREFIX:REF>}`. Lines start with '#' (single line); for ssh_config the first line names one of the entry's Host patterns (`# <pattern>`); for ssh_sudo every line is `#` or `# text` without trailing whitespace; server_groups and lock_registry take only an empty list. The change is journaled as an event (kind host:text). 422 unknown-artifact / invalid-artifact-entry / lock-fields; 404 host-not-found / artifact-entry-not-found.",
         "operationId": "put_artifact_entry_v1_hosts__name__artifacts__artifact__put",
         "parameters": [
           {
