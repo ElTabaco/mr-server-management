@@ -29,7 +29,7 @@ monitoring). The committed OpenAPI document has no `securitySchemes` and lists n
 database is touched; values are never echoed); 404 `{"error": "host-not-found"}`; 409 with a named error
 (`name-taken`, `relock-first`, `secret-refs-decision`, `mentions`, `reserved-name`, `unscrubbable-mentions`,
 `exists`, `concurrent-edit`); 413 body too large; 500 `lane-drift` (rename rolled back). The generated-file text
-routes (0.2.2) answer 422 `invalid-vault-row` / `invalid-artifact-entry` / `unknown-artifact` / `lock-fields` and
+routes (unreleased 0.2.2) answer 422 `invalid-vault-row` / `invalid-artifact-entry` / `unknown-artifact` / `lock-fields` and
 404 `artifact-entry-not-found`.
 
 ## Endpoints
@@ -42,8 +42,8 @@ routes (0.2.2) answer 422 `invalid-vault-row` / `invalid-artifact-entry` / `unkn
 | `POST /v1/hosts` | rw | create: LOCKED + an `add` audit row; artifact entries `lock_registry` + `server_groups` always, `ssh_config` with an SSH access, `ssh_sudo` with a `sudo_secret_ref`; sort_order = group max + 10 |
 | `PUT` / `PATCH /v1/hosts/{name}` | rw | change fields; any `lock` key -> 422; an alias change -> 422 `use-rename`; a group change renumbers sort_order; access changes add/remove artifact entries (B7-D1) |
 | `PUT /v1/hosts/{name}/facts` | rw | hardware / os (merged), storage / disks (each a full-list replace; 0.2.0: `disks` = `[{name, model, size_bytes > 0, kind: ssd\|hdd\|nvme\|sd\|emmc\|usb\|unknown, transport, rotational: bool, sources?}]`, at least one value per disk, a device name at most once) / interfaces in ONE transaction (survey ingest, notes fill); anything else 422 `invalid-facts` |
-| `PATCH /v1/hosts/{name}/vault-row` | rw | 0.2.2: `{cells: {<column>: text \| null}, source}` - vault_row cells of the generated `Server-Groups.md` row ([below](#generated-file-text-of-a-host-issue-14)) |
-| `PUT /v1/hosts/{name}/artifacts/{artifact}` | rw | 0.2.2: `{comment_before: [line...], source}` - the comment lines above the host in the generated SSH config / ssh-sudo ([below](#generated-file-text-of-a-host-issue-14)) |
+| `PATCH /v1/hosts/{name}/vault-row` | rw | unreleased 0.2.2: `{cells: {<column>: text \| null}, source}` - vault_row cells of the generated `Server-Groups.md` row ([below](#generated-file-text-of-a-host-issue-14)) |
+| `PUT /v1/hosts/{name}/artifacts/{artifact}` | rw | unreleased 0.2.2: `{comment_before: [line...], source}` - the comment lines above the host in the generated SSH config / ssh-sudo ([below](#generated-file-text-of-a-host-issue-14)) |
 | `POST /v1/hosts/{name}/rename` | rw | rename (below) |
 | `DELETE /v1/hosts/{name}[?force=true]` | rw | delete (below) |
 | `GET /v1/mentions?term=` | rw | every record naming a term: `[{table, row, field, kind: structured / free_text / history}]` |
@@ -83,7 +83,7 @@ time gives the route's now. Lock state is never writable through host writes or 
 Two per-host values end up only in GENERATED files and are not derived from host fields: the `vault_row` cells of
 the host's row in `Server-Groups.md` (e.g. the Role cell) and `artifacts.<artifact>.comment_before` (the comment
 lines above the host in the SSH config and in ssh-sudo). `PUT`/`PATCH /v1/hosts/{name}` still refuse both keys
-(422); they have their own routes (0.2.2, no migration - the columns exist since `0001`):
+(422); they have their own routes (unreleased 0.2.2, no migration - the columns exist since `0001`):
 
 - `PATCH /v1/hosts/{name}/vault-row` `{"cells": {"<column>": "text" | null}, "source": ...}` merges the cells
   (1-64 per request; the row is created when the host has none; `null` removes a cell). The host needs a
@@ -99,9 +99,11 @@ lines above the host in the SSH config and in ssh-sudo). `PUT`/`PATCH /v1/hosts/
   another name -> 422 `unknown-artifact`, no entry -> 404 `artifact-entry-not-found` - entries follow the access
   rule of the host routes). At most 50 lines, each starting with `#`, single line, at most 2000 characters, never
   secret-shaped. `ssh_config`: the first line names one of the entry's Host patterns (`# <name-or-alias> ...` -
-  the parser's split rule; any other first line would make `inventory generate` refuse the file).
-  `server_groups` (a `#` line is a Markdown heading) and `lock_registry` (renders no host comment) take only
-  `[]`. `[]` clears.
+  the parser's split rule: the name is followed by the end or a non-word character; any other first line would
+  make `inventory generate` refuse the file; a rename rewrites that leading name). `ssh_sudo`: every line is `#`
+  alone or `# text` without trailing whitespace (`#x`, `##`, `# a ` are refused - the ssh-sudo parser stores
+  the line stripped, so they would not round-trip). `server_groups` (a `#` line is a Markdown heading) and
+  `lock_registry` (renders no host comment) take only `[]`. `[]` clears.
 - `source` is required: a source object `{kind, ref, at}` or a `PREFIX:REF` string (`owner:<date>`,
   `vault:<file>#<anchor>`, `survey:<host>@<UTC>`, ...; `at` = now), checked like `--source` of the CLI.
 - Journal: each changed path writes one event (kind `host:text`, action `vault_row:cell` or

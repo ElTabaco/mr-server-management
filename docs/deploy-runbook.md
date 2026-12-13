@@ -309,7 +309,10 @@ Same steps 1-9; what is specific to this release:
 - The reworked Grafana page (separate dashboard repository; its OS column reads `reporting.os`): merge it only
   after `0007` is live, or the panel errors (missing relation).
 
-### Release notes 0.2.2 (draft, no migration; issue #14: generated-file text through the API)
+### Release notes 0.2.2 (unreleased draft, no migration; issue #14: generated-file text through the API)
+
+Unreleased: `pyproject.toml` and `docs/openapi.json` stay at 0.2.1 until the release bump, which lands with the
+release (the version mentions "0.2.2" in these docs name that coming release).
 
 Same steps 1-9 (no migration: step 4 recreates the API pod only); what is specific to this release:
 
@@ -317,11 +320,20 @@ Same steps 1-9 (no migration: step 4 recreates the API pod only); what is specif
   [API](api.md#generated-file-text-of-a-host-issue-14)): a host's `Server-Groups.md` cells and its comment lines
   in the SSH config / ssh-sudo change with a required source and a `host:text` event per changed path. Before
   0.2.2 only an import could change them, so they went stale when a host's role changed.
-- `host:text` joins the reserved event kinds (`POST /v1/events` 422, `DELETE` 409).
-- Shared rule: `validate.is_ssh_host_comment_start` (the SSH config parser's comment split rule) - the parser
-  behaves as before.
-- Step 7: the new lib adds `inventory set HOST vault_row.cells.<Column>=... / artifacts.<a>.comment_before=...`;
-  the old lib keeps working against the new API (it never sends these keys). Before the lib upgrade, write the
+- `host:text` joins the reserved event kinds (`POST /v1/events` 422, `DELETE` 409). `POST /v1/events` now compares
+  a kind normalised (NFKC, casefold, stripped) and also refuses a kind holding `:` or mixing Latin with
+  Cyrillic/Greek letters (422 `reserved-kind`).
+- Shared rules in `validate`: `is_ssh_host_comment_start` / `rename_ssh_host_comment` (the SSH config comment
+  split rule: `# <name>` followed by the end or a non-word character - for names ending in a letter or digit
+  the same as before; the rename now rewrites every first line the parser attributes, e.g. `# host.lan ...`)
+  and `check_ssh_sudo_comment` (`#` or `# text` without trailing whitespace - what the ssh-sudo parser
+  stores; the generator and `snapshot.validate` apply it too, so an import with another ssh_sudo comment line
+  is refused instead of breaking `inventory generate`).
+- The `lock-fields` 422 of the host routes never echoes a secret-shaped key (the body is secret-scanned
+  first); `PUT /v1/hosts/{name}/facts` answers 404 (not 500) for a host deleted while the request runs.
+- Step 7: the new lib adds `inventory set HOST vault_row.cells.<Column>=... / artifacts.<a>.comment_before=...`
+  (an empty comment value and a key given twice are exit 2; `[]` clears); the old lib keeps working against the
+  new API (it never sends these keys). Before the lib upgrade, write the
   values with the API directly.
 - Step 6 check: set a stale cell / comment of one host with `--source owner:<date>`, then `inventory generate all
   --out-dir DIR` shows the new text in that host's row / Host entry only, `GET /v1/events?host=<h>&kind=host:text`
