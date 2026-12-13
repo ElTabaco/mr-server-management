@@ -499,3 +499,21 @@ def test_a_host_deleted_between_resolve_and_lock_is_404(env, monkeypatch, route)
         r = _comment(client, "mr-beta-server", "ssh_config", {"comment_before": [], "source": OWNER})
     assert (r.status_code, r.json()["error"]) == (404, "host-not-found")
     assert _events(admin) == []
+
+
+@pytest.mark.parametrize("has_row", [True, False])
+def test_a_host_without_a_server_groups_entry_gets_no_vault_row_write(env, has_row):
+    """I14:r2: the generator renders a vault_row only for a host with a server_groups artifact entry, so a
+    write for a host without one is 422 (it would be answered 200 and never rendered)."""
+    client, admin = env
+    hid = admin.execute("SELECT id FROM host WHERE name = 'mr-beta-server'").fetchone()[0]
+    admin.execute("DELETE FROM artifact_entry WHERE host_id = %s AND artifact = 'server_groups'", (hid,))
+    if not has_row:
+        admin.execute("DELETE FROM vault_row WHERE host_id = %s", (hid,))
+    before = _export(client)
+    r = _vault(client, "mr-beta-server", {"cells": {"Access": "ssh key"}, "source": OWNER})
+    assert r.status_code == 422, r.text
+    body = r.json()
+    assert body["error"] == "invalid-vault-row"
+    assert body["issues"][0]["path"] == "$" and "server_groups" in body["issues"][0]["reason"]
+    assert _export(client) == before and _events(admin) == []

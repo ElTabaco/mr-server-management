@@ -2,7 +2,8 @@
 with a required source and journaled.
 
 - PATCH /v1/hosts/{name}/vault-row {"cells": {<column>: text | null}, "source": ...} merges the cells of the
-  host's vault_row (created when missing; null removes a cell). A column is one of the host group's vault
+  host's vault_row (created when missing; null removes a cell). The host needs a server_groups artifact entry
+  (the generator renders only those rows; none -> 422, I14:r2). A column is one of the host group's vault
   columns (DEFAULT_COLUMNS when the group names none) except the derived ones (DERIVED_COLUMNS: Host, RAM,
   Disk - rendered from other facts, never from the cells); a stored cell outside them can only be removed.
   A value is a markdown cell (validate.check_markdown_cell: single line, <= 2000 characters, no HTML comment
@@ -165,7 +166,8 @@ def _cell_issues(cells: dict, writable: set[str]) -> list[dict]:
     description=(
         'Body: `{"cells": {<column>: text | null}, "source": <source object or PREFIX:REF>}`. A column is one'
         " of the host group's vault columns except Host, RAM and Disk; null removes a cell. Each changed cell"
-        " is journaled as an event (kind host:text). 422 invalid-vault-row / lock-fields; 404 host-not-found."
+        " is journaled as an event (kind host:text). The host needs a server_groups artifact entry"
+        " (else 422). 422 invalid-vault-row / lock-fields; 404 host-not-found."
     ),
 )
 def patch_vault_row(request: Request, name: str, body: dict = Body(...)):  # noqa: B008
@@ -180,6 +182,13 @@ def patch_vault_row(request: Request, name: str, body: dict = Body(...)):  # noq
         src = _source(data["source"], VAULT_ERROR)
         with _db(request) as conn:
             hid, current = _lock_host(conn, name)
+            entry = conn.execute(
+                "SELECT sort_order FROM artifact_entry WHERE host_id = %s AND artifact = 'server_groups'",
+                (hid,),
+            ).fetchone()
+            if entry is None:  # I14:r2: the generator renders vault rows of server_groups entries only
+                reason = "the host has no server_groups artifact entry, so its vault row is never rendered"
+                raise _Refused(422, VAULT_ERROR, issues=[_issue("$", "reference", reason)])
             row = conn.execute("SELECT cells FROM vault_row WHERE host_id = %s FOR UPDATE", (hid,)).fetchone()
             stored = dict(row[0]) if row is not None else {}
             issues = _cell_issues(cells, _writable_columns(conn, hid))
@@ -195,14 +204,9 @@ def patch_vault_row(request: Request, name: str, body: dict = Body(...)):  # noq
                     new[col] = value
             if changes:
                 if row is None:
-                    order = conn.execute(
-                        "SELECT sort_order FROM artifact_entry"
-                        " WHERE host_id = %s AND artifact = 'server_groups'",
-                        (hid,),
-                    ).fetchone()
                     conn.execute(
                         "INSERT INTO vault_row (host_id, cells, sort_order) VALUES (%s, %s, %s)",
-                        (hid, Jsonb(new), order[0] if order else 0),
+                        (hid, Jsonb(new), entry[0]),
                     )
                 else:
                     conn.execute("UPDATE vault_row SET cells = %s WHERE host_id = %s", (Jsonb(new), hid))
