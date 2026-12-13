@@ -671,6 +671,33 @@ def test_sec3_http_links_in_any_case_and_plain_entities_stay(value):
     assert validate.check_api_markdown_cell(value) == value
 
 
+@pytest.mark.parametrize(
+    "value",
+    ["[x](R&D.md)", "[x](R&amp;D.md)", "[x](a_b:c.md)", "[x](1x:y)", "see [x](notes&more)"],
+)
+def test_r20_a_refused_target_without_a_scheme_names_the_rule(value):
+    """I14:r20: a relative target with ':' or '&' before its first '/', '?' or '#' is refused with a reason
+    that says what to change (fixed text, the value is not echoed)."""
+    with pytest.raises(validate.ValidationError) as exc:
+        validate.check_api_markdown_cell(value)
+    reason = exc.value.reason
+    assert "without a scheme" in reason and "':'" in reason and "'&'" in reason and "'./'" in reason
+    assert value not in reason and "R&D" not in reason and "notes" not in reason
+
+
+@pytest.mark.parametrize("value", ["[x](javascript:alert(1))", "[x](obsidian&colon;//open)", "[t](tel:+1)"])
+def test_r20_a_refused_scheme_names_the_allowed_schemes(value):
+    with pytest.raises(validate.ValidationError) as exc:
+        validate.check_api_markdown_cell(value)
+    assert "http, https or mailto" in exc.value.reason and "without a scheme" not in exc.value.reason
+    assert value not in exc.value.reason
+
+
+@pytest.mark.parametrize("value", ["[x](./R&D.md)", "[x](a/R&D.md)", "[x](page?a=1&b=2)", "[x](#a:b)"])
+def test_r20_the_way_out_the_reason_names_is_accepted(value):
+    assert validate.check_api_markdown_cell(value) == value
+
+
 SEC4_DEFINITIONS = [
     # audit SEC-4 / I14:r18 (cycle 4): a link reference definition gives any '[label]' in the note a target
     # with any scheme, so no API-written line may hold one - whatever its target

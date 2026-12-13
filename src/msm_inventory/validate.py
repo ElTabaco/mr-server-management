@@ -429,26 +429,37 @@ def _decoded(s: str) -> str | None:
     return None
 
 
-def _link_target_refused(s: str) -> bool:
-    """I14:r14 / SEC-3: True when a link target of S has a scheme other than http / https / mailto. Judged
-    after decoding character references ('javascript&colon;', '&#106;avascript:'), dropping backslashes (a
-    CommonMark escape) and what a browser's URL parser ignores, case-insensitively ('HTTPS://' passes). A
-    target without a scheme passes only when no ':' and no '&' (a reference left after decoding, e.g.
-    'javascript&COLON;') comes before its first '/', '?' or '#' (a relative path or an anchor); anything else
-    that looks like a scheme is refused. Linear: each head stops at the next bracket or parenthesis."""
+# I14:r20: refusal reasons of the link rule - fixed text that names the rule, never the value
+_LINK_REASON_SCHEME = "a link target may only use the http, https or mailto scheme"
+_LINK_REASON_NO_SCHEME = (
+    "a link target without a scheme must have no ':' or '&' before its first '/', '?' or '#'"
+    " (start a relative path with './')"
+)
+_LINK_REASON_NESTED = f"character references nested more than {_UNESCAPE_ROUNDS} levels deep"
+
+
+def _link_target_refused(s: str) -> str | None:
+    """I14:r14 / SEC-3: the reason when a link target of S has a scheme other than http / https / mailto,
+    else None. Judged after decoding character references ('javascript&colon;', '&#106;avascript:'), dropping
+    backslashes (a CommonMark escape) and what a browser's URL parser ignores, case-insensitively ('HTTPS://'
+    passes). A target without a scheme passes only when no ':' and no '&' (a reference left after decoding,
+    e.g. 'javascript&COLON;') comes before its first '/', '?' or '#' (a relative path or an anchor); anything
+    else that looks like a scheme is refused - with _LINK_REASON_NO_SCHEME when the head is no scheme name
+    (I14:r20: '[x](R&D.md)' -> './R&D.md'), _LINK_REASON_SCHEME when it is one. Linear: each head stops at the
+    next bracket or parenthesis."""
     decoded = _decoded(s)
     if decoded is None:
-        return True
+        return _LINK_REASON_NESTED
     decoded = _URL_IGNORED_RE.sub("", decoded)
     for m in _LINK_TARGET_RE.finditer(decoded):
         head = _TARGET_HEAD_RE.match(decoded, m.end())
         if head is None or head.group(2) == "":
             continue
         if head.group(2) == "&" or not _SCHEME_NAME_RE.fullmatch(head.group(1)):
-            return True
+            return _LINK_REASON_NO_SCHEME
         if head.group(1).lower() not in _ALLOWED_SCHEMES:
-            return True
-    return False
+            return _LINK_REASON_SCHEME
+    return None
 
 
 def _ends_inside_link_target(s: str) -> bool:
@@ -469,8 +480,11 @@ def refuse_active_markdown(kind: str, s: str) -> str:
     S may hold several lines joined with '\\n' (a group's intro, one Markdown paragraph): a link target or a
     definition label that spans lines is judged as a whole. KIND names the rule in the error; the value is
     never echoed."""
-    if _ACTIVE_MARKDOWN_RE.search(s) or _link_target_refused(s):
+    if _ACTIVE_MARKDOWN_RE.search(s):
         raise ValidationError(kind, "plain text and links only (no HTML tag, no image, no non-http(s) link)")
+    reason = _link_target_refused(s)
+    if reason is not None:
+        raise ValidationError(kind, reason)
     if _LINK_DEFINITION_RE.search(s):
         raise ValidationError(kind, "no link reference definition ('[label]: ...' at the start of a line)")
     if _ends_inside_link_target(s):

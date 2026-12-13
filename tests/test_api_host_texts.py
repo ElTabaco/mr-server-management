@@ -720,6 +720,19 @@ def test_sec3_active_markdown_in_a_cell_is_refused(env, value):
     assert _export(client) == before and _events(admin) == []
 
 
+def test_r20_a_relative_target_with_an_ampersand_gets_a_reason_that_names_the_rule(env):
+    """I14:r20: '[x](R&D.md)' is refused (a '&' before the first '/' could end a scheme after decoding); the
+    422 reason says what to change, without the value."""
+    client, admin = env
+    r = _vault(client, "mr-beta-server", {"cells": {"Access": "[x](R&D.md)"}, "source": OWNER})
+    assert r.status_code == 422 and r.json()["error"] == "invalid-vault-row", r.text
+    [issue] = r.json()["issues"]
+    assert issue["path"] == "$.cells.Access" and "without a scheme" in issue["reason"]
+    assert "'./'" in issue["reason"] and "R&D" not in r.text and _events(admin) == []
+    r = _vault(client, "mr-beta-server", {"cells": {"Access": "[x](./R&D.md)"}, "source": OWNER})
+    assert r.status_code == 200, r.text
+
+
 @pytest.mark.parametrize(
     "value",
     [
