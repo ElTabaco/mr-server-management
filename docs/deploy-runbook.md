@@ -323,7 +323,8 @@ Same steps 1-9 (no migration: step 4 recreates the API pod only); what is specif
 - `host:text` joins the reserved event kinds (`POST /v1/events` 422, `DELETE` 409). `POST /v1/events` now takes
   only kinds of `a-z`, `0-9`, `-`, `_` (first a letter or digit, at most 64); any other kind is 422
   `invalid-kind` (a client posting `Wartung` or `Änderung` must switch to `wartung` / `aenderung`). Stored
-  kinds stay readable.
+  kinds stay readable. Tools that read events compare the kind exactly (`host-text` or `llm_history` posted
+  by a client is not the reserved `host:text` / `llm-history`).
 - Shared rules in `validate`: `is_ssh_host_comment_start` / `rename_ssh_host_comment` (the SSH config comment
   split rule: `# <name>` followed by the end or a non-word character - for names ending in a letter or digit
   the same as before; the rename rewrites a line's leading pattern when that pattern - matched over the entry's

@@ -680,3 +680,17 @@ def test_a_chunked_delete_body_over_the_cap_is_413():
     chunks = [b"x" * 600] * 50
     status, pulled = asyncio.run(_run(_gate_app(), "DELETE", "/v1/exceptions/omega", bearer(RW), chunks))
     assert status == 413 and pulled == 2
+
+
+def test_r16_events_are_filtered_by_the_exact_kind(env):
+    """I14:r16: a client may post a kind that differs from a reserved one by a visible ASCII character
+    ('host-text', 'llm_history'); readers compare the kind exactly, so GET /v1/events?kind=host:text never
+    lists it."""
+    client, _ = env
+    for kind in ("host-text", "host_text", "llm_history"):
+        r = _post(client, "/events", {"host": "mr-gamma-nas", "kind": kind, "detail": {"note": "x"}})
+        assert r.status_code == 201, r.text
+    for reserved in ("host:text", "llm-history"):
+        listed = _get(client, f"/events?kind={reserved}").json()
+        assert {e["kind"] for e in listed} <= {reserved}
+    assert [e["kind"] for e in _get(client, "/events?kind=host-text").json()] == ["host-text"]

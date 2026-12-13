@@ -133,7 +133,11 @@ lines above the host in the SSH config and in ssh-sudo). `PUT`/`PATCH /v1/hosts/
   `:`, spaces, non-ASCII letters, invisible characters, colon / hyphen look-alikes) is 422 `invalid-kind`, the
   kind not echoed. The reserved kinds (`migration`, `llm-history`, `llm-authorization`, `rename`, `host:text`)
   are 422 `reserved-kind`. Kinds already stored outside the allow-list (an import, older data such as
-  `Wartung`) stay readable through `GET /v1/events?kind=...`; only the POST applies the rule.
+  `Wartung`) stay readable through `GET /v1/events?kind=...`; only the POST applies the rule. A reader (a
+  tool, a report, `GET /v1/events?kind=...`) compares the kind EXACTLY, byte for byte: the allow-list still lets
+  a client post a kind that differs from a reserved one by a visible ASCII character (`host-text`,
+  `host_text`, `llm_history`, `renames`), and such an event is not a journal, history or rename event - only the
+  exact reserved strings are, and only the server writes them.
 - Shape limits first (PERF-3): a body nested deeper than 3 levels, with more than 256 keys and list items, a key
   or string longer than 8000 characters, or more than 256 KiB of text is 422 (`invalid-vault-row` /
   `invalid-artifact-entry`, path `$`, a fixed reason, nothing echoed) before the secret scan and the lock-field
