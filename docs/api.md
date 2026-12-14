@@ -113,21 +113,23 @@ lines above the host in the SSH config and in ssh-sudo). `PUT`/`PATCH /v1/hosts/
   space before the target, a title (`[x](https://example.org "t")`), a reference link or definition (`[docs][a]`,
   `[a]: ...`, also behind a list marker of any length or a definition-list `:`), a wiki link (`[[Note]]`), a
   code span, an attribute list (`{: ...}`, `{href=...}`), raw HTML or an autolink (`<...>`), an image and
-  `R&amp;D` or `a &#58 b`. The 422 reason is fixed text that starts with `plain text and links written exactly as
-  [text](https://...), [text](http://...) or [text](mailto:...)` and names the broken part (`'[' and ']' only in
-  such a link ...`, ``no '`', '<' or '{' anywhere``, `no character reference (&name; &#n; &#xh;, &#n / &#xh also
-  without ';')`, `no image ('!' right before a link)`, `no control or format character`); the value is never
-  echoed. The grammar is checked in one linear pass with an input cap of 65536 characters. A cell sent with the
-  value it already has is a no-op and is not judged, so cells imported under the import rule (they may hold a
-  code span) can be sent back unchanged; other cells of the row are not judged either. Cells written by the owner
-  and imported keep the import rule. The same rule (SEC-4) applies to a group's `vault.heading`, each
-  `vault.intro` line and each of `vault.columns` written through `POST /v1/groups` and `PUT /v1/groups/{name}`
-  (422 `invalid-group`, the issue path names the line). `PUT` judges only what it changes: a heading, intro line
-  or column equal to the stored one at the same position is taken unchanged, so sending a live group back never
-  fails. The intro lines render as one Markdown paragraph, so a changed intro is also judged joined with line
-  breaks (issue path `$.vault.intro`): it passes only when every line is in the allowed form - a stored intro
-  line outside it can only be kept in an unchanged intro. `POST` judges everything. `POST /v1/import/initial`
-  keeps the import rule.
+  `R&amp;D` or `a &#58 b`. The rule does not judge bare text a viewer may auto-link: `obsidian://...`,
+  `www.example.org`, `//host/x` or `ftp://...` without `[..](..)` is plain text and stays, and a viewer that
+  auto-links bare text may show it as a link. The 422 reason is fixed text that starts with `plain text and links
+  written exactly as [text](https://...), [text](http://...) or [text](mailto:...)` and names the broken part
+  (`'[' and ']' only in such a link ...`, ``no '`', '<' or '{' anywhere``, `no character reference (&name; &#n;
+  &#xh;, &#n / &#xh also without ';')`, `no image ('!' right before a link)`, `no control or format character`);
+  the value is never echoed. The grammar is checked in one linear pass with an input cap of 65536 characters. A
+  cell sent with the value it already has is a no-op and is not judged, so cells imported under the import rule
+  (they may hold a code span) can be sent back unchanged; other cells of the row are not judged either. Cells
+  written by the owner and imported keep the import rule. The same rule (SEC-4) applies to a group's
+  `vault.heading`, each `vault.intro` line and each of `vault.columns` written through `POST /v1/groups` and
+  `PUT /v1/groups/{name}` (422 `invalid-group`, the issue path names the line). `PUT` judges only what it
+  changes: a heading, intro line or column equal to the stored one at the same position is taken unchanged, so
+  sending a live group back never fails. The intro lines render as one Markdown paragraph, so a changed intro is
+  also judged joined with line breaks (issue path `$.vault.intro`): it passes only when every line is in the
+  allowed form - a stored intro line outside it can only be kept in an unchanged intro. `POST` judges everything.
+  `POST /v1/import/initial` keeps the import rule.
 - `PUT /v1/hosts/{name}/artifacts/{artifact}` `{"comment_before": ["# ...", ...], "source": ...}` replaces the
   comment lines of the host's EXISTING entry (`ssh_config`, `ssh_sudo`, `lock_registry`, `server_groups`;
   another name -> 422 `unknown-artifact`, no entry -> 404 `artifact-entry-not-found` - entries follow the access

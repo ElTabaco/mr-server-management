@@ -709,6 +709,12 @@ ALLOW_LIST_ACCEPTED = [
     "see [a](https://example.org) and [b](https://example.org/b#frag)",
     "## omega [docs](HTTPS://example.org/omega)",
     "[a](https://example.org)[b](https://example.org/b)",
+    # bare text a viewer may auto-link is plain text: the rule does not judge it (docs/api.md, audit OBS-2)
+    "obsidian://open?vault=v",
+    "see www.example.org",
+    "//evil.example/x",
+    "ftp://example.org/x",
+    "https://example.org/x",
 ]
 
 
