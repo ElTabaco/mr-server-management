@@ -114,6 +114,10 @@ SEC4_ACTIVE = [
     ("heading", "## omega [x](MA\u0130LTO:a@b.c)", "$.vault.heading"),
     ("intro", "see [x](MA\u0130LTO:a@b.c)", "$.vault.intro[1]"),
     ("columns", "[x](MA\u0130LTO:a@b.c)", "$.vault.columns[1]"),
+    # audit OBS-1: a numeric reference without its ';'
+    ("heading", "## omega &#106", "$.vault.heading"),
+    ("intro", "see a &#x202e b", "$.vault.intro[1]"),
+    ("columns", "IP&#58", "$.vault.columns[1]"),
 ]
 
 

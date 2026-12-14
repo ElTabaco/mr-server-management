@@ -392,9 +392,9 @@ def check_markdown_cell(value: object) -> str:
 # I14 cycle 6 (owner decision): text the API writes into the owner's Server-Groups.md - vault cells (PATCH
 # .../vault-row) and a group's vault heading / intro lines / columns - is judged by a strict allow-list, not
 # by deny rules. Each line is a sequence of
-#   (a) plain text: none of '[', ']', '`', '<', '{', no character reference (&name; &#n; &#xh; - a bare '&'
-#       as in 'R&D' or 'A & B' stays), no control or format character (Unicode Cc, Cf, Cs, Zl, Zp); '>'
-#       stays ('RAM > 16 GB');
+#   (a) plain text: none of '[', ']', '`', '<', '{', no character reference (&name; &#n; &#xh;, a numeric one
+#       also without ';' - a bare '&' as in 'R&D' or 'A & B' stays), no control or format character (Unicode
+#       Cc, Cf, Cs, Zl, Zp); '>' stays ('RAM > 16 GB');
 #   (b) a link written exactly as [text](http://...), [text](https://...) or [text](mailto:...): text of
 #       1-200 characters without '[', ']', '`', '<', '{', '\'; a target of the scheme (any ASCII letter case;
 #       Unicode case folding would take U+017F for 's', U+0131 / U+0130 for 'i': audit SEC-5) and 1-500
@@ -411,14 +411,16 @@ _MD_FORM = (
 _MD_REASON_LONG = f"{_MD_FORM}: at most {MARKDOWN_TEXT_MAX} characters"
 _MD_REASON_CHAR = f"{_MD_FORM}: no control or format character"
 _MD_REASON_TOKEN = f"{_MD_FORM}: no '`', '<' or '{{' anywhere"
-_MD_REASON_REFERENCE = f"{_MD_FORM}: no character reference (&name; &#n; &#xh;)"
+_MD_REASON_REFERENCE = f"{_MD_FORM}: no character reference (&name; &#n; &#xh;, &#n / &#xh also without ';')"
 _MD_REASON_BRACKET = (
     f"{_MD_FORM}: '[' and ']' only in such a link (no other target, title, reference link or definition)"
 )
 _MD_REASON_IMAGE = f"{_MD_FORM}: no image ('!' right before a link)"
 _MD_REFUSED_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Zl", "Zp"})
 _MD_TOKEN_RE = re.compile(r"[`<{]")
-_MD_REFERENCE_RE = re.compile(r"&[#A-Za-z0-9]+;")
+# a numeric reference also without its ';' (python-markdown completes '&#106' / '&#x6a': audit OBS-1); a
+# named one needs the ';' ('R&D', '&colon' stay plain text in every renderer tested)
+_MD_REFERENCE_RE = re.compile(r"&[#A-Za-z0-9]+;|&#[0-9]|&#[xX][0-9A-Fa-f]")
 _MD_BRACKET_RE = re.compile(r"[\[\]]")
 _MD_URL_CHARS = r"""[^\s()<>`\[\]\\{}|"']"""
 _MD_LINK_RE = re.compile(

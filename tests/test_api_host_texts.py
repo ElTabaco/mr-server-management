@@ -723,6 +723,9 @@ def test_a_host_without_a_server_groups_entry_can_still_remove_stale_cells(env):
         "[x](http\u017f://example.org/a)",
         "[x](ma\u0131lto:a@b.c)",
         "[x](MA\u0130LTO:a@b.c)",
+        # audit OBS-1: a numeric reference without its ';'
+        "a &#58 b",
+        "[a](https://e.example/&#106)",
     ],
 )
 def test_sec3_active_markdown_in_a_cell_is_refused(env, value):

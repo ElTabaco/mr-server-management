@@ -344,16 +344,16 @@ Same steps 1-9 (no migration: step 4 recreates the API pod only); what is specif
   `POST /v1/groups` / `PUT /v1/groups/{name}`, are plain text plus links written exactly as
   `[text](https://...)`, `[text](http://...)` or `[text](mailto:...)` (an allow-list, owner decision in the
   last review round; [API](api.md#generated-file-text-of-a-host-issue-14) has the exact grammar). Anything
-  else holding `[`, `]`, `` ` ``, `<`, `{`, a character reference (`&name;` / `&#n;` / `&#xh;`), a control or
-  a format character is 422 (`invalid-vault-row` / `invalid-group`) with a fixed reason that explains the
-  allowed form; `RAM > 16 GB`, `R&D`, `A & B` and `HTTPS://` in a link stay. Relative links, link titles,
-  reference links and code spans that were accepted by the earlier drafts of this rule are refused now.
-  Imports keep their rule, so live text may lie outside the allow-list: a cell sent with its stored value is
-  not judged, and `PUT /v1/groups/{name}` takes a heading, intro line or column equal to the stored one at the
-  same position unchanged (sending a live group back never fails); a changed intro must have every line in the
-  allowed form (the lines render as one paragraph). To change such a cell or intro through the API, rewrite it
-  in the allowed form (a code span becomes plain text). A request of `null`s alone removes stale cells of a
-  host without a `server_groups` entry.
+  else holding `[`, `]`, `` ` ``, `<`, `{`, a character reference (`&name;` / `&#n;` / `&#xh;`, a numeric
+  one also without `;`), a control or a format character is 422 (`invalid-vault-row` / `invalid-group`) with a
+  fixed reason that explains the allowed form; `RAM > 16 GB`, `R&D`, `A & B` and `HTTPS://` in a link stay.
+  Relative links, link titles, reference links and code spans that were accepted by the earlier drafts of this
+  rule are refused now. Imports keep their rule, so live text may lie outside the allow-list: a cell sent with
+  its stored value is not judged, and `PUT /v1/groups/{name}` takes a heading, intro line or column equal to the
+  stored one at the same position unchanged (sending a live group back never fails); a changed intro must have
+  every line in the allowed form (the lines render as one paragraph). To change such a cell or intro through the
+  API, rewrite it in the allowed form (a code span becomes plain text). A request of `null`s alone removes stale
+  cells of a host without a `server_groups` entry.
 - Tests: `requirements/dev.txt` adds `markdown` and `markdown-it-py` (test-only, hashed in `dev.lock`; the API
   image is unchanged) for `tests/test_markdown_render_fuzz.py`, a seeded differential render check of the
   allow-list.
