@@ -309,6 +309,66 @@ Same steps 1-9; what is specific to this release:
 - The reworked Grafana page (separate dashboard repository; its OS column reads `reporting.os`): merge it only
   after `0007` is live, or the panel errors (missing relation).
 
+### Release notes 0.2.2 (unreleased draft, no migration; issue #14: generated-file text through the API)
+
+Unreleased: `pyproject.toml` and `docs/openapi.json` stay at 0.2.1 until the release bump, which lands with the
+release (the version mentions "0.2.2" in these docs name that coming release).
+
+Same steps 1-9 (no migration: step 4 recreates the API pod only); what is specific to this release:
+
+- New routes `PATCH /v1/hosts/{name}/vault-row` and `PUT /v1/hosts/{name}/artifacts/{artifact}` (rules:
+  [API](api.md#generated-file-text-of-a-host-issue-14)): a host's `Server-Groups.md` cells and its comment lines
+  in the SSH config / ssh-sudo change with a required source and a `host:text` event per changed path (the
+  newest 20 per host and path are kept; the API prunes older ones). Before 0.2.2 only an import could change
+  them, so they went stale when a host's role changed.
+- `host:text` joins the reserved event kinds (`POST /v1/events` 422, `DELETE` 409). `POST /v1/events` now takes
+  only kinds of `a-z`, `0-9`, `-`, `_` (first a letter or digit, at most 64); any other kind is 422
+  `invalid-kind` (a client posting `Wartung` or `Änderung` must switch to `wartung` / `aenderung`). Stored
+  kinds stay readable. Tools that read events compare the kind exactly (`host-text` or `llm_history` posted
+  by a client is not the reserved `host:text` / `llm-history`).
+- Shared rules in `validate`: `is_ssh_host_comment_start` / `rename_ssh_host_comment` (the SSH config comment
+  split rule: `# <name>` followed by the end or a non-word character - for names ending in a letter or digit
+  the same as before; the rename rewrites a line's leading pattern when that pattern - matched over the entry's
+  old Host patterns only, longest first, the parser's own set - is itself renamed, e.g. `# host.lan ...` for a
+  rename of the pattern `host`, but not `# host.lan ...` while `host.lan` is a kept pattern, and never because
+  of a host name or alias that is no Host pattern of an imported entry)
+  and `check_ssh_sudo_comment` (`#` or `# text` without trailing whitespace - what the ssh-sudo parser
+  stores; the generator and `snapshot.validate` apply it too, so an import with another ssh_sudo comment line
+  is refused instead of breaking `inventory generate`).
+- The `lock-fields` 422 of the host routes never echoes a secret-shaped key (the body is secret-scanned
+  first); `PUT /v1/hosts/{name}/facts` answers 404 (not 500) for a host deleted while the request runs. The host
+  and host-text routes refuse a body beyond cheap shape limits (depth, items, string length) first, with a
+  fixed 422 reason ([API](api.md#generated-file-text-of-a-host-issue-14)); `PUT .../facts` checks them on its
+  whole body (a `storage` list of more than 10000 volumes was written before), 422 `invalid-facts`.
+- A vault cell written through the API, and a group's vault heading, intro lines and columns written through
+  `POST /v1/groups` / `PUT /v1/groups/{name}`, are plain text plus links written exactly as
+  `[text](https://...)`, `[text](http://...)` or `[text](mailto:...)` (an allow-list, owner decision in the
+  last review round; [API](api.md#generated-file-text-of-a-host-issue-14) has the exact grammar). Anything
+  else holding `[`, `]`, `` ` ``, `<`, `{`, a character reference (`&name;` / `&#n;` / `&#xh;`, a numeric
+  one also without `;`), a control or a format character is 422 (`invalid-vault-row` / `invalid-group`) with a
+  fixed reason that explains the allowed form; `RAM > 16 GB`, `R&D`, `A & B` and `HTTPS://` in a link stay.
+  Relative links, link titles, reference links and code spans that were accepted by the earlier drafts of this
+  rule are refused now. Imports keep their rule, so live text may lie outside the allow-list: a cell sent with
+  its stored value is not judged, and `PUT /v1/groups/{name}` takes a heading, intro line or column equal to the
+  stored one at the same position unchanged (sending a live group back never fails); a changed intro must have
+  every line in the allowed form (the lines render as one paragraph). To change such a cell or intro through the
+  API, rewrite it in the allowed form (a code span becomes plain text). A request of `null`s alone removes stale
+  cells of a host without a `server_groups` entry.
+- Tests: `requirements/dev.txt` adds `markdown` and `markdown-it-py` (test-only, hashed in `dev.lock`; the API
+  image is unchanged) for `tests/test_markdown_render_fuzz.py`, a seeded differential render check of the
+  allow-list.
+- `GET /v1/hosts/{name}` and every host write (`POST/PUT/PATCH /v1/hosts...`, `PATCH .../vault-row`,
+  `PUT .../artifacts/{a}`, `PUT .../facts`) answer from the host's own rows (`snapshot_io.export_host`, the same
+  JSON as the host in `GET /v1/export`) instead of exporting the whole database inside the write transaction.
+- Step 7: the new lib adds `inventory set HOST vault_row.cells.<Column>=... / artifacts.<a>.comment_before=...`
+  (an empty comment value and a key given twice - also a pair plus the same key in `--file`, and for `inventory
+  service` - are exit 2 naming the key; `[]` clears); the old lib keeps working against the
+  new API (it never sends these keys). Before the lib upgrade, write the
+  values with the API directly.
+- Step 6 check: set a stale cell / comment of one host with `--source owner:<date>`, then `inventory generate all
+  --out-dir DIR` shows the new text in that host's row / Host entry only, `GET /v1/events?host=<h>&kind=host:text`
+  lists the change, and after the next `inventory lock sync` generate + `cmp` against the live files is EQUAL.
+
 ## Unswitch
 
 On a G14 failure, or later on an owner go: `hermes/install.py --rollback --pre-switch DIR --config C --prefix P

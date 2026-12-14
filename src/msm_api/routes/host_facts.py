@@ -13,6 +13,8 @@ boolean; a device name at most once). A new or changed value takes the client's 
 an unchanged value keeps its stored source unless the client sends a different one (re-stamp). Columns come
 from a fixed allow-list (never from input keys); text values pass validate.check_text and the secret guard.
 Answer: the host as GET /v1/hosts/{name}. Unknown host -> 404 host-not-found; a bad body -> 422 invalid-facts.
+I14:r15: the host routes' shape limits (hosts.LIMITS) are checked on the WHOLE body first - before any part is
+validated or the database is touched (422 invalid-facts, path '$', a fixed reason, nothing echoed).
 """
 
 from __future__ import annotations
@@ -21,7 +23,7 @@ from fastapi import APIRouter, Body, Request
 from psycopg import sql
 from psycopg.types.json import Jsonb
 
-from msm_api import mentions, snapshot_io
+from msm_api import mentions, shape, snapshot_io
 from msm_api.models import Source
 from msm_api.routes import hosts
 from msm_api.routes.resources import _db, _issue, _Refused, _run, _secrets, _stamp
@@ -127,8 +129,9 @@ def _write_row(conn, table: str, cols: tuple, hid: int, row: dict, sources: dict
     conn.execute(query, (hid, *(row[c] for c in cols), Jsonb(sources)))
 
 
-def _host(conn, name: str) -> dict | None:
-    return next((h for h in snapshot_io.export(conn)["hosts"] if h["name"] == name), None)
+def _host(conn, hid: int) -> dict | None:
+    """The host as GET /v1/hosts/{name}, built from its own rows (PERF-1, snapshot_io.export_host)."""
+    return snapshot_io.export_host(conn, hid)
 
 
 @router.put(
@@ -152,13 +155,19 @@ def put_facts(request: Request, name: str, body: dict = Body(...)):  # noqa: B00
                 ERROR,
                 issues=[_issue("$", "structure", "hardware, os, storage, disks and/or interfaces")],
             )
+        too_big = shape.refusal(body, hosts.LIMITS)  # I14:r15: the whole body, before any part or the DB
+        if too_big:
+            raise _Refused(422, ERROR, issues=[_issue("$", "structure", too_big)])
         with _db(request) as conn:
             found = mentions.resolve(conn, name)
             if found is None:
                 raise _Refused(404, "host-not-found")
             hid = found[0]
-            current = conn.execute("SELECT name FROM host WHERE id = %s FOR UPDATE", (hid,)).fetchone()[0]
-            old = _host(conn, current) or {}
+            locked = conn.execute("SELECT name FROM host WHERE id = %s FOR UPDATE", (hid,)).fetchone()
+            if locked is None:  # REL-3: deleted between resolve and the row lock
+                raise _Refused(404, "host-not-found")
+            current = locked[0]
+            old = _host(conn, hid) or {}
             for key, (table, cols, ints) in TABLES.items():
                 if key in body:
                     values, client = _part(f"$.{key}", body[key], cols, ints)
@@ -175,7 +184,7 @@ def put_facts(request: Request, name: str, body: dict = Body(...)):  # noqa: B00
                     refused = _Refused(422, ERROR)
                     refused.response = exc.response
                     raise refused from None
-            return _host(conn, current)
+            return _host(conn, hid)
 
     return _run(write)
 

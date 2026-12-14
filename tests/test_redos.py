@@ -77,3 +77,26 @@ def test_parsers_are_linear_on_long_lines(parser, value):
     ):
         elapsed = _timed(PARSERS[parser], text)
         assert elapsed < LIMIT, f"{parser}({value}): {elapsed * 1000:.1f} ms"
+
+
+MARKDOWN_VALUES = {
+    "brackets": "[" * N,
+    "closing": "]" * N,
+    "open_links": "[a](https://" * (N // 12),
+    "long_text": "[" + "a" * N + "](https://example.org)",
+    "long_target": "[a](https://" + "a" * N + ")",
+    "amp_names": "&" + "a" * N,
+    "amp_many": "&a" * (N // 2),
+    "hash_refs": "&#" * (N // 2),
+    "links": "[a](https://example.org)" * (N // 24),
+    "lines": "[a](https://example.org)\n" * (N // 25),
+    "bang": "![" * (N // 2),
+}
+
+
+@pytest.mark.parametrize("value", sorted(MARKDOWN_VALUES))
+def test_markdown_allow_list_is_linear(value):
+    """I14 cycle 6: the allow-list grammar of API-written vault text (validate.refuse_active_markdown) on
+    worst-case shapes below its input cap."""
+    assert len(MARKDOWN_VALUES[value]) <= validate.MARKDOWN_TEXT_MAX
+    assert _timed(validate.refuse_active_markdown, "text", MARKDOWN_VALUES[value]) < LIMIT

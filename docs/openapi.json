@@ -368,6 +368,121 @@
         }
       }
     },
+    "/v1/hosts/{name}/vault-row": {
+      "patch": {
+        "tags": [
+          "hosts"
+        ],
+        "summary": "Change vault_row cells of a host (source required; journaled)",
+        "description": "Body: `{\"cells\": {<column>: text | null}, \"source\": <source object or PREFIX:REF>}`. A column is one of the host group's vault columns except Host, RAM and Disk; null removes a cell. Each changed cell is journaled as an event (kind host:text). Setting a value needs a server_groups artifact entry (else 422; nulls alone remove stale cells). 422 invalid-vault-row / lock-fields; 404 host-not-found.",
+        "operationId": "patch_vault_row_v1_hosts__name__vault_row_patch",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/hosts/{name}/artifacts/{artifact}": {
+      "put": {
+        "tags": [
+          "hosts"
+        ],
+        "summary": "Replace the comment_before lines of a host's artifact entry (source required; journaled)",
+        "description": "Body: `{\"comment_before\": [line, ...], \"source\": <source object or PREFIX:REF>}`. Lines start with '#' (single line); for ssh_config the first line names one of the entry's Host patterns (`# <pattern>`); for ssh_sudo every line is `#` or `# text` without trailing whitespace; server_groups and lock_registry take only an empty list. The change is journaled as an event (kind host:text). 422 unknown-artifact / invalid-artifact-entry / lock-fields; 404 host-not-found / artifact-entry-not-found.",
+        "operationId": "put_artifact_entry_v1_hosts__name__artifacts__artifact__put",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          },
+          {
+            "name": "artifact",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Artifact"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/hosts": {
       "get": {
         "tags": [

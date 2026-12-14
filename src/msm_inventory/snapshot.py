@@ -290,6 +290,8 @@ class _Checker:
                 v.check_note(value)
             elif kind == "journal_text":
                 v.check_journal_text(value)
+            elif kind == "ssh_sudo_comment":
+                v.check_ssh_sudo_comment(value)
             else:
                 v.check(kind, value)
         except v.ValidationError as exc:
@@ -528,7 +530,9 @@ def _check_host(c: _Checker, path: str, h: dict, groups: set, entity_types: set)
         art = c.mapping(p, art) or {}
         c.closed(p, art, "artifact")
         c.lines(f"{p}.names", art.get("names", []), "ssh_pattern")
-        c.lines(f"{p}.comment_before", art.get("comment_before", []), "comment")
+        # issue #14 (I14:r1): ssh_sudo lines follow the ssh-sudo parser's stricter line rule
+        kind = "ssh_sudo_comment" if name == "ssh_sudo" else "comment"
+        c.lines(f"{p}.comment_before", art.get("comment_before", []), kind)
         if name == "server_groups" and art.get("comment_before"):
             # B6:c1b - in Markdown a '#' line is a heading (a new group or host section), never inert
             c.add(f"{p}.comment_before", "comment", "must be empty for the server_groups artifact")

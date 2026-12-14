@@ -90,6 +90,232 @@ def test_group_refusals(env):
     assert _post(client, "/groups", {"name": "omega"}, token=RO).status_code == 403
 
 
+SEC4_ACTIVE = [
+    ("heading", "## media <img src=x onerror=alert(1)>", "$.vault.heading"),
+    ("heading", "## [x](javascript&colon;alert(1))", "$.vault.heading"),
+    ("intro", "<img src=x onerror=alert(1)>", "$.vault.intro[1]"),
+    ("intro", "![t](http://evil.example/p.png)", "$.vault.intro[1]"),
+    ("intro", "see [x](obsidian&colon;//open?vault=v)", "$.vault.intro[1]"),
+    ("columns", "<b>Host</b>", "$.vault.columns[1]"),
+    ("columns", "[IP](JavaScript:alert(1))", "$.vault.columns[1]"),
+    # I14 cycle 6: the allow-list also covers heading and columns (review I14:r25)
+    ("heading", "## omega [a]: javascript:alert(1)", "$.vault.heading"),
+    ("heading", "## omega `x`", "$.vault.heading"),
+    ("columns", "[a]: javascript:alert(1)", "$.vault.columns[1]"),
+    ("columns", 'IP{: href="javascript:alert(1)" }', "$.vault.columns[1]"),
+    ("columns", "[IP](#media)", "$.vault.columns[1]"),
+    # audit SEC-5 / I14:r26: the scheme letters are ASCII (no U+017F for 's', no U+0131 / U+0130 for 'i')
+    ("heading", "## omega [x](http\u017f://example.org/a)", "$.vault.heading"),
+    ("intro", "see [x](http\u017f://example.org/a)", "$.vault.intro[1]"),
+    ("columns", "[x](http\u017f://example.org/a)", "$.vault.columns[1]"),
+    ("heading", "## omega [x](ma\u0131lto:a@b.c)", "$.vault.heading"),
+    ("intro", "see [x](ma\u0131lto:a@b.c)", "$.vault.intro[1]"),
+    ("columns", "[x](ma\u0131lto:a@b.c)", "$.vault.columns[1]"),
+    ("heading", "## omega [x](MA\u0130LTO:a@b.c)", "$.vault.heading"),
+    ("intro", "see [x](MA\u0130LTO:a@b.c)", "$.vault.intro[1]"),
+    ("columns", "[x](MA\u0130LTO:a@b.c)", "$.vault.columns[1]"),
+    # audit OBS-1: a numeric reference without its ';'
+    ("heading", "## omega &#106", "$.vault.heading"),
+    ("intro", "see a &#x202e b", "$.vault.intro[1]"),
+    ("columns", "IP&#58", "$.vault.columns[1]"),
+]
+
+
+def _vault_body(where: str, value: str) -> dict:
+    vault = {"heading": "## omega", "intro": ["Example omega nodes."], "columns": ["Host", "IP"]}
+    if where == "heading":
+        vault["heading"] = value
+    else:
+        vault[where] = [vault[where][0], value]
+    return {"vault": vault}
+
+
+@pytest.mark.parametrize(("where", "value", "path"), SEC4_ACTIVE)
+def test_sec4_group_vault_text_written_through_the_api_is_plain_text_and_links(env, where, value, path):
+    """SEC-4: the group vault heading / intro / columns render into the owner's Server-Groups.md; through
+    the group routes they follow the vault-cell rule (plain text and links, link targets judged after
+    decoding). Nothing is written and the value is not echoed."""
+    client, _ = env
+    before = _get(client, "/groups").json()
+    r = _post(client, "/groups", {"name": "omega", **_vault_body(where, value)})
+    assert r.status_code == 422 and r.json()["error"] == "invalid-group", r.text
+    assert [i["path"] for i in r.json()["issues"]] == [path] and value not in r.text
+    r = _put(client, "/groups/media", _vault_body(where, value))
+    assert r.status_code == 422 and r.json()["error"] == "invalid-group", r.text
+    assert value not in r.text
+    assert _get(client, "/groups").json() == before
+
+
+SEC4_MULTI_LINE_INTRO = [
+    # I14:r18 / audit SEC-4 (cycle 4): intro lines render as one paragraph of the owner's note. I14 cycle 6:
+    # every line is judged by the allow-list, so each line that is not plain text and exact links is named.
+    (["[x]: javascript:alert(1)", "Example omega nodes, see [x]."], ["$.vault.intro[0]", "$.vault.intro[1]"]),
+    (["[x]: obsidian&colon;//open?vault=v", "Example omega nodes."], ["$.vault.intro[0]"]),
+    (
+        ["Example omega nodes.", "[a]:", "javascript:alert(1)", "See [docs][a]."],
+        ["$.vault.intro[1]", "$.vault.intro[3]"],
+    ),
+    (["Example omega nodes.", "> [a]: obsidian://open?vault=v"], ["$.vault.intro[1]"]),
+    (["Example omega nodes, see [x](", "javascript:alert(1))"], ["$.vault.intro[0]"]),
+    (["[omega", "nodes]: javascript:alert(1)", "See omega nodes."], ["$.vault.intro[0]", "$.vault.intro[1]"]),
+    # audit cycle 5 SEC-4 / review r23: a definition behind a 10-digit list marker or a definition-list ':'
+    (["1234567890. [a]: javascript:alert(1)", "See omega nodes."], ["$.vault.intro[0]"]),
+    (["Example omega nodes", ":   [a]: javascript:alert(1)"], ["$.vault.intro[1]"]),
+    (["Example omega nodes", ": [a]: obsidian://open?vault=v"], ["$.vault.intro[1]"]),
+    # review r23: an attribute list behind a link or a paragraph (python-markdown attr_list)
+    (['see [x](https://example.org){: href="javascript:alert(1)" }'], ["$.vault.intro[0]"]),
+    (["Example omega nodes {: onclick=alert(1)}"], ["$.vault.intro[0]"]),
+    # audit cycle 5 SEC-3: a code span in front of or inside the scheme
+    (["Omega nodes.", "See [docs](` `javascript:alert(1))."], ["$.vault.intro[1]"]),
+]
+
+
+@pytest.mark.parametrize(("intro", "paths"), SEC4_MULTI_LINE_INTRO)
+def test_sec4_group_intro_lines_are_judged_as_one_text(env, intro, paths):
+    """I14:r18 / I14 cycle 6: every intro line is plain text and exact http(s) / mailto links - no link
+    reference definition (document-wide), no link that continues on the next line, no attribute list or code
+    span. Nothing is written and no value is echoed."""
+    client, _ = env
+    before = _get(client, "/groups").json()
+    vault = {"heading": "## omega", "intro": intro, "columns": ["Host", "IP"]}
+    for r in (
+        _post(client, "/groups", {"name": "omega", "vault": vault}),
+        _put(client, "/groups/media", {"vault": vault}),
+    ):
+        assert r.status_code == 422 and r.json()["error"] == "invalid-group", r.text
+        assert [i["path"] for i in r.json()["issues"]] == paths
+        assert "javascript" not in r.text and "obsidian" not in r.text and "onclick" not in r.text
+        assert all("[text](https://...)" in i["reason"] for i in r.json()["issues"])
+    assert _get(client, "/groups").json() == before
+
+
+def test_sec4_group_vault_plain_text_and_links_are_written(env):
+    client, _ = env
+    vault = {
+        "heading": "## omega [docs](HTTPS://example.org/omega)",
+        "intro": [
+            "Example omega nodes, RAM > 16 GB, R&D, A & B.",
+            "See [notes](https://example.org/notes?a=1&b=2) or [mail](mailto:owner@example.org).",
+        ],
+        "columns": ["Host", "IP", "Role/Status"],
+    }
+    r = _post(client, "/groups", {"name": "omega", "vault": vault})
+    assert r.status_code == 201, r.text
+    assert r.json()["vault"] == vault
+
+
+# I14 cycle 6: imports keep the old rule, so a live group can hold vault text outside the allow-list. PUT
+# /v1/groups/{name} judges only what it changes: a heading or column equal to the stored one at its position
+# and an intro equal to the stored intro are taken unchanged.
+STORED_VAULT = {
+    "heading": "## media `owner`",
+    "intro": ["Owner text with `code`.", "a < b"],
+    "columns": ["Host", "IP", "Access `ssh`", "Role/Status"],
+}
+WRITABLE = ("description", "usage_rule", "hard_restriction", "ssh_comment", "ssh_blank_after_comment")
+
+
+def _store_vault(admin, name: str, vault: dict) -> None:
+    admin.execute(
+        "UPDATE host_group SET vault_heading = %s, vault_intro = %s, vault_columns = %s WHERE name = %s",
+        (vault["heading"], vault["intro"], vault["columns"], name),
+    )
+
+
+def _put_body(client, name: str, **vault) -> dict:
+    group = _get(client, f"/groups/{name}").json()
+    body = {k: group[k] for k in WRITABLE}
+    body["vault"] = {**group["vault"], **vault}
+    return body
+
+
+def test_put_group_takes_a_live_group_back_unchanged(env):
+    client, admin = env
+    _store_vault(admin, "media", STORED_VAULT)
+    body = _put_body(client, "media")
+    body["description"] = "changed"
+    r = _put(client, "/groups/media", body)
+    assert r.status_code == 200, r.text
+    assert r.json()["vault"] == STORED_VAULT and r.json()["description"] == "changed"
+
+
+@pytest.mark.parametrize(
+    "vault",
+    [
+        {"heading": "## media [docs](https://example.org/media)"},
+        {"columns": ["Host", "IP", "Access `ssh`", "Status"]},
+        {"columns": ["Host", "IP", "Access `ssh`", "Role/Status", "User"]},
+        {"intro": ["Example media devices.", "See [docs](https://example.org/media)."]},
+    ],
+)
+def test_put_group_judges_only_changed_vault_text(env, vault):
+    """A changed heading, a new column next to stored ones and an intro of new lines are judged and pass;
+    the stored lines kept at their place are not judged."""
+    client, admin = env
+    _store_vault(admin, "media", STORED_VAULT)
+    r = _put(client, "/groups/media", _put_body(client, "media", **vault))
+    assert r.status_code == 200, r.text
+    assert r.json()["vault"] == {**STORED_VAULT, **vault}
+
+
+@pytest.mark.parametrize(
+    ("vault", "paths"),
+    [
+        ({"heading": "## media `changed`"}, ["$.vault.heading"]),
+        ({"columns": ["Host", "IP", "Access `ssh`", "Role `x`"]}, ["$.vault.columns[3]"]),
+        # a stored column moved to another place is judged like a new one
+        ({"columns": ["Host", "Access `ssh`", "IP", "Role/Status"]}, ["$.vault.columns[1]"]),
+        ({"intro": ["Owner text with `code`.", "a < b", "[a]: javascript:alert(1)"]}, ["$.vault.intro[2]"]),
+        # the intro lines render as one paragraph: a changed intro that keeps a stored line outside the
+        # allow-list is refused as a whole (a new line could complete what the stored line opens)
+        ({"intro": ["Owner text with `code`.", "a < b", "javascript:alert(1))"]}, ["$.vault.intro"]),
+        ({"intro": ["Owner text with `code`."]}, ["$.vault.intro"]),
+        # positions count: a stored line moved up is judged like a new one
+        ({"intro": ["a < b"]}, ["$.vault.intro[0]"]),
+    ],
+)
+def test_put_group_refuses_changed_vault_text_outside_the_allow_list(env, vault, paths):
+    client, admin = env
+    _store_vault(admin, "media", STORED_VAULT)
+    before = _get(client, "/groups/media").json()
+    r = _put(client, "/groups/media", _put_body(client, "media", **vault))
+    assert r.status_code == 422 and r.json()["error"] == "invalid-group", r.text
+    assert [i["path"] for i in r.json()["issues"]] == paths
+    assert all("[text](https://...)" in i["reason"] for i in r.json()["issues"])
+    assert "javascript" not in r.text and not any(f"`{w}`" in r.text for w in ("changed", "x", "ssh", "code"))
+    assert _get(client, "/groups/media").json() == before
+
+
+def test_post_group_judges_every_vault_line(env):
+    """A new group has no stored text: everything is judged."""
+    client, _ = env
+    r = _post(client, "/groups", {"name": "omega", "vault": STORED_VAULT})
+    assert r.status_code == 422, r.text
+    assert [i["path"] for i in r.json()["issues"]] == [
+        "$.vault.heading",
+        "$.vault.intro[0]",
+        "$.vault.intro[1]",
+        "$.vault.columns[2]",
+    ]
+
+
+def test_put_group_of_another_group_does_not_take_stored_text_over(env):
+    """The stored text of one group is no pass for another group."""
+    client, admin = env
+    _store_vault(admin, "media", STORED_VAULT)
+    r = _put(client, "/groups/lab", _put_body(client, "lab", **STORED_VAULT))
+    assert r.status_code == 422, r.text
+
+
+def test_sec4_imports_keep_the_old_group_vault_rule():
+    """SEC-4 applies to API writes only: snapshot.validate (the import) keeps accepting owner-written text."""
+    from msm_inventory import snapshot
+
+    doc = json.loads(json.dumps(EXPECTED))
+    doc["groups"][0]["vault"]["intro"] = ["<b>owner text</b>", "![t](img.png)"]
+    assert [i for i in snapshot.validate(snapshot.normalize(doc)) if ".vault" in i.path] == []
+
+
 # ---------------------------------------------------------------- entity types
 
 
@@ -228,6 +454,90 @@ def test_reserved_event_kinds_cannot_be_posted_or_deleted(env, kind):
     r = _delete(client, f"/events/{eid}")
     assert r.status_code == 409 and r.json()["error"] == "reserved-kind"
     assert admin.execute("SELECT count(*) FROM event WHERE id = %s", (eid,)).fetchone()[0] == 1
+
+
+# SEC-2 / I14:r9 (issue #14 audit, cycle 2): the look-alikes the cycle-2 deny-list let through + controls
+LOOK_ALIKE_KINDS = [
+    "host\u2236text",  # RATIO
+    "host\ua789text",  # MODIFIER LETTER COLON
+    "host\u02d0text",  # MODIFIER LETTER TRIANGULAR COLON
+    "host\u0589text",  # ARMENIAN FULL STOP
+    "host\u05c3text",  # HEBREW PUNCTUATION SOF PASUQ
+    "re\u00adname",  # soft hyphen (invisible)
+    "rename\u034f",  # combining grapheme joiner
+    "rename\ufe0f",  # variation selector
+    "re\U000e0020name",  # tag character
+    "rename\u3164",  # Hangul filler (blank letter)
+    "rename\u2800",  # Braille blank
+    "IIm-history",  # capital I for l
+    "llm\u2010history",  # hyphen
+    "llm\u2011history",  # non-breaking hyphen
+    "llm\u2212history",  # minus sign
+    "mi\u0261ration",  # Latin script g
+    "m\u0131gration",  # dotless i
+    "ren\u0251me",  # Latin alpha
+    "\u0280ename",  # small capital R
+    "re\u0578ame",  # Armenian
+    "rename\u0301",  # combining mark
+    # controls of the cycle-2 deny-list
+    "host\uff1atext",  # fullwidth colon
+    "host\ufe55text",  # small colon
+    "r\u0435name",  # Cyrillic e
+    "Rename",
+    "rename ",
+    # and the cycle-1 cases
+    "Host:Text",
+    " host:text",
+    "host:text\u00a0",
+    "host:other",
+    "x:y",
+    "MIGRATION",
+    "\uff52\uff45\uff4e\uff41\uff4d\uff45",  # fullwidth 'rename'
+    "llm-hi\u0455tory",  # Cyrillic dze
+]
+
+
+@pytest.mark.parametrize("kind", LOOK_ALIKE_KINDS)
+def test_a_client_kind_outside_the_allow_list_is_refused(env, kind):
+    """SEC-2 / I14:r9: a client-posted kind is ASCII lower-case letters, digits, '-' and '_' (first a letter
+    or digit, at most 64) - an allow-list instead of chasing look-alikes. Anything else is 422 invalid-kind
+    and never reaches the INSERT; the answer does not echo the kind."""
+    client, admin = env
+    r = _post(client, "/events", {"kind": kind, "action": "vault_row:cell", "detail": {"path": "x"}})
+    assert r.status_code == 422 and r.json()["error"] == "invalid-kind", r.text
+    assert kind not in r.text
+    assert admin.execute("SELECT count(*) FROM event WHERE action = 'vault_row:cell'").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize(
+    "kind", ["k8s:upgrade", "\u00b5s-latency", "-x", "_x", "a" * 65, "Wartung", "\u00c4nderung"]
+)
+def test_other_kinds_outside_the_allow_list_are_invalid_not_reserved(env, kind):
+    """REL-6: the refusal names the rule that fired (invalid-kind), not reserved-kind."""
+    client, _ = env
+    r = _post(client, "/events", {"kind": kind, "detail": {}})
+    assert r.status_code == 422 and r.json()["error"] == "invalid-kind", r.text
+
+
+@pytest.mark.parametrize(
+    "kind",
+    ["maintenance", "wartung", "aenderung", "note-2", "renamed", "disk_replace", "k8s-upgrade", "a" * 64],
+)
+def test_ordinary_event_kinds_are_still_accepted(env, kind):
+    client, _ = env
+    assert _post(client, "/events", {"kind": kind, "detail": {}}).status_code == 201
+
+
+@pytest.mark.parametrize("kind", ["Wartung", "\u00c4nderung"])
+def test_a_stored_kind_outside_the_allow_list_is_still_readable(env, kind):
+    """The allow-list is for POST only: kinds already stored (an import, older data) stay readable."""
+    import factories as f
+
+    client, admin = env
+    eid = f.event(admin, None, kind=kind, action="x")
+    assert _get(client, f"/events/{eid}").json()["kind"] == kind
+    listed = client.get("/v1/events", params={"kind": kind}, headers=bearer(RO)).json()
+    assert [e["id"] for e in listed] == [eid]
 
 
 # ---------------------------------------------------------------- lock exceptions
@@ -536,3 +846,17 @@ def test_a_chunked_delete_body_over_the_cap_is_413():
     chunks = [b"x" * 600] * 50
     status, pulled = asyncio.run(_run(_gate_app(), "DELETE", "/v1/exceptions/omega", bearer(RW), chunks))
     assert status == 413 and pulled == 2
+
+
+def test_r16_events_are_filtered_by_the_exact_kind(env):
+    """I14:r16: a client may post a kind that differs from a reserved one by a visible ASCII character
+    ('host-text', 'llm_history'); readers compare the kind exactly, so GET /v1/events?kind=host:text never
+    lists it."""
+    client, _ = env
+    for kind in ("host-text", "host_text", "llm_history"):
+        r = _post(client, "/events", {"host": "mr-gamma-nas", "kind": kind, "detail": {"note": "x"}})
+        assert r.status_code == 201, r.text
+    for reserved in ("host:text", "llm-history"):
+        listed = _get(client, f"/events?kind={reserved}").json()
+        assert {e["kind"] for e in listed} <= {reserved}
+    assert [e["kind"] for e in _get(client, "/events?kind=host-text").json()] == ["host-text"]

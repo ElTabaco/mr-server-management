@@ -72,6 +72,8 @@ ROUTES = {
     ("get", "/v1/artifact-texts/{slot_id}"),
     ("put", "/v1/artifact-texts/{slot_id}"),
     ("post", "/v1/migration/unswitch"),
+    ("patch", "/v1/hosts/{name}/vault-row"),
+    ("put", "/v1/hosts/{name}/artifacts/{artifact}"),
 }
 
 

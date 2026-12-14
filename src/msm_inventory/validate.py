@@ -10,17 +10,24 @@ import ipaddress
 import json
 import math
 import re
-from collections.abc import Callable
+import unicodedata
+from collections.abc import Callable, Iterable
 
 __all__ = [
+    "ATTRIBUTE_KEY_RE",
     "KINDS",
+    "MARKDOWN_TEXT_MAX",
     "NAME_RE",
+    "RESERVED_EXCEPTION_KEYS",
+    "RESERVED_EXTRA_KEYS",
     "SSH_OPTION_KEYWORDS",
+    "SSH_SUDO_COMMENT_RE",
     "NOTE_MAX",
     "TEXT_MAX",
     "ValidationError",
     "check",
     "check_alias",
+    "check_api_markdown_cell",
     "check_artifact_text",
     "check_attribute_key",
     "check_comment",
@@ -30,14 +37,19 @@ __all__ = [
     "check_host_name",
     "check_markdown_cell",
     "check_record_name",
+    "check_registry_key",
     "check_registry_value",
     "check_secret_name",
     "check_ssh_keyword",
     "check_ssh_option",
     "check_ssh_pattern",
+    "check_ssh_sudo_comment",
     "check_note",
     "check_text",
     "escape_markdown_cell",
+    "is_ssh_host_comment_start",
+    "refuse_active_markdown",
+    "rename_ssh_host_comment",
 ]
 
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,62}")
@@ -283,6 +295,58 @@ def check_comment(value: object) -> str:
     return s
 
 
+SSH_SUDO_COMMENT_RE = re.compile(r"#(?: .*)?")
+
+
+def check_ssh_sudo_comment(value: object) -> str:
+    """An ssh-sudo HOSTS comment line (issue #14, I14:r1): a comment that is '#' alone or '# ' + text, without
+    trailing whitespace. parsers/ssh_sudo reads `    #` + (nothing | ' ...') and stores the line stripped, so
+    any other line does not round-trip and the generator refuses the file. Shared by the parser, the
+    generator, snapshot.validate and the API's comment_before write."""
+    s = check_comment(value)
+    if not SSH_SUDO_COMMENT_RE.fullmatch(s) or s != s.strip():
+        raise ValidationError(
+            "comment", "an ssh_sudo comment line is '#' or '# text' without trailing whitespace"
+        )
+    return s
+
+
+def _ssh_host_comment_lead(names: Iterable[str]) -> re.Pattern[str]:
+    """`# <one of NAMES>` + the end or a non-word character, at the start of a line (match()). Longest name
+    first, so a rename rewrites the whole name. Not `\\b`: a name may end in '-' or '.', where a word
+    boundary means the opposite (REL-2)."""
+    alternation = "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True))
+    return re.compile(r"# (" + alternation + r")(?!\w)")
+
+
+def is_ssh_host_comment_start(line: str, names: list[str]) -> bool:
+    """The SSH config comment split rule (parsers/ssh_config): a host's comment run starts at the first line
+    `# <one of its Host patterns>` followed by the end or a non-word character. Shared with the API's
+    comment_before write (issue #14) so a stored comment always re-parses to its host, and with the rename
+    (rename_ssh_host_comment), which keeps such a line a start for the new name. The patterns are escaped
+    literals (no backtracking beyond the alternation); no names -> False."""
+    if not names:
+        return False
+    return _ssh_host_comment_lead(names).match(line) is not None
+
+
+def rename_ssh_host_comment(line: str, tokens: dict[str, str], patterns: Iterable[str]) -> str:
+    """T59B / REL-2: rewrite the leading `# <old>` of a host's ssh_config comment line to `# <new>` (TOKENS:
+    old -> new name/alias) by the split rule above; the rest of the line stays free text. I14:r13 / REL-7: the
+    lead is matched over the entry's OLD Host patterns only (PATTERNS - the set the parser and PUT
+    .../artifacts/ssh_config use; longest first) and rewritten only when the matched pattern is itself
+    renamed. A host name or alias that is no Host pattern never decides, and a renamed pattern that is only a
+    prefix of an unchanged longer pattern ('mr-eta' in '# mr-eta-device ...') leaves the line alone. So a line
+    that starts the host's comment before the rename starts it after: either it is unchanged and its pattern
+    is kept, or its pattern became TOKENS[pattern] and the character after it is unchanged."""
+    if not tokens or not patterns:
+        return line
+    m = _ssh_host_comment_lead(patterns).match(line)
+    if m is None or m.group(1) not in tokens:
+        return line
+    return "# " + tokens[m.group(1)] + line[m.end() :]
+
+
 SSH_DEFAULTS_LINE_RE = re.compile(r"    ([A-Za-z]+) ([^ ]+)")
 
 
@@ -323,6 +387,89 @@ def check_markdown_cell(value: object) -> str:
     if "<!--" in s or "-->" in s:
         raise ValidationError("markdown_cell", "must not contain an HTML comment marker")
     return s
+
+
+# I14 cycle 6 (owner decision): text the API writes into the owner's Server-Groups.md - vault cells (PATCH
+# .../vault-row) and a group's vault heading / intro lines / columns - is judged by a strict allow-list, not
+# by deny rules. Each line is a sequence of
+#   (a) plain text: none of '[', ']', '`', '<', '{', no character reference (&name; &#n; &#xh;, a numeric one
+#       also without ';' - a bare '&' as in 'R&D' or 'A & B' stays), no control or format character (Unicode
+#       Cc, Cf, Cs, Zl, Zp); '>' stays ('RAM > 16 GB');
+#   (b) a link written exactly as [text](http://...), [text](https://...) or [text](mailto:...): text of
+#       1-200 characters without '[', ']', '`', '<', '{', '\'; a target of the scheme (any ASCII letter case;
+#       Unicode case folding would take U+017F for 's', U+0131 / U+0130 for 'i': audit SEC-5) and 1-500
+#       (mailto: 1-300) characters without white space, '(', ')', '<', '>', '`', '[', ']', '\', '{', '}', '|',
+#       quotes; not preceded by '!' (an image).
+# Everything else is refused: other schemes, relative targets, titles, reference links and definitions, code
+# spans, attribute lists, raw HTML. Several lines joined with '\n' (a group's intro) are judged line by line,
+# so no link spans lines. Linear: one pass per character class, a link is matched with bounded quantifiers at
+# a '[' and the scan continues after it. Imports keep their rules (check_markdown_cell, snapshot.validate).
+MARKDOWN_TEXT_MAX = 1 << 16  # input cap of the grammar (a joined intro); cells and lines stay at TEXT_MAX
+_MD_FORM = (
+    "plain text and links written exactly as [text](https://...), [text](http://...) or [text](mailto:...)"
+)
+_MD_REASON_LONG = f"{_MD_FORM}: at most {MARKDOWN_TEXT_MAX} characters"
+_MD_REASON_CHAR = f"{_MD_FORM}: no control or format character"
+_MD_REASON_TOKEN = f"{_MD_FORM}: no '`', '<' or '{{' anywhere"
+_MD_REASON_REFERENCE = f"{_MD_FORM}: no character reference (&name; &#n; &#xh;, &#n / &#xh also without ';')"
+_MD_REASON_BRACKET = (
+    f"{_MD_FORM}: '[' and ']' only in such a link (no other target, title, reference link or definition)"
+)
+_MD_REASON_IMAGE = f"{_MD_FORM}: no image ('!' right before a link)"
+_MD_REFUSED_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Zl", "Zp"})
+_MD_TOKEN_RE = re.compile(r"[`<{]")
+# a numeric reference also without its ';' (python-markdown completes '&#106' / '&#x6a': audit OBS-1); a
+# named one needs the ';' ('R&D', '&colon' stay plain text in every renderer tested)
+_MD_REFERENCE_RE = re.compile(r"&[#A-Za-z0-9]+;|&#[0-9]|&#[xX][0-9A-Fa-f]")
+_MD_BRACKET_RE = re.compile(r"[\[\]]")
+_MD_URL_CHARS = r"""[^\s()<>`\[\]\\{}|"']"""
+_MD_LINK_RE = re.compile(
+    r"\[[^\[\]`<{\\\n]{1,200}\]\((?:(?ai:https?://)" + _MD_URL_CHARS + r"{1,500}"
+    r"|(?ai:mailto:)" + _MD_URL_CHARS + r"{1,300})\)"
+)
+
+
+def _markdown_line_refused(line: str) -> str | None:
+    """The reason when LINE (no '\\n') is not a sequence of plain text and exact links, else None."""
+    if any(unicodedata.category(c) in _MD_REFUSED_CATEGORIES for c in line):
+        return _MD_REASON_CHAR
+    if _MD_TOKEN_RE.search(line):
+        return _MD_REASON_TOKEN
+    if _MD_REFERENCE_RE.search(line):
+        return _MD_REASON_REFERENCE
+    pos = 0
+    while True:
+        bracket = _MD_BRACKET_RE.search(line, pos)
+        if bracket is None:
+            return None
+        link = _MD_LINK_RE.match(line, bracket.start())
+        if bracket.group() == "]" or link is None:
+            return _MD_REASON_BRACKET
+        if bracket.start() > 0 and line[bracket.start() - 1] == "!":
+            return _MD_REASON_IMAGE
+        pos = link.end()
+
+
+def refuse_active_markdown(kind: str, s: str) -> str:
+    """I14 cycle 6: S is plain text and links written exactly as [text](http(s)://...) / [text](mailto:...)
+    (the grammar above), judged line by line when S holds several lines joined with '\\n' (a group's intro,
+    one Markdown paragraph). Applied to text the API writes into the owner's Server-Groups.md (vault cells, a
+    group's vault heading / intro / columns); imports keep their rules. KIND names the rule in the error; the
+    reason is fixed text that explains the allowed form, the value is never echoed."""
+    if len(s) > MARKDOWN_TEXT_MAX:
+        raise ValidationError(kind, _MD_REASON_LONG)
+    for line in s.split("\n"):
+        reason = _markdown_line_refused(line)
+        if reason is not None:
+            raise ValidationError(kind, reason)
+    return s
+
+
+def check_api_markdown_cell(value: object) -> str:
+    """A vault cell written through the API (PATCH .../vault-row, SEC-3): check_markdown_cell, and plain
+    text and exact http(s) / mailto links only (refuse_active_markdown, I14 cycle 6). Owner-written cells (the
+    import) keep check_markdown_cell."""
+    return refuse_active_markdown("markdown_cell", check_markdown_cell(value))
 
 
 def escape_markdown_cell(value: object) -> str:

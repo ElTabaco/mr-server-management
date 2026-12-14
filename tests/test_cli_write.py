@@ -185,6 +185,176 @@ def test_set_from_a_file_and_failures_do_not_regenerate(api, tmp_path, calls):
     assert len(calls) == 1
 
 
+# ---------------------------------------------------------------- issue #14: vault_row cells / comment_before
+
+
+def _ex_host(tmp, url, name) -> dict:
+    return next(h for h in _export(tmp, url)["hosts"] if h["name"] == name)
+
+
+def test_set_writes_vault_cells_as_text_with_the_source(api, tmp_path, calls):
+    url, admin = api
+    args = [
+        "set",
+        "mr-beta-server",
+        "vault_row.cells.Role/Status=LLM inference, model B",
+        "vault_row.cells.Access=8080",
+        "--source",
+        "owner:2026-12-13",
+    ]
+    code, out, err = run(tmp_path, url, args)
+    assert code == 0, err
+    cells = _ex_host(tmp_path, url, "mr-beta-server")["vault_row"]["cells"]
+    assert cells == {"Role/Status": "LLM inference, model B", "Access": "8080"}  # text, not a JSON scalar
+    assert "vault_row.cells.Role/Status" in out
+    rows = admin.execute("SELECT source FROM event WHERE kind = 'host:text'").fetchall()
+    assert [r[0] for r in rows] == ["owner:2026-12-13", "owner:2026-12-13"]
+    assert len(calls) == 1
+    code, _out, err = run(
+        tmp_path, url, ["set", "mr-beta", "vault_row.cells.Access=null", "--source", "owner:2026-12-13"]
+    )
+    assert code == 0, err
+    assert _ex_host(tmp_path, url, "mr-beta-server")["vault_row"]["cells"] == {
+        "Role/Status": "LLM inference, model B"
+    }
+    assert len(calls) == 2
+
+
+def test_set_writes_an_artifact_comment(api, tmp_path, calls):
+    url, _ = api
+    src = ["--source", "owner:2026-12-13"]
+    key = "artifacts.ssh_config.comment_before"
+    code, _out, err = run(tmp_path, url, ["set", "mr-beta-server", f"{key}=# mr-beta-server: model B", *src])
+    assert code == 0, err
+    assert _ex_host(tmp_path, url, "mr-beta-server")["artifacts"]["ssh_config"]["comment_before"] == [
+        "# mr-beta-server: model B"
+    ]
+    lines = json.dumps(["# mr-beta-server: model B", "# key auth only"])
+    code, _out, err = run(tmp_path, url, ["set", "mr-beta-server", f"{key}={lines}", *src])
+    assert code == 0, err
+    assert _ex_host(tmp_path, url, "mr-beta-server")["artifacts"]["ssh_config"]["comment_before"] == [
+        "# mr-beta-server: model B",
+        "# key auth only",
+    ]
+    code, _out, err = run(tmp_path, url, ["set", "mr-beta-server", f"{key}=[]", *src])
+    assert code == 0, err
+    assert _ex_host(tmp_path, url, "mr-beta-server")["artifacts"]["ssh_config"]["comment_before"] == []
+    assert len(calls) == 3
+
+
+def test_set_text_keys_are_refused_when_mixed_or_bad(api, tmp_path, calls):
+    url, admin = api
+    src = ["--source", "owner:2026-12-13"]
+    before = _export(tmp_path, url)
+    mixed = ["set", "mr-beta-server", "role=x", "vault_row.cells.Access=y", *src]
+    assert run(tmp_path, url, mixed)[0] == 2
+    two = [
+        "set",
+        "mr-beta-server",
+        "artifacts.ssh_config.comment_before=# mr-beta x",
+        "artifacts.ssh_sudo.comment_before=# y",
+        *src,
+    ]
+    assert run(tmp_path, url, two)[0] == 2
+    cells_and_comment = [
+        "set",
+        "mr-beta-server",
+        "vault_row.cells.Access=y",
+        "artifacts.ssh_sudo.comment_before=# y",
+        *src,
+    ]
+    assert run(tmp_path, url, cells_and_comment)[0] == 2
+    for bad in ("vault_row.cells.=x", "vault_row.Access=x", "artifacts.ssh_config.names=x", "artifacts.=x"):
+        assert run(tmp_path, url, ["set", "mr-beta-server", bad, *src])[0] == 2, bad
+    code, _out, err = run(tmp_path, url, ["set", "mr-beta-server", "vault_row.cells.Bogus=x", *src])
+    assert code == 1 and "invalid-vault-row" in err
+    code, _out, err = run(
+        tmp_path, url, ["set", "mr-beta-server", "artifacts.ssh_config.comment_before=# not the host", *src]
+    )
+    assert code == 1 and "invalid-artifact-entry" in err
+    assert run(tmp_path, url, ["set", "mr-beta-server", "vault_row.cells.Access=y"])[0] == 2  # no --source
+    assert _export(tmp_path, url) == before
+    assert admin.execute("SELECT count(*) FROM event WHERE kind = 'host:text'").fetchone()[0] == 0
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    "pairs",
+    [
+        ["artifacts.ssh_config.comment_before="],  # e.g. an unset shell variable: never clears silently
+        ["vault_row.cells.Access=a", "vault_row.cells.Access=b"],
+        ["artifacts.ssh_config.comment_before=# mr-beta a", "artifacts.ssh_config.comment_before=# mr-beta"],
+        ["role=a", "role=b"],
+        ["attributes.rack=a", "attributes.rack=b"],
+    ],
+    ids=["empty-comment", "cell-twice", "comment-twice", "field-twice", "attribute-twice"],
+)
+def test_set_refuses_an_empty_comment_value_and_a_key_given_twice(api, tmp_path, calls, pairs):
+    """I14:r4 / REL-4: `comment_before=` is a usage error (exit 2; `[]` clears), and a key given twice is a
+    usage error instead of last-wins."""
+    url, admin = api
+    before = _export(tmp_path, url)
+    code, _out, err = run(tmp_path, url, ["set", "mr-beta-server", *pairs, "--source", "owner:2026-12-13"])
+    assert code == 2, err
+    if pairs[0].endswith("="):
+        assert "[]" in err
+    else:
+        assert "twice" in err
+        assert pairs[0].partition("=")[0] in err  # I14:r12: the message names the key
+    assert _export(tmp_path, url) == before
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    ("argv", "key"),
+    [
+        (["service", "add", "alpha-api", "kind=http-endpoint", "port=1", "port=2"], "port"),
+        (
+            ["service", "add", "alpha-api", "kind=http-endpoint", "attributes.a=1", "attributes.a=2"],
+            "attributes.a",
+        ),
+        (["service", "set", "example-api", "port=1", "port=2", "--source", "owner:x"], "port"),
+        (
+            ["service", "set", "example-api", "attributes.a=1", "attributes.a=2", "--source", "owner:x"],
+            "attributes.a",
+        ),
+    ],
+    ids=["add-field", "add-attribute", "set-field", "set-attribute"],
+)
+def test_service_refuses_a_key_given_twice(api, tmp_path, calls, argv, key):
+    """I14:r11 (b): `inventory service add|set` share _fields, so a key given twice is exit 2 there too."""
+    url, _ = api
+    before = _export(tmp_path, url)
+    code, _out, err = run(tmp_path, url, argv)
+    assert code == 2, err
+    assert "twice" in err and key in err
+    assert _export(tmp_path, url) == before
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    ("command", "doc", "pair", "key"),
+    [
+        (["set", "mr-beta-server"], {"role": "a"}, "role=b", "role"),
+        (["set", "mr-beta-server"], {"attributes": {"rack": "a"}}, "attributes.rack=b", "attributes.rack"),
+        (["service", "add", "alpha-api"], {"kind": "http-endpoint", "port": 1}, "port=2", "port"),
+        (["service", "set", "example-api"], {"port": 1}, "port=2", "port"),
+    ],
+    ids=["set-field", "set-attribute", "service-add", "service-set"],
+)
+def test_a_key_in_the_file_and_as_a_pair_is_given_twice(api, tmp_path, calls, command, doc, pair, key):
+    """I14:r12: a key in --file and the same key as a key=value pair is a usage error, never last-wins."""
+    url, _ = api
+    path = tmp_path / "fields.json"
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    before = _export(tmp_path, url)
+    code, _out, err = run(tmp_path, url, [*command, pair, "--file", str(path), "--source", "owner:x"])
+    assert code == 2, err
+    assert "twice" in err and key in err
+    assert _export(tmp_path, url) == before
+    assert calls == []
+
+
 def test_create_a_host_from_a_file(api, tmp_path, calls):
     url, _ = api
     doc = tmp_path / "host.json"

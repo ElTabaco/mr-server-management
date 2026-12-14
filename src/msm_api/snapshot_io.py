@@ -139,49 +139,112 @@ def _audit(conn) -> tuple[list[dict], dict[int, int], dict[int, str]]:
     return entries, position, source
 
 
-def _hosts(conn, position: dict[int, int], source: dict[int, str]) -> list[dict]:
-    aliases = _by_host(_rows(conn, "SELECT host_id, alias FROM host_alias ORDER BY host_id, ord, alias"))
+def _hosts(conn, position: dict[int, int], source: dict[int, str], host_id: int | None = None) -> list[dict]:
+    """The hosts of the export; HOST_ID given -> that host only (PERF-1: every statement is filtered by it, so
+    the cost is one host's rows, not the inventory's). The statements are static; HOST_ID is bound twice."""
+    p = (host_id, host_id)
+    aliases = _by_host(
+        _rows(
+            conn,
+            "SELECT host_id, alias FROM host_alias WHERE (%s::bigint IS NULL OR host_id = %s)"
+            " ORDER BY host_id, ord, alias",
+            p,
+        )
+    )
     nics = _by_host(
         _rows(
             conn,
             "SELECT host_id, ifname, host(ip) AS ip, mac::text AS mac, kind, dhcp, reservation, is_primary,"
-            " ord, attributes, sources FROM network_interface ORDER BY host_id, ord, id",
+            " ord, attributes, sources FROM network_interface WHERE (%s::bigint IS NULL OR host_id = %s)"
+            " ORDER BY host_id, ord, id",
+            p,
         )
     )
     access = _by_host(
         _rows(
             conn,
             "SELECT host_id, protocol, port, credential_ref, sudo_secret_ref, password_login, attributes"
-            " FROM access_method ORDER BY host_id, ord, id",
+            " FROM access_method WHERE (%s::bigint IS NULL OR host_id = %s) ORDER BY host_id, ord, id",
+            p,
         )
     )
     options = _by_host(
-        _rows(conn, "SELECT host_id, keyword, value FROM ssh_host_option ORDER BY host_id, ord")
+        _rows(
+            conn,
+            "SELECT host_id, keyword, value FROM ssh_host_option WHERE (%s::bigint IS NULL OR host_id = %s)"
+            " ORDER BY host_id, ord",
+            p,
+        )
     )
     artifacts = _by_host(
-        _rows(conn, "SELECT host_id, artifact, sort_order, names, comment_before FROM artifact_entry")
+        _rows(
+            conn,
+            "SELECT host_id, artifact, sort_order, names, comment_before FROM artifact_entry"
+            " WHERE (%s::bigint IS NULL OR host_id = %s)",
+            p,
+        )
     )
-    vault = {r.pop("host_id"): r for r in _rows(conn, "SELECT host_id, cells, sort_order FROM vault_row")}
+    vault = {
+        r.pop("host_id"): r
+        for r in _rows(
+            conn,
+            "SELECT host_id, cells, sort_order FROM vault_row WHERE (%s::bigint IS NULL OR host_id = %s)",
+            p,
+        )
+    }
     links = _by_host(
-        _rows(conn, "SELECT host_id, kind, target, title FROM doc_link WHERE host_id IS NOT NULL ORDER BY id")
+        _rows(
+            conn,
+            "SELECT host_id, kind, target, title FROM doc_link"
+            " WHERE host_id IS NOT NULL AND (%s::bigint IS NULL OR host_id = %s) ORDER BY id",
+            p,
+        )
     )
-    hardware = {r["host_id"]: r for r in _rows(conn, "SELECT * FROM hardware")}
-    os_info = {r["host_id"]: r for r in _rows(conn, "SELECT * FROM os_info")}
-    storage = _by_host(_rows(conn, "SELECT * FROM storage_volume ORDER BY host_id, ord, id"))
-    disks = _by_host(_rows(conn, "SELECT * FROM disk ORDER BY host_id, ord, id"))
-    llm = {r["host_id"]: r for r in _rows(conn, "SELECT * FROM llm_server")}
+    hardware = {
+        r["host_id"]: r
+        for r in _rows(conn, "SELECT * FROM hardware WHERE (%s::bigint IS NULL OR host_id = %s)", p)
+    }
+    os_info = {
+        r["host_id"]: r
+        for r in _rows(conn, "SELECT * FROM os_info WHERE (%s::bigint IS NULL OR host_id = %s)", p)
+    }
+    storage = _by_host(
+        _rows(
+            conn,
+            "SELECT * FROM storage_volume WHERE (%s::bigint IS NULL OR host_id = %s)"
+            " ORDER BY host_id, ord, id",
+            p,
+        )
+    )
+    disks = _by_host(
+        _rows(
+            conn,
+            "SELECT * FROM disk WHERE (%s::bigint IS NULL OR host_id = %s) ORDER BY host_id, ord, id",
+            p,
+        )
+    )
+    llm = {
+        r["host_id"]: r
+        for r in _rows(conn, "SELECT * FROM llm_server WHERE (%s::bigint IS NULL OR host_id = %s)", p)
+    }
     events = _by_host(
         _rows(
             conn,
             "SELECT host_id, kind, ord, detail, at_text, action, task, source FROM event"
-            " WHERE host_id IS NOT NULL ORDER BY host_id, ord, id",
+            " WHERE host_id IS NOT NULL AND (%s::bigint IS NULL OR host_id = %s) ORDER BY host_id, ord, id",
+            p,
         )
     )
-    locks = {r["host_id"]: r for r in _rows(conn, "SELECT * FROM host_lock")}
+    locks = {
+        r["host_id"]: r
+        for r in _rows(conn, "SELECT * FROM host_lock WHERE (%s::bigint IS NULL OR host_id = %s)", p)
+    }
     out = []
     for h in _rows(
         conn,
-        "SELECT h.*, g.name AS group_name FROM host h JOIN host_group g ON g.id = h.group_id ORDER BY h.name",
+        "SELECT h.*, g.name AS group_name FROM host h JOIN host_group g ON g.id = h.group_id"
+        " WHERE (%s::bigint IS NULL OR h.id = %s) ORDER BY h.name",
+        p,
     ):
         hid = h["id"]
         host: dict = {
@@ -292,6 +355,27 @@ def export(conn) -> dict:
         "lock_audit": audit,
     }
     return snapshot.normalize(doc)
+
+
+def export_host(conn, host_id: int) -> dict | None:
+    """PERF-1: the host HOST_ID exactly as it appears in export(conn)["hosts"] (same keys, order and values,
+    lock_seq as the position of its lock_audit line in the whole journal), built from that host's rows only;
+    None for an unknown id. The host routes answer with it instead of a whole-database export."""
+    position: dict[int, int] = {}
+    source: dict[int, str] = {}
+    lock = conn.execute("SELECT lock_seq FROM host_lock WHERE host_id = %s", (host_id,)).fetchone()
+    if lock is not None and lock[0]:
+        row = conn.execute(
+            "SELECT a.source, (SELECT count(*) FROM lock_audit b WHERE b.seq <= a.seq)"
+            " FROM lock_audit a WHERE a.seq = %s",
+            (lock[0],),
+        ).fetchone()
+        if row is not None:
+            source[lock[0]], position[lock[0]] = row[0], row[1]
+    hosts = _hosts(conn, position, source, host_id)
+    if not hosts:
+        return None
+    return snapshot.normalize({"hosts": hosts})["hosts"][0]
 
 
 # ------------------------------------------------------------------------------------------- import (T12)

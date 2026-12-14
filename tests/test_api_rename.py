@@ -315,3 +315,208 @@ def test_the_leading_name_of_the_hosts_own_ssh_comment_follows_the_rename(env):
         "SELECT comment_before FROM artifact_entry WHERE host_id = %s AND artifact = 'ssh_config'", (eid,)
     ).fetchone()[0]
     assert row == ["# mr-omega-device: example container host", "# mr-eta is also the jump to mr-eta-device"]
+
+
+@pytest.mark.parametrize(
+    "first", ["# mr-gamma-nas.lan storage", "# mr-gamma-nas-2 note", "# mr-gamma-nas: storage"]
+)
+def test_a_comment_written_through_the_api_still_renders_after_a_rename(env, first):
+    """REL-2 (issue #14 audit): any first line PUT .../artifacts/ssh_config accepts is rewritten by the rename
+    so the generated ssh config still re-parses (the old look-ahead left '.lan' / '-2' lines behind)."""
+    from msm_inventory.generators.ssh_config import render_ssh_config
+
+    client, admin = env
+    body = {"comment_before": [first, "# second line"], "source": "owner:2026-12-13"}
+    r = client.put("/v1/hosts/mr-gamma-nas/artifacts/ssh_config", json=body, headers=bearer(RW))
+    assert r.status_code == 200, r.text
+    render_ssh_config(_export(client))
+    r = _rename(client, "mr-gamma-nas", {"new_name": "mr-omega-nas", "secret_refs": "keep"})
+    assert r.status_code == 200, r.text
+    host = next(h for h in _export(client)["hosts"] if h["name"] == "mr-omega-nas")
+    assert host["artifacts"]["ssh_config"]["comment_before"] == [
+        first.replace("mr-gamma-nas", "mr-omega-nas"),
+        "# second line",
+    ]
+    assert "Host mr-omega-nas\n" in render_ssh_config(_export(client))
+
+
+def _ssh_comment(admin, name):
+    return admin.execute(
+        "SELECT comment_before FROM artifact_entry WHERE host_id = %s AND artifact = 'ssh_config'",
+        (_host_id(admin, name),),
+    ).fetchone()[0]
+
+
+def _set_ssh_entry(admin, name, aliases, names, comment):
+    hid = _host_id(admin, name)
+    admin.execute("DELETE FROM host_alias WHERE host_id = %s", (hid,))
+    for i, alias in enumerate(aliases):
+        admin.execute("INSERT INTO host_alias (host_id, alias, ord) VALUES (%s, %s, %s)", (hid, alias, i))
+    admin.execute(
+        "UPDATE artifact_entry SET names = %s, comment_before = %s"
+        " WHERE host_id = %s AND artifact = 'ssh_config'",
+        (names, comment, hid),
+    )
+
+
+def test_an_alias_only_rename_keeps_a_comment_that_starts_with_the_unchanged_name(env):
+    """I14:r8 (a): mr-eta-device keeps its name, alias mr-eta -> eta. The comment starts with the UNCHANGED
+    longer name mr-eta-device, so it stays as it is (it was rewritten to '# eta-device: ...')."""
+    from msm_inventory.generators.ssh_config import render_ssh_config
+
+    client, admin = env
+    before = _ssh_comment(admin, "mr-eta-device")
+    assert before == ["# mr-eta-device: example container host"]
+    body = {"new_name": "mr-eta-device", "aliases": {"mr-eta": "eta"}, "secret_refs": "keep"}
+    r = _rename(client, "mr-eta-device", body)
+    assert r.status_code == 200, r.text
+    assert _ssh_comment(admin, "mr-eta-device") == before
+    assert "artifact_entry.comment_before" not in r.json()["changed"]
+    render_ssh_config(_export(client))
+
+
+@pytest.mark.parametrize(
+    ("aliases", "names", "rename", "comment"),
+    [
+        # r8 (b): a kept alias mr-gamma-nas.lan extends the renamed name
+        (
+            ["mr-gamma-nas.lan"],
+            ["mr-gamma-nas", "mr-gamma-nas.lan"],
+            {"new_name": "mr-omega-nas", "secret_refs": "keep"},
+            ["# mr-gamma-nas.lan storage"],
+        ),
+        # REL-5 (1): the host name is no Host pattern; the comment names the longer pattern
+        (
+            [],
+            ["mr-gamma-nas.lan", "192.0.2.30"],
+            {"new_name": "mr-gamma-store", "secret_refs": "keep"},
+            ["# mr-gamma-nas.lan storage"],
+        ),
+        # REL-5 (2): alias 'nas' renamed to 'store', pattern 'nas.lan' kept
+        (
+            ["nas"],
+            ["nas.lan", "mr-gamma-nas"],
+            {"new_name": "mr-gamma-nas", "aliases": {"nas": "store"}, "secret_refs": "keep"},
+            ["# nas.lan storage box"],
+        ),
+    ],
+)
+def test_a_comment_naming_an_unchanged_longer_pattern_is_kept_and_still_renders(
+    env, aliases, names, rename, comment
+):
+    """I14:r8 (b) / REL-5: the lead is matched over the entry's old Host patterns (longest first); a renamed
+    name that is only a prefix of the pattern the line starts with leaves the line alone, and generation still
+    works."""
+    from msm_inventory.generators.ssh_config import render_ssh_config
+
+    client, admin = env
+    _set_ssh_entry(admin, "mr-gamma-nas", aliases, names, comment)
+    render_ssh_config(_export(client))
+    r = _rename(client, "mr-gamma-nas", rename)
+    assert r.status_code == 200, r.text
+    assert _ssh_comment(admin, rename["new_name"]) == comment
+    render_ssh_config(_export(client))
+
+
+@pytest.mark.parametrize(
+    ("aliases", "names", "rename", "comment", "after"),
+    [
+        # I14:r13 (E): mr-eta-device is no Host pattern of its imported entry; alias/pattern mr-eta -> eta
+        (
+            ["mr-eta"],
+            ["mr-eta", "192.0.2.50"],
+            {"new_name": "mr-eta-device", "aliases": {"mr-eta": "eta"}, "secret_refs": "keep"},
+            ["# mr-eta-device: example container host"],
+            ["# eta-device: example container host"],
+        ),
+        # I14:r13 (F): the host name (no pattern) is renamed, the pattern mr-eta is kept -> line unchanged
+        (
+            ["mr-eta"],
+            ["mr-eta", "192.0.2.50"],
+            {"new_name": "mr-zeta-box", "secret_refs": "keep"},
+            ["# mr-eta-device: example container host"],
+            ["# mr-eta-device: example container host"],
+        ),
+        # REL-7 reverse: a renamed alias mr-eta-box is no pattern and extends the kept pattern mr-eta
+        (
+            ["mr-eta", "mr-eta-box"],
+            ["mr-eta", "192.0.2.50"],
+            {"new_name": "mr-eta-device", "aliases": {"mr-eta-box": "store"}, "secret_refs": "keep"},
+            ["# mr-eta-box note"],
+            ["# mr-eta-box note"],
+        ),
+    ],
+)
+def test_the_comment_lead_follows_only_a_renamed_host_pattern_and_still_renders(
+    env, aliases, names, rename, comment, after
+):
+    """I14:r13 / REL-7: the rename matches the comment lead over the entry's OLD Host patterns only - the
+    parser's and PUT .../artifacts/ssh_config's own set - so a host name or alias that is no pattern never
+    decides, and `inventory generate` still renders the file."""
+    from msm_inventory.generators.ssh_config import render_ssh_config
+
+    client, admin = env
+    _set_ssh_entry(admin, "mr-eta-device", aliases, names, comment)
+    render_ssh_config(_export(client))
+    r = _rename(client, "mr-eta-device", rename)
+    assert r.status_code == 200, r.text
+    assert _ssh_comment(admin, rename["new_name"]) == after
+    render_ssh_config(_export(client))
+
+
+def _fresh_name(rnd, taken: set) -> str:
+    """A name not in TAKEN; half of them extend a taken name with '-', '.' or '_' (the shapes REL-7 needs)."""
+    pieces, seps = ["nas", "eta", "a", "b2", "x", "lan", "0"], ["-", ".", "_", ""]
+    while True:
+        if taken and rnd.random() < 0.5 and max(map(len, taken)) < 40:
+            name = rnd.choice(sorted(taken)).rstrip("-.") + rnd.choice(["-", ".", "_"]) + rnd.choice(pieces)
+        else:
+            name = "q" + rnd.choice(pieces)
+        for _ in range(rnd.randint(0, 2)):
+            name += rnd.choice(seps) + rnd.choice(pieces)
+        name += rnd.choice(["", "", "-", "."])
+        if name not in taken:
+            taken.add(name)
+            return name
+
+
+def test_property_an_accepted_and_rendering_comment_still_renders_after_any_rename(env):
+    """I14:r13 / REL-7 property through the real route (seeded, bounded): for a chain of renames of one host
+    with generated aliases, imported Host patterns that may omit or extend its names, and a first comment
+    line the API rule accepts and the generator renders, the file still renders after the rename."""
+    import random
+
+    from msm_inventory import validate
+    from msm_inventory.generators.ssh_config import render_ssh_config
+
+    client, admin = env
+    rnd = random.Random(1413)
+    name, steps = "mr-gamma-nas", 0
+    tails = ["", " x", ": note", ".lan y", "-2 z", "_x", "-", ".", "-box q", "2"]
+    while steps < 60:
+        taken = {name}
+        aliases = [_fresh_name(rnd, taken) for _ in range(rnd.randint(0, 3))]
+        own = [name, *aliases]
+        patterns = [n for n in own if rnd.random() < 0.6] or [rnd.choice(own)]
+        extra = [_fresh_name(rnd, taken) for _ in range(rnd.randint(0, 1))]
+        patterns = list(dict.fromkeys([*patterns, *extra]))
+        line = "# " + rnd.choice([*own, *patterns]) + rnd.choice(tails)
+        if not validate.is_ssh_host_comment_start(line, patterns):
+            continue
+        steps += 1
+        _set_ssh_entry(admin, name, aliases, patterns, [line])
+        render_ssh_config(_export(client))
+        renamed = [n for n in own if rnd.random() < 0.5] or [name]
+        tokens = {old: _fresh_name(rnd, taken) for old in renamed}
+        body = {
+            "new_name": tokens.get(name, name),
+            "aliases": {a: tokens[a] for a in aliases if a in tokens},
+            "secret_refs": "keep",
+        }
+        r = _rename(client, name, body)
+        assert r.status_code == 200, (body, r.text)
+        name = body["new_name"]
+        try:
+            render_ssh_config(_export(client))
+        except Exception as exc:  # pragma: no cover - the assertion message names the case
+            raise AssertionError((line, own, patterns, tokens, _ssh_comment(admin, name))) from exc

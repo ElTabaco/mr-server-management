@@ -39,7 +39,7 @@ from fastapi.responses import JSONResponse
 from psycopg.types.json import Jsonb
 from pydantic import ValidationError
 
-from msm_api import snapshot_io
+from msm_api import secret_guard, shape, snapshot_io
 from msm_api.errors import db_error
 from msm_api.models import WRITABLE, HostCreate, HostWrite, lock_key_paths
 from msm_inventory import snapshot
@@ -53,6 +53,9 @@ PER_GROUP = ("ssh_config", "server_groups")
 NAME_CONSTRAINTS = ("host_name_key", "host_alias_alias_key")
 NAME_MESSAGES = ("alias equals an existing host name", "host name equals an existing alias")
 RENAME = "name and aliases change only through POST /v1/hosts/{name}/rename"
+# PERF-3: far above what a host body uses (the exported host is 7 levels / ~430 items deep); checked before
+# the lock-field paths and the secret scan walk the body; keys are field / attribute names
+LIMITS = shape.Limits(depth=16, items=10_000, key=1024, string=65_536, chars=1 << 21)
 
 
 class _Refused(Exception):
@@ -73,6 +76,13 @@ def _too_deep() -> JSONResponse:
 
 def _hosts(conn) -> dict[str, dict]:
     return {h["name"]: h for h in snapshot_io.export(conn)["hosts"]}
+
+
+def _host(conn, name: str) -> dict | None:
+    """One host as exported, built from its own rows (PERF-1, snapshot_io.export_host) - the answer of GET
+    /v1/hosts/{name} and of every host write, without a whole-database export."""
+    row = conn.execute("SELECT id FROM host WHERE name = %s", (name,)).fetchone()
+    return snapshot_io.export_host(conn, row[0]) if row else None
 
 
 def _resolve(conn, name: str) -> str | None:
@@ -104,7 +114,7 @@ def get_host(request: Request, name: str):
     with request.app.state.db.connection() as conn:
         conn.execute(READ_TX)
         real = _resolve(conn, name)
-        host = _hosts(conn).get(real) if real else None
+        host = _host(conn, real) if real else None
     if host is None:
         return JSONResponse({"error": "host-not-found"}, status_code=404)
     return host
@@ -124,16 +134,31 @@ def _model_issues(exc: ValidationError) -> list[dict]:
     ]
 
 
+def _refuse_lock_fields(body: dict) -> None:
+    """a2: a `lock` key or `lock_seq` anywhere -> 422 lock-fields. The answer lists key paths, so a body with
+    a lock field is first scanned by secret_guard: a secret-shaped key is refused as a secret (path redacted)
+    and never echoed (SEC-1 of the issue #14 audit). PERF-3: the cheap shape limits (LIMITS) come before
+    both walks."""
+    too_big = shape.refusal(body, LIMITS)
+    if too_big:
+        raise _Refused(422, "invalid-host", issues=[{"path": "$", "kind": "structure", "reason": too_big}])
+    paths = lock_key_paths(body)
+    if not paths:
+        return
+    try:
+        secret_guard.check(body)
+    except secret_guard.SecretRejected as exc:
+        issue = {"path": exc.path, "kind": "secret", "reason": "secret-shaped value"}
+        raise _Refused(422, "invalid-host", issues=[issue]) from None
+    raise _Refused(422, "lock-fields", paths=paths, detail="lock state changes only through /lock endpoints")
+
+
 def _parse(model, body: object):
     if not isinstance(body, dict):
         raise _Refused(
             422, "invalid-host", issues=[{"path": "$", "kind": "structure", "reason": "an object"}]
         )
-    paths = lock_key_paths(body)
-    if paths:
-        raise _Refused(
-            422, "lock-fields", paths=paths, detail="lock state changes only through /lock endpoints"
-        )
+    _refuse_lock_fields(body)
     try:
         return model.model_validate(body).model_dump()
     except ValidationError as exc:
@@ -429,7 +454,7 @@ def create_host(request: Request, body: dict = Body(...)):  # noqa: B008
                 _write_rows(conn, hid, data, None, stamp)
                 _sync_artifacts(conn, hid, name, data, regroup=False)
                 _add_audit(conn, hid, name, data)
-                return _hosts(conn)[name]
+                return snapshot_io.export_host(conn, hid)
 
         return _db_errors(write)
     except _Refused as exc:
@@ -445,15 +470,11 @@ def update_in(conn, name: str, body: object, patch: bool, stamp: dict) -> dict:
         raise _Refused(
             422, "invalid-host", issues=[{"path": "$", "kind": "structure", "reason": "an object"}]
         )
-    paths = lock_key_paths(body)
-    if paths:
-        raise _Refused(
-            422, "lock-fields", paths=paths, detail="lock state changes only through /lock endpoints"
-        )
+    _refuse_lock_fields(body)
     real = conn.execute("SELECT id FROM host WHERE name = %s FOR UPDATE", (name,)).fetchone()
     if real is None:
         raise _Refused(404, "host-not-found")
-    old = _hosts(conn)[name]
+    old = snapshot_io.export_host(conn, real[0])
     if "aliases" in body and body["aliases"] != old["aliases"]:
         raise _Refused(422, "use-rename", detail=RENAME)
     merged = {**body, "aliases": old["aliases"]}
@@ -471,7 +492,7 @@ def update_in(conn, name: str, body: object, patch: bool, stamp: dict) -> dict:
     )
     _write_rows(conn, real[0], data, old, stamp)
     _sync_artifacts(conn, real[0], name, data, regroup=data["group"] != old["group"], old=old)
-    return _hosts(conn)[name]
+    return snapshot_io.export_host(conn, real[0])
 
 
 def _update(request: Request, name: str, body: object, patch: bool):

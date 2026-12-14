@@ -35,7 +35,7 @@ are stored as `*_text` next to the parsed value.
 | `storage_volume` | host_id, mount, fs, size_bytes, export_rule, purpose, sources - a MOUNTED filesystem (df size) |
 | `disk` | host_id, ord, name (kernel device name, null for a notes value), model, size_bytes (> 0 or null), kind (`ssd`, `hdd`, `nvme`, `sd`, `emmc`, `usb`, `unknown`), transport, rotational, attributes, sources - a PHYSICAL disk (0006, P2-D8) |
 | `service` | name UQ, kind FK entity_type, host_id NULL, namespace, argo_app, endpoint_url, lb_ip, port, protocol, repo_url, status, sources |
-| `event` | host_id NULL, at_text, at, kind, action, detail, task, source, ord |
+| `event` | host_id NULL, at_text, at, kind, action, detail, task, source, ord (unreleased 0.2.2: kind `host:text` = the journal of the vault_row / comment_before writes, the newest 20 per host and `detail.path` - the API prunes older ones when it writes a newer one, [API](api.md#generated-file-text-of-a-host-issue-14)) |
 | `llm_server` | host_id PK, record_name UQ (the servers.yaml key), typed fields (model, quantization, backend, context, endpoint, objective, state, llm_active, workload_lock, authorized_workload, lock_owner, lock_reason, ...), checklist jsonb, layout jsonb, revision, sort_order |
 | `backup_run` | started_at, finished_at, file_name, size_bytes, sha256, status (ok / failed), message |
 
@@ -166,8 +166,8 @@ whole GB below 1000 GB, TB with at most one decimal above, whole MB below 1 GB; 
 `-` (null) without a value. Rounding is half up on the exact integer.
 
 `Server-Groups.md`: `RAM` and `Disk` are reserved DERIVED vault columns (like Host / IP / User): never read
-from `vault_row.cells` (the builder drops them; a cell of that name written through the API or an import is
-stored but never rendered - the generator overwrites it), formatted and rendered only for a group whose vault columns name them - the owner
+from `vault_row.cells` (the builder drops them; the unreleased 0.2.2 cell route refuses them; a cell of that name from an
+import is stored but never rendered - the generator overwrites it), formatted and rendered only for a group whose vault columns name them - the owner
 adds them after `User` with `PUT /v1/groups/<g>` once the 0.2.0 lib is installed, so the lib upgrade itself
 renders byte-identical files.
 

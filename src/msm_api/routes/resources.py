@@ -14,8 +14,9 @@ links, events, lock exceptions, settings, artifact texts and POST /v1/migration/
   attributes.<k>) that are new or changed get the client's `sources` entry, else the api stamp (c2-e5; a
   re-sent stored source of a changed value is stale and replaced). `kind` must be a service entity type.
 - Events: POST/GET/DELETE; kinds `migration` (written by the database functions), `llm-history` (part of
-  an LLM record, T17), `llm-authorization` (T17) and `rename` (B8) are reserved: POST -> 422 reserved-kind,
-  DELETE -> 409 reserved-kind.
+  an LLM record, T17), `llm-authorization` (T17), `rename` (B8) and `host:text` (#14) are reserved: POST ->
+  422 reserved-kind, DELETE -> 409 reserved-kind. A POSTed kind is a-z, 0-9, '-', '_' (CLIENT_EVENT_KIND_RE,
+  SEC-2), else 422 invalid-kind; stored kinds outside it stay readable.
 - Exceptions: create / update `fields` (+ field_order = a permutation of the field keys, default: body order;
   sort_order default max + 10); lanes are recomputed by msm_inventory.lanes over every host's tokens and
   stored in lock_exception_lane in the same transaction. B9-D1 (the owner's server-lock journal): create,
@@ -62,7 +63,24 @@ log = logging.getLogger("msm.resources")
 
 from msm_inventory.sources import SERVICE_FACTS  # noqa: E402 - one fact list (B12-F2 (4))
 
-RESERVED_EVENT_KINDS = ("migration", "llm-history", "llm-authorization", "rename")  # B8: written by endpoints
+# B8: written by endpoints; host:text = the journal of PATCH .../vault-row and PUT .../artifacts/{a} (#14)
+RESERVED_EVENT_KINDS = ("migration", "llm-history", "llm-authorization", "rename", "host:text")
+# SEC-2 / I14:r9: the kinds a client may POST - an allow-list (ASCII lower-case letters, digits, '-', '_';
+# first a letter or digit; at most 64), so no look-alike of a reserved kind (other scripts, invisible
+# characters, colon / hyphen look-alikes, upper case) can be posted. Stored kinds outside it (an import,
+# older data) stay readable; only POST /v1/events applies it.
+CLIENT_EVENT_KIND_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
+
+
+def check_client_event_kind(kind: str) -> str | None:
+    """The refusal for a client-posted event kind, or None: 'reserved-kind' for an exact reserved kind
+    (written by the database / LLM / host-text endpoints only), 'invalid-kind' for any kind outside the
+    allow-list."""
+    if kind in RESERVED_EVENT_KINDS:
+        return "reserved-kind"
+    return None if CLIENT_EVENT_KIND_RE.fullmatch(kind) else "invalid-kind"
+
+
 SETTING_KEY_RE = re.compile(r"[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+")
 READERS = {
     "groups": snapshot_io._groups,  # noqa: SLF001 - the export readers ARE the wire form
@@ -291,6 +309,59 @@ def _deleted() -> Response:
 # ------------------------------------------------------------------------------------------- groups
 
 
+# I14 cycle 6: the reason when a changed intro keeps a stored line outside the allow-list
+_INTRO_REASON = (
+    "the intro lines render as one paragraph: a changed intro must hold plain text and links written exactly"
+    " as [text](https://...), [text](http://...) or [text](mailto:...) in every line; a stored line outside"
+    " that form can only be sent back in an unchanged intro"
+)
+
+
+def _group_vault_text(data: dict, stored: dict | None = None) -> None:
+    """SEC-4 / I14 cycle 6: the vault heading / intro / columns of a group written through the API render into
+    the owner's Server-Groups.md - plain text and links written exactly as [text](http(s)://...) or
+    [text](mailto:...) (validate.refuse_active_markdown, an allow-list). Runs after snapshot.validate (types
+    and line rules hold). Imports keep snapshot.validate's rule, so a live group may hold text outside the
+    allow-list: with STORED (the group's current vault, PUT) a heading, intro line or column equal to the
+    stored one at the same position is taken unchanged and only new or changed lines are judged. The intro
+    lines render as one paragraph, so a changed intro is also judged joined with '\\n' (issue path
+    '$.vault.intro'): it passes only when every line is in the allowed form, and an unchanged intro is taken
+    as it is. The value is never echoed."""
+    vault = data.get("vault") or {}
+    old = stored or {}
+    kept = stored is not None
+
+    def same(field: str, i: int, value: str) -> bool:
+        lines = old.get(field) or []
+        return kept and i < len(lines) and lines[i] == value
+
+    values = []
+    heading = vault.get("heading")
+    if heading is not None and not (kept and heading == old.get("heading")):
+        values.append(("$.vault.heading", "text", heading))
+    intro = list(vault.get("intro") or [])
+    values += [(f"$.vault.intro[{i}]", "text", s) for i, s in enumerate(intro) if not same("intro", i, s)]
+    values += [
+        (f"$.vault.columns[{i}]", "markdown_cell", s)
+        for i, s in enumerate(vault.get("columns") or [])
+        if not same("columns", i, s)
+    ]
+    issues = []
+    for path, kind, value in values:
+        try:
+            v.refuse_active_markdown(kind, value)
+        except v.ValidationError as exc:
+            issues.append(_issue(path, exc.kind, exc.reason))
+    changed = not kept or intro != list(old.get("intro") or [])
+    if changed and not any(i["path"].startswith("$.vault.intro[") for i in issues):
+        try:
+            v.refuse_active_markdown("text", "\n".join(intro))
+        except v.ValidationError as exc:
+            issues.append(_issue("$.vault.intro", exc.kind, _INTRO_REASON if kept else exc.reason))
+    if issues:
+        raise _Refused(422, "invalid-group", issues=issues)
+
+
 def _group_row(data: dict) -> tuple:
     vault = data["vault"] or {}
     return (
@@ -326,6 +397,7 @@ def create_group(request: Request, body: dict = Body(...)):  # noqa: B008
     def write():
         data = _parse(GroupCreate, body, "invalid-group")
         _validated("groups", data, "invalid-group")
+        _group_vault_text(data)
         with _db(request) as conn:
             if conn.execute("SELECT 1 FROM host_group WHERE name = %s", (data["name"],)).fetchone():
                 raise _Refused(409, "group-exists")
@@ -349,10 +421,14 @@ def put_group(request: Request, name: str, body: dict = Body(...)):  # noqa: B00
         _validated("groups", {"name": name, **data}, "invalid-group")
         with _db(request) as conn:
             row = conn.execute(
-                "SELECT sort_order FROM host_group WHERE name = %s FOR UPDATE", (name,)
+                "SELECT sort_order, vault_heading, vault_intro, vault_columns FROM host_group"
+                " WHERE name = %s FOR UPDATE",
+                (name,),
             ).fetchone()
             if row is None:
                 raise _Refused(404, "group-not-found")
+            # I14 cycle 6: vault text equal to the stored text is taken unchanged
+            _group_vault_text(data, {"heading": row[1], "intro": row[2] or [], "columns": row[3] or []})
             order = data["sort_order"] if data["sort_order"] is not None else row[0]
             conn.execute(
                 "UPDATE host_group SET sort_order = %s, description = %s, usage_rule = %s,"
@@ -752,8 +828,13 @@ def create_event(request: Request, body: dict = Body(...)):  # noqa: B008
     def write():
         data = _parse(EventCreate, body, "invalid-event")
         _texts(data, ("kind", "action", "at_text", "task", "source"), "invalid-event")
-        if data["kind"] in RESERVED_EVENT_KINDS:
-            raise _Refused(422, "reserved-kind", detail="written by the database / LLM endpoints only")
+        refused = check_client_event_kind(data["kind"])
+        if refused == "reserved-kind":
+            raise _Refused(422, refused, detail="written by the database / LLM endpoints only")
+        if refused:
+            raise _Refused(
+                422, refused, detail="a kind is a-z, 0-9, '-' and '_' (first a letter or digit, at most 64)"
+            )
         _secrets(
             {k: data[k] for k in ("kind", "action", "at_text", "task", "source", "detail")}, "invalid-event"
         )

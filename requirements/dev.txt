@@ -4,3 +4,6 @@
 pytest==9.2.0
 httpx==0.29.0
 ruff==0.17.6
+# test-only: differential render check of API-written vault text (tests/test_markdown_render_fuzz.py)
+markdown==3.11.2
+markdown-it-py==4.2.0
