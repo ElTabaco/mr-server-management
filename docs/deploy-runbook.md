@@ -309,10 +309,7 @@ Same steps 1-9; what is specific to this release:
 - The reworked Grafana page (separate dashboard repository; its OS column reads `reporting.os`): merge it only
   after `0007` is live, or the panel errors (missing relation).
 
-### Release notes 0.2.2 (unreleased draft, no migration; issue #14: generated-file text through the API)
-
-Unreleased: `pyproject.toml` and `docs/openapi.json` stay at 0.2.1 until the release bump, which lands with the
-release (the version mentions "0.2.2" in these docs name that coming release).
+### Release notes 0.2.2 (no migration; issue #14: generated-file text through the API)
 
 Same steps 1-9 (no migration: step 4 recreates the API pod only); what is specific to this release:
 
