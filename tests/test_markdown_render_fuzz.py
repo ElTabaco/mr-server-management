@@ -32,7 +32,8 @@ URL_ATTRS = {
     "background",
     "cite",
 }
-SAFE_URL_RE = re.compile(r"(?i)(?:https?://|mailto:)")
+# ASCII letter case only: a browser reads a scheme of ASCII letters (audit SEC-5, I14:r26)
+SAFE_URL_RE = re.compile(r"(?i)(?:https?://|mailto:)", re.ASCII)
 
 TOKENS = [
     # plain text
@@ -97,6 +98,13 @@ TOKENS = [
     "&colon;",
     "&nbsp;",
     "\u200b",
+    # letters that Unicode case folding takes for 's' and 'i' (audit SEC-5, I14:r26)
+    "\u017f",
+    "\u0131",
+    "\u0130",
+    "[x](http\u017f://example.org/a)",
+    "[x](ma\u0131lto:a@b.c)",
+    "[x](MA\u0130LTO:a@b.c)",
     "*[a]:",
     "[[a]]",
     "#fn:1",
@@ -181,6 +189,10 @@ TARGETS = [
     "#fn:1",
     "./x",
     "//evil.example/x",
+    "http\u017f://example.org/a",
+    "HTTP\u017f://example.org/a",
+    "ma\u0131lto:a@b.c",
+    "MA\u0130LTO:a@b.c",
     "",
 ]
 CLOSERS = [")", ")", "", ' "t")', ">)", ")>", "))"]
@@ -243,6 +255,20 @@ def test_accepted_values_render_no_link_other_than_http_or_mailto():
     assert failures == [], failures[:5]
     # the sample reaches the accepted side often enough to mean something (seeded, so stable)
     assert min(accepted.values()) > SAMPLES // 50, accepted
+
+
+@pytest.mark.parametrize(
+    "target",
+    ["http\u017f://example.org/a", "HTTP\u017f://example.org/a", "ma\u0131lto:a@b.c", "MA\u0130LTO:a@b.c"],
+)
+def test_the_harness_reads_a_scheme_of_ascii_letters_only(target):
+    """Audit SEC-5 / I14:r26: a target whose scheme holds U+017F / U+0131 / U+0130 is no http(s) / mailto URL
+    (a relative reference in a browser); the harness flags it as python-markdown writes it and as
+    markdown-it-py percent-encodes it, and every renderer makes such a target of the unvalidated value."""
+    assert _bad(f'<a href="{target}">x</a>') == ["a.href"]
+    doc = _section("## omega", [f"see [x]({target})"], "x")
+    for name, render in RENDERERS.items():
+        assert _bad(render(doc)) == ["a.href"], name
 
 
 @pytest.mark.parametrize(

@@ -100,10 +100,12 @@ lines above the host in the SSH config and in ssh-sudo). `PUT`/`PATCH /v1/hosts/
     zero-width characters, bidi controls, `U+FEFF`, soft hyphen). `>` (`RAM > 16 GB`), a bare `&` (`R&D`,
     `A & B`), `:`, `(`, `)`, `*`, `_`, `|`, `#`, `!` and Unicode spaces such as `U+00A0` stay;
   - a link written exactly as `[text](https://...)`, `[text](http://...)` or `[text](mailto:...)`: the text is
-    1-200 characters without `[`, `]`, `` ` ``, `<`, `{` and `\`; the target starts with the scheme (any letter
-    case: `HTTPS://` and `MAILTO:` stay) right after the `(` and has 1-500 characters after `http(s)://` (1-300
-    after `mailto:`) without white space, `(`, `)`, `<`, `>`, `` ` ``, `[`, `]`, `\`, `{`, `}`, `|`, `"`, `'`
-    (a bare `&` stays: `https://example.org/x?a=1&b=2`); no `!` right before the `[` (an image).
+    1-200 characters without `[`, `]`, `` ` ``, `<`, `{` and `\`; the target starts with the scheme (any ASCII
+    letter case: `HTTPS://` and `MAILTO:` stay; a non-ASCII letter such as `U+017F` for `s` or `U+0131` /
+    `U+0130` for `i` is not a scheme letter, and the URL after the scheme may hold any letter) right after the
+    `(` and has 1-500 characters after `http(s)://` (1-300 after `mailto:`) without white space, `(`, `)`, `<`,
+    `>`, `` ` ``, `[`, `]`, `\`, `{`, `}`, `|`, `"`, `'` (a bare `&` stays: `https://example.org/x?a=1&b=2`); no
+    `!` right before the `[` (an image).
 
   Everything else is 422 - for example another scheme (`javascript:`, `obsidian:`, `data:`, `tel:`), a relative
   or protocol-relative target (`Server-Groups.md#media`, `#media`, `./x`, `//host/x`), a space or other white

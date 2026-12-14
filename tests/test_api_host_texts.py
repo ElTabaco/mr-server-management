@@ -719,6 +719,10 @@ def test_a_host_without_a_server_groups_entry_can_still_remove_stale_cells(env):
         "[notes](Server-Groups.md#media)",
         "use `ssh -p 22`",
         "a < b",
+        # audit SEC-5 / I14:r26: non-ASCII letters that Unicode case folding takes for 's' / 'i'
+        "[x](http\u017f://example.org/a)",
+        "[x](ma\u0131lto:a@b.c)",
+        "[x](MA\u0130LTO:a@b.c)",
     ],
 )
 def test_sec3_active_markdown_in_a_cell_is_refused(env, value):

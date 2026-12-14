@@ -626,6 +626,12 @@ ALLOW_LIST_REFUSED = [
     "[x](mailto:)",
     "[x](http:/example.org)",
     "[x](//evil.example/x)",
+    # scheme letters by Unicode case folding: U+017F for 's', U+0131 / U+0130 for 'i' (audit SEC-5, I14:r26)
+    "[x](http\u017f://example.org/a)",
+    "[x](HTTP\u017f://example.org/a)",
+    "[x](ma\u0131lto:a@b.c)",
+    "[x](MA\u0130LTO:a@b.c)",
+    "see [a](https://example.org) and [x](http\u017f://example.org/a)",
     # relative targets and titles: not in the allowed form
     "[notes](Server-Groups.md#media)",
     "[x](#media)",
@@ -678,6 +684,10 @@ ALLOW_LIST_ACCEPTED = [
     "[x](HTTPS://example.org)",
     "[x](Https://example.org)",
     "[m](MAILTO:owner@example.org)",
+    "[m](mAiLtO:owner@example.org)",
+    "[x](hTtPs://example.org)",
+    "[x](https://ex\u00e4mple.org/\u017f\u0131\u0130/\u00fc)",
+    "[m](mailto:\u00fc\u0131@example.org)",
     "[x](http://192.0.2.10:8080/a)",
     "[x](https://example.org/a:b)",
     "[R&D docs](https://example.org)",

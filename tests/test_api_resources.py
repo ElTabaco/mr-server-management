@@ -104,6 +104,16 @@ SEC4_ACTIVE = [
     ("columns", "[a]: javascript:alert(1)", "$.vault.columns[1]"),
     ("columns", 'IP{: href="javascript:alert(1)" }', "$.vault.columns[1]"),
     ("columns", "[IP](#media)", "$.vault.columns[1]"),
+    # audit SEC-5 / I14:r26: the scheme letters are ASCII (no U+017F for 's', no U+0131 / U+0130 for 'i')
+    ("heading", "## omega [x](http\u017f://example.org/a)", "$.vault.heading"),
+    ("intro", "see [x](http\u017f://example.org/a)", "$.vault.intro[1]"),
+    ("columns", "[x](http\u017f://example.org/a)", "$.vault.columns[1]"),
+    ("heading", "## omega [x](ma\u0131lto:a@b.c)", "$.vault.heading"),
+    ("intro", "see [x](ma\u0131lto:a@b.c)", "$.vault.intro[1]"),
+    ("columns", "[x](ma\u0131lto:a@b.c)", "$.vault.columns[1]"),
+    ("heading", "## omega [x](MA\u0130LTO:a@b.c)", "$.vault.heading"),
+    ("intro", "see [x](MA\u0130LTO:a@b.c)", "$.vault.intro[1]"),
+    ("columns", "[x](MA\u0130LTO:a@b.c)", "$.vault.columns[1]"),
 ]
 
 

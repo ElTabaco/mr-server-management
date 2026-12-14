@@ -396,9 +396,10 @@ def check_markdown_cell(value: object) -> str:
 #       as in 'R&D' or 'A & B' stays), no control or format character (Unicode Cc, Cf, Cs, Zl, Zp); '>'
 #       stays ('RAM > 16 GB');
 #   (b) a link written exactly as [text](http://...), [text](https://...) or [text](mailto:...): text of
-#       1-200 characters without '[', ']', '`', '<', '{', '\'; a target of the scheme (any letter case) and
-#       1-500 (mailto: 1-300) characters without white space, '(', ')', '<', '>', '`', '[', ']', '\', '{',
-#       '}', '|', quotes; not preceded by '!' (an image).
+#       1-200 characters without '[', ']', '`', '<', '{', '\'; a target of the scheme (any ASCII letter case;
+#       Unicode case folding would take U+017F for 's', U+0131 / U+0130 for 'i': audit SEC-5) and 1-500
+#       (mailto: 1-300) characters without white space, '(', ')', '<', '>', '`', '[', ']', '\', '{', '}', '|',
+#       quotes; not preceded by '!' (an image).
 # Everything else is refused: other schemes, relative targets, titles, reference links and definitions, code
 # spans, attribute lists, raw HTML. Several lines joined with '\n' (a group's intro) are judged line by line,
 # so no link spans lines. Linear: one pass per character class, a link is matched with bounded quantifiers at
@@ -421,8 +422,8 @@ _MD_REFERENCE_RE = re.compile(r"&[#A-Za-z0-9]+;")
 _MD_BRACKET_RE = re.compile(r"[\[\]]")
 _MD_URL_CHARS = r"""[^\s()<>`\[\]\\{}|"']"""
 _MD_LINK_RE = re.compile(
-    r"\[[^\[\]`<{\\\n]{1,200}\]\((?:(?i:https?://)" + _MD_URL_CHARS + r"{1,500}"
-    r"|(?i:mailto:)" + _MD_URL_CHARS + r"{1,300})\)"
+    r"\[[^\[\]`<{\\\n]{1,200}\]\((?:(?ai:https?://)" + _MD_URL_CHARS + r"{1,500}"
+    r"|(?ai:mailto:)" + _MD_URL_CHARS + r"{1,300})\)"
 )
 
 
