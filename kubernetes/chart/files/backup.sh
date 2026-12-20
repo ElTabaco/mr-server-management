@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# backup.sh - nightly PostgreSQL dump of mr-server-management (plan 1.12, D1; chart CronJob `backup`).
+# backup.sh - weekly PostgreSQL dump of mr-server-management (plan 1.12, D1; chart CronJob `backup`).
 #
 # Runs in the postgres image as role msm_backup (pg_read_all_data + INSERT on backup_run only). Connection from
 # the libpq environment: PGHOST, PGPORT, PGDATABASE, PGUSER and PGPASSWORD (Secret reference in the CronJob) -

@@ -78,7 +78,7 @@ nfs:
     - retrans=3
 
 storage:
-  # -- Static PVs below nfs.basePath (D1): pgdata/ = PostgreSQL data dir (ReadWriteOnce), backup/ = nightly
+  # -- Static PVs below nfs.basePath (D1): pgdata/ = PostgreSQL data dir (ReadWriteOnce), backup/ = weekly
   #    dumps (ReadWriteMany). The size is the claim's request; NFS does not enforce it.
   pgdata:
     size: 10Gi
@@ -107,8 +107,8 @@ networkPolicy:
     app: prometheus
 
 backup:
-  # -- Nightly pg_dump (D1) as role msm_backup; 14 dumps kept on the backup PV.
-  schedule: "30 3 * * *"
+  # -- Weekly pg_dump (D1; Sunday 03:30 UTC) as role msm_backup; 14 dumps kept on the backup PV.
+  schedule: "30 3 * * 0"
   keep: 14
 
 secrets:

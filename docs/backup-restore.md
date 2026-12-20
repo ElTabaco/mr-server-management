@@ -2,14 +2,14 @@
 
 The only backup system is the owner's existing one (D1): the PostgreSQL data directory and the dumps live in the
 app's folder on node-a's NFS share, and node-a's monthly per-app tar (keep 6) copies that folder. Because the tar
-copies the live PostgreSQL files mid-write, a nightly CONSISTENT dump goes into the same folder; the dump is the
+copies the live PostgreSQL files mid-write, a weekly CONSISTENT dump goes into the same folder; the dump is the
 copy to restore from. Recommendation (open point 1 of the plan): exclude `pgdata/` from the monthly tar.
 
 Values: [README](../README.md#postgresql-and-backup-pods) · runbook: [G10 backup + restore drill](deploy-runbook.md#g10---backup-and-restore-drill).
 
-## Nightly dump (CronJob `mr-server-management-backup`)
+## Weekly dump (CronJob `mr-server-management-backup`)
 
-Schedule `30 3 * * *` (`backup.schedule`), `concurrencyPolicy: Forbid`, `backoffLimit: 1`,
+Schedule `30 3 * * 0` (Sundays 03:30 UTC; `backup.schedule`), `concurrencyPolicy: Forbid`, `backoffLimit: 1`,
 `startingDeadlineSeconds: 3600`, `activeDeadlineSeconds: 3600`, the pinned postgres image, uid/gid 999, role
 `msm_backup` (`pg_read_all_data` + INSERT on `backup_run`), password `server-management-db/backup-password` as
 `PGPASSWORD` (never on a command line). `kubernetes/chart/files/backup.sh` (ConfigMap `mr-server-management-scripts`,
