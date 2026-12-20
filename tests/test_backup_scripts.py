@@ -537,7 +537,7 @@ def _one(docs, kind, name):
 def test_chart_cronjob_runs_backup_sh_as_msm_backup(rendered):
     cj = _one(rendered, "CronJob", f"{FN}-backup")
     spec = cj["spec"]
-    assert spec["schedule"] == "30 3 * * *" and spec["concurrencyPolicy"] == "Forbid"
+    assert spec["schedule"] == "30 3 * * 0" and spec["concurrencyPolicy"] == "Forbid"
     job = spec["jobTemplate"]["spec"]
     assert job["backoffLimit"] == 1
     pod = job["template"]["spec"]

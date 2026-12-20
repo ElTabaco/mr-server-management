@@ -1,5 +1,5 @@
 {{- /*
-Nightly PostgreSQL dump (plan 1.12, D1; a6): files/backup.sh from the scripts ConfigMap, run in the pinned
+Weekly PostgreSQL dump (plan 1.12, D1; a6): files/backup.sh from the scripts ConfigMap, run in the pinned
 postgres image as role msm_backup (pg_read_all_data + INSERT on backup_run only; password by Secret reference),
 writing to the backup PV. Forbid overlapping runs, one retry. The pod labels match the backup peer of the
 postgres NetworkPolicy.

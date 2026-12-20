@@ -21,7 +21,7 @@ Documentation: [data model](docs/data-model.md) · [API](docs/api.md) · [CLI](d
 |---|---|---|
 | PostgreSQL 18 | StatefulSet `mr-server-management-postgres` (1 replica), ns `server-management` | data dir = the root of a static NFS PV (`Retain`, hard mount), prepared on the NFS server (P2-D3); initContainer `pgdata-check` checks it before PostgreSQL starts; roles `msm_admin` (owner), `msm_app` (API), `msm_grafana` (read-only `reporting.*`), `msm_backup` (dump + `backup_run` insert) |
 | API | Deployment `mr-server-management-api` (1 replica, `Recreate`) | FastAPI/uvicorn on port `8080`; initContainer `migrate` runs `python -m msm_api.migrate` |
-| Backup | CronJob `mr-server-management-backup` | `pg_dump -Fc` nightly at `30 3 * * *` UTC, 14 dumps kept on the backup PV |
+| Backup | CronJob `mr-server-management-backup` | `pg_dump -Fc` weekly at `30 3 * * 0` UTC (Sundays), 14 dumps kept on the backup PV |
 | CLI + wrappers | Hermes host | `inventory` (stdlib), `hermes/server-lock` and `hermes/server-registry` wrappers, `hermes/install.py` |
 | Survey | target hosts (read-only) | `survey/host-survey.sh`, `survey/adb-survey.sh` print `msm-survey/3` lines (0.2.0: with disks) for `inventory survey-ingest` (`msm-survey/1` and `msm-survey/2` files of the scripts before 0.2.0 are refused) |
 
@@ -87,7 +87,7 @@ Egress is not restricted (documented decision). The LoadBalancer IP is set by `m
 | `networkPolicy.lanCidrs` | `[]` REQUIRED | CIDRs allowed to the API pod on 8080 (default-deny ingress otherwise) |
 | `networkPolicy.monitoringNamespace` | `monitoring` | Prometheus scrape + Grafana DB access |
 | `networkPolicy.scrapePodLabels.app` | `prometheus` | pod labels (`scrapePodLabels`) of the namespace allowed to the API port; an empty map admits every pod of the namespace |
-| `backup.schedule` | `30 3 * * *` | CronJob schedule (cluster time zone, UTC) |
+| `backup.schedule` | `30 3 * * 0` | weekly (Sunday) CronJob schedule (cluster time zone, UTC) |
 | `backup.keep` | `14` | dumps kept (`KEEP` of `backup.sh`; an invalid value deletes nothing and fails) |
 | `secrets.database` | `server-management-db` | Secret name (keys below) |
 | `secrets.api` | `server-management-api` | Secret name (keys below) |
@@ -398,4 +398,4 @@ edits; CI runs `scripts/check-no-real-values.sh` (generic patterns only).
   path, B7-N2); PUT/PATCH refuse alias changes (422 `use-rename`).
 - Force delete scrubs the host's names only in rows written while the name was the host's ([decommission](docs/decommission.md)).
 - `/metrics` is unauthenticated and publishes group names, the UNLOCKED count and the last backup time.
-- The monthly per-app tar copies the live PostgreSQL files mid-write; the consistent copy is the nightly dump.
+- The monthly per-app tar copies the live PostgreSQL files mid-write; the consistent copy is the weekly dump.

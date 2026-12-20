@@ -5,7 +5,7 @@ paths of the owner's NAS exports and secret names are deliberately not recorded 
 
 | ID | Decision |
 |---|---|
-| D1 | Storage: the live PostgreSQL data dir sits on an NFS share of the cluster's storage host (static NFS PV, `Retain`, hard mount). A nightly consistent `pg_dump` goes to the same folder, so the host's existing per-app archive always holds a consistent copy. No other backup system. No server data in GitHub. |
+| D1 | Storage: the live PostgreSQL data dir sits on an NFS share of the cluster's storage host (static NFS PV, `Retain`, hard mount). A nightly consistent `pg_dump` goes to the same folder, so the host's existing per-app archive always holds a consistent copy. No other backup system. No server data in GitHub. 2026-12-20 (owner): changed from nightly to weekly (Sunday 03:30 UTC); keep 14. |
 | D2 | The DB is the full source of truth. Local files (SSH config, ssh-sudo host table, server-lock registry) are generated from it: byte-for-byte reproducible for the current content (import, generate, diff = empty), atomic, with backup. |
 | D3 | Lock: unlock/relock go through the API into the DB, then the local registry file is regenerated at once. Cluster down: the last generated file stays enforced, unlock is impossible, relock always works locally and is queued for the DB. Only the Hermes write token changes lock state. Enforcement (`server-lock check`, SSH `Match exec` guard, ssh-sudo) stays local and unchanged. |
 | D4 | Access: standing lock exception `server-inventory-api`; Hermes calls the API over HTTP (LAN LoadBalancer only) with a bearer token from the Hermes secret store (`SERVER_MANAGEMENT_API_TOKEN`). No kubectl, no SSH, no other cluster service under it. |

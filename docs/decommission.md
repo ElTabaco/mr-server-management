@@ -45,7 +45,7 @@ A failure after step 3 leaves `pending-purge.json`; the next `inventory lock syn
 
 ## Dumps and tars
 
-Older nightly dumps (`msm-*.dump` on the backup PV) and node-a's monthly per-app tars still contain the host. They
+Older weekly dumps (`msm-*.dump` on the backup PV) and node-a's monthly per-app tars still contain the host. They
 are purged on purpose, with an owner unlock of node-a (task `server-inventory-decommission-<host>`):
 
 1. list the dumps/tars that predate the delete (`backup_run` rows / file dates);

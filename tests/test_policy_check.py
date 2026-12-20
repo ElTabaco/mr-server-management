@@ -370,7 +370,7 @@ def test_readme_values_collects_every_kind_of_value(rv, render):
         ("secret", "server-management-api/rw-token"),
         ("uid", "10001"),
         ("uid", "999"),
-        ("schedule", "30 3 * * *"),
+        ("schedule", "30 3 * * 0"),
     ]:
         assert token in found.get(category, set()), (category, token, sorted(found.get(category, set()))[:20])
 
